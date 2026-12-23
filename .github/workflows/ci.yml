@@ -33,17 +33,37 @@ jobs:
           for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD; do
             if [ -z "${!v}" ]; then echo "::error::Missing repo secret $v"; exit 1; fi
           done
-      - name: Decode keystore
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+      - name: Decode keystore and check passwords
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SP: ${{ secrets.KEYSTORE_PASSWORD }}
+          KP: ${{ secrets.KEY_PASSWORD }}
+          KA: ${{ secrets.KEY_ALIAS }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "keystore bytes: $(wc -c < "$RUNNER_TEMP/release.jks")"; file "$RUNNER_TEMP/release.jks" || true
+          SP=$(printf '%s' "$SP" | tr -d '\r\n'); KP=$(printf '%s' "$KP" | tr -d '\r\n')
+          echo "store pw length ${#SP}, key pw length ${#KP}"
+          STORE=""
+          for c in "$SP" "$KP"; do
+            if keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$c" > "$RUNNER_TEMP/ks.txt" 2>&1; then STORE="$c"; break; fi
+          done
+          if [ -z "$STORE" ]; then echo "::error::Neither KEYSTORE_PASSWORD nor KEY_PASSWORD opens the keystore"; sed 's/^/  /' "$RUNNER_TEMP/ks.txt" | head -5; exit 1; fi
+          [ "$STORE" = "$SP" ] && echo "KEYSTORE_PASSWORD opens the store" || echo "KEY_PASSWORD opens the store (KEYSTORE_PASSWORD does not)"
+          grep -iE 'keystore type|entries|PrivateKeyEntry' "$RUNNER_TEMP/ks.txt"
+          ALIAS=$(grep -i PrivateKeyEntry "$RUNNER_TEMP/ks.txt" | head -1 | cut -d, -f1)
+          [ -n "$KA" ] && grep -qi "^$KA," "$RUNNER_TEMP/ks.txt" && ALIAS="$KA"
+          echo "using alias: $ALIAS"
+          KEYPW="$KP"; [ -z "$KEYPW" ] && KEYPW="$STORE"
+          { echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks"; echo "KEY_ALIAS=$ALIAS"; } >> "$GITHUB_ENV"
+          echo "::add-mask::$STORE"; echo "::add-mask::$KEYPW"
+          { echo "KEYSTORE_PASSWORD=$STORE"; echo "KEY_PASSWORD_A=$KEYPW"; } >> "$GITHUB_ENV"
       - name: Unit tests
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
       - name: Assemble signed release
-        env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'ponslauncher' }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --no-daemon assembleRelease
+        run: |
+          # PKCS12 uses one password; try the key password first, then the store password
+          KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
       - name: Verify signature and rename
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
