@@ -1,0 +1,6 @@
+{
+  "name": "Pons Launcher",
+  "description": "Personal token launchpad and creator earnings manager for Pons on Robinhood Chain.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
