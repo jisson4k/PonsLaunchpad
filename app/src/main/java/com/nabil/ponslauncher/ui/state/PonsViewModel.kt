@@ -1853,15 +1853,26 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
         PonsApiClient.validateName(d.name)?.let { return it }
         PonsApiClient.validateSymbol(d.ticker)?.let { return it }
         PonsApiClient.validateTaxBps((d.creatorTaxPercent * 100).toInt())?.let { return it }
+        if (pairAddressOrNull(d) == null) {
+            return "No contract address for pair ${d.pairSymbol}. Refresh the pair list and pick it again."
+        }
         return null
     }
 
-    private fun resolvePairTokenParam(d: LaunchDraft): String {
-        if (d.pairTokenAddress.isNotBlank() && d.pairTokenAddress != PairAssetsCatalog.ZERO_ADDRESS) {
-            return d.pairTokenAddress
-        }
-        return PairAssetsCatalog.bySymbol(d.pairSymbol)?.address ?: d.pairSymbol
+    /**
+     * The API takes "ETH" or a quote-asset address, nothing else. Never send a symbol,
+     * a blank or the zero address: a blank silently launches on ETH.
+     */
+    private fun pairAddressOrNull(d: LaunchDraft): String? {
+        if (d.pairSymbol.isBlank() || d.pairSymbol.equals("ETH", ignoreCase = true)) return "ETH"
+        fun ok(a: String?) = a != null && PonsContractsConfig.isValidAddress(a) &&
+            !a.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true)
+        return d.pairTokenAddress.takeIf { ok(it) }
+            ?: PairAssetsCatalog.bySymbol(d.pairSymbol)?.address?.takeIf { ok(it) }
     }
+
+    // Validated in validateDraftFields before any preview or launch, so never falls back here.
+    private fun resolvePairTokenParam(d: LaunchDraft): String = pairAddressOrNull(d) ?: "ETH"
 
     private fun mapLaunchDtoToToken(
         dto: PonsLaunchDetailResponse,

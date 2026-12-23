@@ -543,7 +543,7 @@ class LocalPrefsStore(context: Context) {
         private const val KEY_TEMPLATES = "templates_json"
         private const val KEY_WALLET_ACTIVITY = "wallet_activity_json"
         private const val KEY_CLAIM_HISTORY = "claim_history_json"
-        private const val KEY_QUOTE_ASSETS_CACHE = "quote_assets_cache_json"
+        private const val KEY_QUOTE_ASSETS_CACHE = "quote_assets_cache_json_v2" // v1 cache held blank addresses
         private const val KEY_RESOLVED_CONTRACTS = "resolved_contracts_json"
     }
 }

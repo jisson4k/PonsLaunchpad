@@ -144,9 +144,13 @@ class PonsApiClient(
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val symbol = o.optString("symbol").ifBlank { continue }
-                    val address = o.optString("address").ifBlank {
-                        o.optString("token").ifBlank { "" }
-                    }
+                    // Pons returns the pair as "pair_token": "ETH" for native ETH, else the ERC-20 address.
+                    val rawPair = o.optString("pair_token")
+                        .ifBlank { o.optString("address") }
+                        .ifBlank { o.optString("token") }
+                    val address = if (rawPair.equals("ETH", ignoreCase = true)) {
+                        PairAssetsCatalog.ZERO_ADDRESS
+                    } else rawPair
                     add(
                         PonsQuoteAssetDto(
                             address = address,

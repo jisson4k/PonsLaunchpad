@@ -86,3 +86,10 @@ No app lock, no PIN or biometrics, and no confirmation prompts for launching or 
 2. Launch one test token, then confirm it appears on Home with its status.
 3. Wait for a sweep, then do one claim. Check the tx on Blockscout.
 4. Only then use the main wallet.
+
+## Fix 2026-12-24: pair asset addresses
+- Bug seen on first real launch: picked NVDA, token launched on ETH.
+- Cause: GET /v1/quote-assets returns each asset's address as `pair_token` ("ETH" for native, else the ERC-20 address). The parser read `address`/`token`, so every address was blank and the launch sent `pair_token: ""`, which Pons treats as ETH.
+- Fixed in PonsApiClient.getQuoteAssets (reads `pair_token`, ETH -> zero address internally), PonsViewModel (sends "ETH" or a valid 0x address only; preview/launch refuse a non-ETH pair with no address), quote-assets cache key bumped to drop the old blank cache.
+- Example: NVDA = 0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec.
+- Not built or tested on Hark: CI must compile and run tests.
