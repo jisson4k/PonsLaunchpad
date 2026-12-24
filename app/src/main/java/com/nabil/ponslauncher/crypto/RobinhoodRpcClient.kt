@@ -143,6 +143,108 @@ class RobinhoodRpcClient(
     }
 
     /**
+     * Many eth_calls in ONE HTTP request (JSON-RPC batch). Each entry is (to, data).
+     * A call that reverts yields null in its slot; transport errors fall back to the next RPC.
+     * If a node rejects batching, the calls are made one by one on that node.
+     */
+    suspend fun ethCallBatch(
+        endpoints: List<RpcEndpoint>,
+        activeRpcId: String,
+        autoFallback: Boolean,
+        calls: List<Pair<String, String>>,
+        from: String? = null
+    ): Result<List<String?>> {
+        if (calls.isEmpty()) return Result.success(emptyList())
+        return withFallback(endpoints, activeRpcId, autoFallback) { url ->
+            val out = ArrayList<String?>(calls.size)
+            calls.chunked(40).forEach { chunk -> out.addAll(batchChunk(url, chunk, from)) }
+            out
+        }
+    }
+
+    private fun batchChunk(url: String, chunk: List<Pair<String, String>>, from: String?): List<String?> {
+        val baseId = reqId.getAndAdd(chunk.size)
+        val arr = JSONArray()
+        chunk.forEachIndexed { i, (to, data) ->
+            val callObj = JSONObject().put("to", to).put("data", data)
+            if (!from.isNullOrBlank()) callObj.put("from", from)
+            arr.put(
+                JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", baseId + i)
+                    .put("method", "eth_call")
+                    .put("params", JSONArray().put(callObj).put("latest"))
+            )
+        }
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "PonsLauncher/1.0 (Android)")
+            .post(arr.toString().toRequestBody(jsonMedia))
+            .build()
+        val text = http.newCall(request).execute().use { resp ->
+            val t = resp.body?.string().orEmpty()
+            if (resp.code == 429) throw Http429Exception("HTTP 429 rate limited")
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: ${t.take(120)}")
+            t
+        }
+        val parsed = runCatching { JSONArray(text) }.getOrNull()
+        if (parsed == null) {
+            // Node does not support batching: one by one.
+            return chunk.map { (to, data) ->
+                val callObj = JSONObject().put("to", to).put("data", data)
+                if (!from.isNullOrBlank()) callObj.put("from", from)
+                try {
+                    rpcCallRaw(url, "eth_call", JSONArray().put(callObj).put("latest"))
+                } catch (e: RpcErrorException) {
+                    null
+                }
+            }
+        }
+        val byId = HashMap<Int, String?>()
+        for (i in 0 until parsed.length()) {
+            val o = parsed.optJSONObject(i) ?: continue
+            val id = o.optInt("id", -1)
+            val ok = o.has("result") && !o.isNull("result") && !(o.has("error") && !o.isNull("error"))
+            byId[id] = if (ok) o.optString("result", "") else null
+        }
+        return chunk.indices.map { byId[baseId + it] }
+    }
+
+    /** Worst-case max fee per gas the signer will use (2 x baseFee + tip), for "Max" amounts. */
+    suspend fun maxFeePerGasWei(
+        endpoints: List<RpcEndpoint>,
+        activeRpcId: String,
+        autoFallback: Boolean
+    ): Result<BigInteger> = withFallback(endpoints, activeRpcId, autoFallback) { url ->
+        val tip = parseHexBigInt(rpcCallRaw(url, "eth_maxPriorityFeePerGas", JSONArray())) ?: BigInteger.valueOf(1_000_000L)
+        val block = rpcCallJsonObject(url, "eth_getBlockByNumber", JSONArray().put("latest").put(false))
+        val baseFee = block?.optString("baseFeePerGas")?.let { parseHexBigInt(it) } ?: BigInteger.valueOf(10_000_000L)
+        baseFee.multiply(BigInteger.valueOf(2)).add(tip)
+    }
+
+    /**
+     * eth_call simulation of a transaction. Success returns the raw return data;
+     * a revert fails with a readable reason (Error(string) or known custom error).
+     */
+    suspend fun simulateCall(
+        endpoints: List<RpcEndpoint>,
+        activeRpcId: String,
+        autoFallback: Boolean,
+        from: String,
+        to: String,
+        dataHex: String,
+        valueWei: BigInteger = BigInteger.ZERO
+    ): Result<String> = withFallback(endpoints, activeRpcId, autoFallback) { url ->
+        val callObj = JSONObject().put("from", from).put("to", to).put("data", dataHex)
+        if (valueWei > BigInteger.ZERO) callObj.put("value", "0x${valueWei.toString(16)}")
+        try {
+            rpcCallRaw(url, "eth_call", JSONArray().put(callObj).put("latest"))
+        } catch (e: RpcErrorException) {
+            throw IllegalStateException(TradeAbi.decodeRevert(e.data, e.message))
+        }
+    }
+
+    /**
      * Runtime static eth_call simulation of transferCreatorFeeRecipient(token, newRecipient)
      * from the current recipient address. Disables the UI if the node reverts with an
      * unknown-function/selector error or empty execution revert.

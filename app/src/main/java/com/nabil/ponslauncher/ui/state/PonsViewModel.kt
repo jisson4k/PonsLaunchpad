@@ -12,6 +12,20 @@ import com.nabil.ponslauncher.crypto.KeyVault
 import com.nabil.ponslauncher.crypto.PonsContractsConfig
 import com.nabil.ponslauncher.crypto.RobinhoodRpcClient
 import com.nabil.ponslauncher.crypto.TxBroadcastResult
+import com.nabil.ponslauncher.crypto.RpcCtx
+import com.nabil.ponslauncher.crypto.TradeEngine
+import com.nabil.ponslauncher.data.SendAsset
+import com.nabil.ponslauncher.data.SendUiState
+import com.nabil.ponslauncher.data.TradeSide
+import com.nabil.ponslauncher.data.TradeStep
+import com.nabil.ponslauncher.data.TradeStepStatus
+import com.nabil.ponslauncher.data.TradeUiState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.nabil.ponslauncher.data.ApiKeyStatus
 import com.nabil.ponslauncher.data.AppSettings
 import com.nabil.ponslauncher.data.AppTab
@@ -112,7 +126,9 @@ data class PonsUiState(
     val previewResult: PreviewCheckResult? = null,
     val isPreviewLoading: Boolean = false,
     val launchProgress: LaunchProgressState = LaunchProgressState(),
-    val settings: AppSettings = AppSettings()
+    val settings: AppSettings = AppSettings(),
+    val trade: TradeUiState = TradeUiState(),
+    val send: SendUiState = SendUiState()
 ) {
     /** null until GET /status responds. */
     val ponsLaunchesOpen: Boolean?
@@ -366,12 +382,10 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun reloadActiveWalletData(walletId: String) {
-        viewModelScope.launch {
-            refreshWalletBalance(walletId)
-            refreshWalletQuota(walletId)
-            refreshHome()
-            refreshCreator()
-        }
+        viewModelScope.launch { refreshWalletBalance(walletId) }
+        viewModelScope.launch { refreshWalletQuota(walletId) }
+        refreshHome()
+        refreshCreator()
     }
 
     // Real Pons status & quote assets
@@ -447,15 +461,14 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun refreshWalletsQuotaAndBalances() {
         _uiState.update { it.copy(isRefreshingWallets = true) }
         val activeId = _uiState.value.activeWallet?.id
-        if (activeId != null) {
-            refreshWalletBalance(activeId)
-        }
-        // Wallets screen list exception: refresh each wallet's own live quota from Pons API
+        // Wallets screen list exception: refresh each wallet's own live quota from Pons API (4 at a time)
         val walletIds = _uiState.value.wallets.map { it.id }
-        walletIds.forEach { id ->
-            refreshWalletQuota(id)
+        val gate = Semaphore(4)
+        coroutineScope {
+            if (activeId != null) launch { refreshWalletBalance(activeId) }
+            launch { refreshEthUsdPrice() }
+            walletIds.map { id -> async { gate.withPermit { refreshWalletQuota(id) } } }.awaitAll()
         }
-        refreshEthUsdPrice()
         _uiState.update { it.copy(isRefreshingWallets = false) }
     }
 
@@ -759,8 +772,16 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(homeSearchQuery = query) }
     }
 
+    private var homeJob: Job? = null
+    private var homeJobWalletId: String? = null
+
     fun refreshHome() {
-        viewModelScope.launch {
+        val wantedWallet = _uiState.value.activeWallet?.id
+        // Coalesce: a refresh for the same wallet already in flight covers this call.
+        if (homeJob?.isActive == true && homeJobWalletId == wantedWallet) return
+        homeJob?.cancel()
+        homeJobWalletId = wantedWallet
+        homeJob = viewModelScope.launch {
             val active = _uiState.value.activeWallet
             _uiState.update {
                 it.copy(
@@ -769,7 +790,7 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                     homeErrorMessage = null
                 )
             }
-            refreshPonsStatus()
+            viewModelScope.launch { refreshPonsStatus() }
             if (active == null) {
                 _uiState.update { it.copy(tokens = emptyList(), isRefreshingHome = false, isHomeLoading = false) }
                 return@launch
@@ -822,14 +843,21 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                         homeErrorMessage = lastError
                     )
                 }
-                refreshPricesForTokens(force = false)
-                refreshEscrowAndBuybackForTokens()
+                // Tokens are on screen now; stop the spinner and fill in the rest in parallel.
+                _uiState.update { it.copy(isRefreshingHome = false, isHomeLoading = false) }
+                coroutineScope {
+                    launch { refreshPricesForTokens(force = false) }
+                    launch { refreshEscrowAndBuybackForTokens() }
+                    launch { refreshWalletBalance(active.id) }
+                    launch { refreshWalletQuota(active.id) }
+                }
             } else {
                 _uiState.update { it.copy(homeErrorMessage = lastError) }
+                coroutineScope {
+                    launch { refreshWalletBalance(active.id) }
+                    launch { refreshWalletQuota(active.id) }
+                }
             }
-
-            refreshWalletBalance(active.id)
-            refreshWalletQuota(active.id)
             _uiState.update { it.copy(isRefreshingHome = false, isHomeLoading = false) }
         }
     }
@@ -849,11 +877,15 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _uiState.update { it.copy(isRefreshingCreator = true) }
-            ensureContractsResolved(force = false)
-            refreshEthUsdPrice()
-            refreshWalletBalance(active.id)
-            refreshEscrowAndBuybackForTokens()
-            refreshPricesForTokens(force = false)
+            coroutineScope {
+                launch { refreshEthUsdPrice() }
+                launch { refreshWalletBalance(active.id) }
+                launch { refreshPricesForTokens(force = false) }
+                launch {
+                    ensureContractsResolved(force = false)
+                    refreshEscrowAndBuybackForTokens()
+                }
+            }
             if (_uiState.value.activeWallet?.id == active.id) {
                 val confirmedIds = _uiState.value.tokens
                     .filter {
@@ -924,121 +956,83 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Escrow, hook pending sweep and buyback vault reads for the ACTIVE wallet.
+     * All reads go out as JSON-RPC batches (one HTTP round trip per stage) instead of
+     * one request per value, which was the main cause of slow refreshes.
+     */
     private suspend fun refreshEscrowAndBuybackForTokens() {
         val state = _uiState.value
         val active = state.activeWallet ?: run {
-            _uiState.update {
-                it.copy(
-                    claimableAssetsByWallet = emptyMap(),
-                    claimableErrorsByWallet = emptyMap()
-                )
-            }
+            _uiState.update { it.copy(claimableAssetsByWallet = emptyMap(), claimableErrorsByWallet = emptyMap()) }
             return
         }
         val contracts = ensureContractsResolved() ?: return
         val s = state.settings
+        val ethPrice = state.ethUsdPrice
         val activeConfirmed = state.tokens.filter {
             it.walletId == active.id &&
                 it.status == LaunchStatus.CONFIRMED &&
                 PonsContractsConfig.isValidAddress(it.tokenAddress)
         }
 
-        // 1. Read FeeEscrow strictly ONCE per distinct asset for the ACTIVE wallet only
-        val rows = mutableListOf<ClaimableAssetRow>()
-        val seenAddresses = mutableSetOf<String>()
-        var walletError: String? = null
-        val ethPrice = state.ethUsdPrice
-
-        // (a) Native ETH: balanceOf(activeWallet) ONCE
-        seenAddresses.add(PairAssetsCatalog.ZERO_ADDRESS.lowercase(Locale.US))
-        val ethRes = rpcClient.readEscrowEthBalanceWei(
-            s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, contracts.feeEscrow, active.address
-        )
-        ethRes.fold(
-            onSuccess = { wei ->
-                if (wei > BigInteger.ZERO) {
-                    rows.add(
-                        ClaimableAssetRow(
-                            walletId = active.id,
-                            assetSymbol = "ETH",
-                            tokenAddress = PairAssetsCatalog.ZERO_ADDRESS,
-                            decimals = 18,
-                            kind = ClaimableAssetKind.NATIVE_ETH,
-                            amountWei = wei.toString(),
-                            amount = RobinhoodRpcClient.weiToUnits(wei, 18),
-                            usdPrice = ethPrice
-                        )
-                    )
-                }
-            },
-            onFailure = { err -> walletError = err.message ?: "Escrow ETH read failed" }
-        )
-
-        // (b) Each distinct ERC-20 pair asset used by the active wallet's tokens: balanceOfToken(active, pairToken) ONCE
+        // ---- Stage 1: FeeEscrow balances (once per distinct asset) + missing hooks, one batch ----
+        data class EscrowSlot(val symbol: String, val address: String, val decimals: Int, val kind: ClaimableAssetKind, val usd: Double?)
+        val slots = mutableListOf(EscrowSlot("ETH", PairAssetsCatalog.ZERO_ADDRESS, 18, ClaimableAssetKind.NATIVE_ETH, ethPrice))
+        val seen = mutableSetOf(PairAssetsCatalog.ZERO_ADDRESS.lowercase(Locale.US))
         for (tok in activeConfirmed) {
             if (tok.isEthPair || !PonsContractsConfig.isValidAddress(tok.pairTokenAddress)) continue
-            val key = tok.pairTokenAddress.lowercase(Locale.US)
-            if (!seenAddresses.add(key)) continue
-            val decimals = PairAssetsCatalog.byAddress(tok.pairTokenAddress)?.decimals ?: 18
-            val tokRes = rpcClient.readEscrowTokenBalanceWei(
-                s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, contracts.feeEscrow, active.address, tok.pairTokenAddress
-            )
-            tokRes.fold(
-                onSuccess = { wei ->
-                    if (wei > BigInteger.ZERO) {
-                        rows.add(
-                            ClaimableAssetRow(
-                                walletId = active.id,
-                                assetSymbol = tok.pairSymbol,
-                                tokenAddress = tok.pairTokenAddress,
-                                decimals = decimals,
-                                kind = ClaimableAssetKind.PAIR_TOKEN,
-                                amountWei = wei.toString(),
-                                amount = RobinhoodRpcClient.weiToUnits(wei, decimals),
-                                usdPrice = tok.pairUsdPrice
-                            )
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    if (walletError == null) walletError = err.message ?: "Escrow ${tok.pairSymbol} read failed"
-                }
-            )
+            if (!seen.add(tok.pairTokenAddress.lowercase(Locale.US))) continue
+            val dec = PairAssetsCatalog.byAddress(tok.pairTokenAddress)?.decimals ?: 18
+            slots += EscrowSlot(tok.pairSymbol, tok.pairTokenAddress, dec, ClaimableAssetKind.PAIR_TOKEN, tok.pairUsdPrice)
         }
-
-        // (c) Each launched token of the active wallet with buyback on: balanceOfToken(active, launchedToken) ONCE
         for (tok in activeConfirmed) {
-            if (!tok.buybackEnabled || !PonsContractsConfig.isValidAddress(tok.tokenAddress)) continue
-            val key = tok.tokenAddress.lowercase(Locale.US)
-            if (!seenAddresses.add(key)) continue
-            val tokRes = rpcClient.readEscrowTokenBalanceWei(
-                s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, contracts.feeEscrow, active.address, tok.tokenAddress
-            )
-            tokRes.fold(
-                onSuccess = { wei ->
-                    if (wei > BigInteger.ZERO) {
-                        rows.add(
-                            ClaimableAssetRow(
-                                walletId = active.id,
-                                assetSymbol = tok.ticker,
-                                tokenAddress = tok.tokenAddress,
-                                decimals = 18,
-                                kind = ClaimableAssetKind.BUYBACK_TOKEN,
-                                amountWei = wei.toString(),
-                                amount = RobinhoodRpcClient.weiToUnits(wei, 18),
-                                usdPrice = tok.marketData?.priceUsd
-                            )
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    if (walletError == null) walletError = err.message ?: "Escrow ${tok.ticker} read failed"
+            if (!tok.buybackEnabled) continue
+            if (!seen.add(tok.tokenAddress.lowercase(Locale.US))) continue
+            slots += EscrowSlot(tok.ticker, tok.tokenAddress, 18, ClaimableAssetKind.BUYBACK_TOKEN, tok.marketData?.priceUsd)
+        }
+        val needHook = activeConfirmed.filter { t -> t.hookAddress?.let { PonsContractsConfig.isValidAddress(it) } != true }
+
+        val stage1Calls = slots.map { slot ->
+            contracts.feeEscrow to if (slot.kind == ClaimableAssetKind.NATIVE_ETH) EvmCrypto.encodeBalanceOfCall(active.address)
+            else EvmCrypto.encodeBalanceOfTokenCall(active.address, slot.address)
+        } + needHook.map { PonsContractsConfig.FACTORY_PROXY to EvmCrypto.encodeAddressToAddressCall(PonsContractsConfig.FactoryAbi.HOOK_OF, it.tokenAddress) }
+
+        val stage1 = rpcClient.ethCallBatch(s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, stage1Calls)
+        val r1 = stage1.getOrNull()
+        val rows = mutableListOf<ClaimableAssetRow>()
+        var walletError: String? = stage1.exceptionOrNull()?.let { it.message ?: "Escrow read failed" }
+        if (r1 != null) {
+            slots.forEachIndexed { i, slot ->
+                val raw = r1[i]
+                val wei = raw?.let { EvmCrypto.decodeSingleUint256(it) }
+                if (wei == null) {
+                    if (walletError == null) walletError = "Escrow ${slot.symbol} read failed"
+                } else if (wei > BigInteger.ZERO) {
+                    rows += ClaimableAssetRow(
+                        walletId = active.id,
+                        assetSymbol = slot.symbol,
+                        tokenAddress = slot.address,
+                        decimals = slot.decimals,
+                        kind = slot.kind,
+                        amountWei = wei.toString(),
+                        amount = RobinhoodRpcClient.weiToUnits(wei, slot.decimals),
+                        usdPrice = slot.usd
+                    )
                 }
-            )
+            }
+        }
+        val hookByToken = HashMap<String, String>()
+        activeConfirmed.forEach { t -> t.hookAddress?.takeIf { PonsContractsConfig.isValidAddress(it) }?.let { hookByToken[t.id] = it } }
+        if (r1 != null) {
+            needHook.forEachIndexed { i, t ->
+                r1[slots.size + i]?.let { EvmCrypto.decodeSingleAddress(it) }
+                    ?.takeIf { PonsContractsConfig.isValidAddress(it) }
+                    ?.let { hookByToken[t.id] = it }
+            }
         }
 
         if (_uiState.value.activeWallet?.id != active.id) return
-
         _uiState.update { cur ->
             cur.copy(
                 claimableAssetsByWallet = mapOf(active.id to rows),
@@ -1046,63 +1040,79 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // 2. Per-token hook pending sweep (pendingFees + pendingCreatorTax) and buyback vault reads (active wallet only)
-        for (tok in activeConfirmed) {
-            val resolvedHook = tok.hookAddress?.takeIf { PonsContractsConfig.isValidAddress(it) }
-                ?: rpcClient.readHookOf(s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, tok.tokenAddress)
-                    .getOrNull()?.takeIf { PonsContractsConfig.isValidAddress(it) }
-            val currencyAddr = if (tok.isEthPair) PairAssetsCatalog.ZERO_ADDRESS else tok.pairTokenAddress
-            val pairDecimals = PairAssetsCatalog.byAddress(tok.pairTokenAddress)?.decimals ?: 18
-
-            val sweepRes = when {
-                resolvedHook == null -> Result.failure(IllegalStateException("Hook unavailable"))
-                !tok.poolId.trim().removePrefix("0x").removePrefix("0X").matches(Regex("^[0-9a-fA-F]{64}$")) ->
-                    Result.failure(IllegalStateException("Pool ID unavailable"))
-                else -> rpcClient.readPendingHookFees(
-                    s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, resolvedHook, tok.poolId, currencyAddr
-                )
+        // ---- Stage 2: hook pending sweep + buyback vault for every token, one batch ----
+        val poolRegex = Regex("^[0-9a-fA-F]{64}$")
+        val vaultFns = listOf(
+            PonsContractsConfig.BuybackVaultAbi.TOTAL_LOCKED,
+            PonsContractsConfig.BuybackVaultAbi.TOTAL_RELEASED,
+            PonsContractsConfig.BuybackVaultAbi.VESTED_AMOUNT,
+            PonsContractsConfig.BuybackVaultAbi.RELEASABLE
+        )
+        data class Plan(val tokenId: String, val sweepAt: Int?, val sweepReason: String?, val vaultAt: Int?)
+        val calls = mutableListOf<Pair<String, String>>()
+        val plans = activeConfirmed.map { tok ->
+            val hook = hookByToken[tok.id]
+            val validPool = tok.poolId.trim().removePrefix("0x").removePrefix("0X").matches(poolRegex)
+            val currency = if (tok.isEthPair) PairAssetsCatalog.ZERO_ADDRESS else tok.pairTokenAddress
+            var sweepAt: Int? = null
+            val reason = when {
+                hook == null -> "Hook unavailable"
+                !validPool -> "Pool ID unavailable"
+                else -> {
+                    sweepAt = calls.size
+                    calls += hook to EvmCrypto.encodePendingFeesCall(tok.poolId, currency)
+                    calls += hook to EvmCrypto.encodePendingCreatorTaxCall(tok.poolId, currency)
+                    null
+                }
             }
+            var vaultAt: Int? = null
+            if (tok.buybackEnabled) {
+                vaultAt = calls.size
+                vaultFns.forEach { fn -> calls += contracts.buybackVault to EvmCrypto.encodeVaultReadCall(fn, tok.tokenAddress) }
+            }
+            Plan(tok.id, sweepAt, reason, vaultAt)
+        }
+        val stage2 = rpcClient.ethCallBatch(s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, calls)
+        val r2 = stage2.getOrNull()
+        val batchError = stage2.exceptionOrNull()?.message
 
-            val buybackRes = if (tok.buybackEnabled) {
-                rpcClient.readBuybackVault(
-                    s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc, contracts.buybackVault, tok.tokenAddress
-                )
-            } else null
-
-            _uiState.update { cur ->
-                cur.copy(
-                    tokens = cur.tokens.map { t ->
-                        if (t.id == tok.id) {
-                            var next = t.copy(hookAddress = resolvedHook ?: t.hookAddress)
-                            next = sweepRes.fold(
-                                onSuccess = { snap ->
-                                    next.copy(
-                                        pendingFeesAsset = RobinhoodRpcClient.weiToUnits(snap.pendingFeesWei, pairDecimals),
-                                        pendingCreatorTaxAsset = RobinhoodRpcClient.weiToUnits(snap.pendingCreatorTaxWei, pairDecimals),
-                                        pendingSweepError = null
-                                    )
-                                },
-                                onFailure = { err ->
-                                    next.copy(
-                                        pendingFeesAsset = null,
-                                        pendingCreatorTaxAsset = null,
-                                        pendingSweepError = err.message ?: "Unavailable"
-                                    )
-                                }
+        if (_uiState.value.activeWallet?.id != active.id) return
+        val planById = plans.associateBy { it.tokenId }
+        _uiState.update { cur ->
+            cur.copy(
+                tokens = cur.tokens.map { t ->
+                    val plan = planById[t.id] ?: return@map t
+                    val pairDecimals = PairAssetsCatalog.byAddress(t.pairTokenAddress)?.decimals ?: 18
+                    var next = t.copy(hookAddress = hookByToken[t.id] ?: t.hookAddress)
+                    next = if (plan.sweepAt == null) {
+                        next.copy(pendingFeesAsset = null, pendingCreatorTaxAsset = null, pendingSweepError = plan.sweepReason)
+                    } else {
+                        val fees = r2?.get(plan.sweepAt)?.let { EvmCrypto.decodeSingleUint256(it) }
+                        val tax = r2?.get(plan.sweepAt + 1)?.let { EvmCrypto.decodeSingleUint256(it) }
+                        if (fees != null && tax != null) {
+                            next.copy(
+                                pendingFeesAsset = RobinhoodRpcClient.weiToUnits(fees, pairDecimals),
+                                pendingCreatorTaxAsset = RobinhoodRpcClient.weiToUnits(tax, pairDecimals),
+                                pendingSweepError = null
                             )
-                            buybackRes?.getOrNull()?.let { bb ->
-                                next = next.copy(
-                                    vestLocked = RobinhoodRpcClient.weiToUnits(bb.totalLockedWei, 18),
-                                    vestReleased = RobinhoodRpcClient.weiToUnits(bb.totalReleasedWei, 18),
-                                    vestVested = RobinhoodRpcClient.weiToUnits(bb.vestedAmountWei, 18),
-                                    vestReleasable = RobinhoodRpcClient.weiToUnits(bb.releasableWei, 18)
-                                )
-                            }
-                            next
-                        } else t
+                        } else {
+                            next.copy(pendingFeesAsset = null, pendingCreatorTaxAsset = null, pendingSweepError = batchError ?: "Unavailable")
+                        }
                     }
-                )
-            }
+                    if (plan.vaultAt != null && r2 != null) {
+                        val v = (0 until 4).map { k -> r2[plan.vaultAt + k]?.let { EvmCrypto.decodeSingleUint256(it) } }
+                        if (v.all { it != null }) {
+                            next = next.copy(
+                                vestLocked = RobinhoodRpcClient.weiToUnits(v[0]!!, 18),
+                                vestReleased = RobinhoodRpcClient.weiToUnits(v[1]!!, 18),
+                                vestVested = RobinhoodRpcClient.weiToUnits(v[2]!!, 18),
+                                vestReleasable = RobinhoodRpcClient.weiToUnits(v[3]!!, 18)
+                            )
+                        }
+                    }
+                    next
+                }
+            )
         }
     }
 
@@ -2206,4 +2216,313 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun buildHistoryExportCsv(): String =
         store.exportHistoryCsv(_uiState.value.tokens, _uiState.value.wallets)
+
+    // ===================== Buy / Sell / Send (signed locally, active wallet only) =====================
+    private val tradeEngine = TradeEngine(rpcClient)
+    private var quoteJob: Job? = null
+
+    private fun rpcCtx(): RpcCtx = _uiState.value.settings.let { RpcCtx(it.rpcEndpoints, it.activeRpcId, it.autoFallbackRpc) }
+
+    private fun pairUsdFor(pair: String): Double? {
+        if (pair.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true)) return _uiState.value.ethUsdPrice
+        val asset = PairAssetsCatalog.byAddress(pair) ?: return null
+        if (asset.symbol.uppercase(Locale.US) in setOf("USDG", "USDC", "USDT")) return 1.0
+        return asset.usdPrice
+    }
+
+    private fun updateTrade(transform: (TradeUiState) -> TradeUiState) {
+        _uiState.update { it.copy(trade = transform(it.trade)) }
+    }
+
+    fun openTrade(tokenAddress: String) {
+        val addr = tokenAddress.trim()
+        if (!addr.matches(Regex("^0x[0-9a-fA-F]{40}$")) || !PonsContractsConfig.isValidAddress(addr)) {
+            emitMessage("Paste a valid token contract address (0x…, 42 chars)")
+            return
+        }
+        val active = _uiState.value.activeWallet ?: run { emitMessage("Add a wallet first"); return }
+        quoteJob?.cancel()
+        _uiState.update { it.copy(trade = TradeUiState(open = true, loading = true)) }
+        viewModelScope.launch { loadTradeInfo(addr, active.address) }
+    }
+
+    private suspend fun loadTradeInfo(addr: String, walletAddress: String) {
+        val known = _uiState.value.tokens.firstOrNull { it.tokenAddress.equals(addr, ignoreCase = true) }
+        val res = runCatching {
+            tradeEngine.loadTokenInfo(rpcCtx(), addr, walletAddress, known?.logoUrl ?: known?.marketData?.imageUrl) { pairUsdFor(it) }
+        }
+        updateTrade { t ->
+            if (!t.open) t else t.copy(
+                loading = false,
+                info = res.getOrNull() ?: t.info,
+                error = res.exceptionOrNull()?.let { it.message ?: "Could not read this token" }
+            )
+        }
+        requestQuote(immediate = true)
+    }
+
+    fun closeTrade() {
+        quoteJob?.cancel()
+        if (_uiState.value.trade.submitting) {
+            emitMessage("Transaction in progress; it keeps going in the background")
+        }
+        _uiState.update { it.copy(trade = TradeUiState()) }
+    }
+
+    fun setTradeSide(side: TradeSide) {
+        updateTrade { it.copy(side = side, amountText = "", quote = null, quoteError = null, txHash = null, resultMessage = null) }
+    }
+
+    fun setTradeAmount(text: String) {
+        updateTrade { it.copy(amountText = text.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(40), txHash = null, resultMessage = null) }
+        requestQuote()
+    }
+
+    fun setTradeSlippage(text: String) {
+        updateTrade { it.copy(slippageText = text.filter { c -> c.isDigit() || c == '.' }.take(5)) }
+        requestQuote()
+    }
+
+    fun setTradeMax() {
+        val t = _uiState.value.trade
+        val info = t.info ?: return
+        val text = if (t.side == TradeSide.SELL) {
+            TradeEngine.formatUnits(info.tokenBalanceWei, info.decimals, info.decimals)
+        } else {
+            TradeEngine.formatUnits(info.pairBalanceWei, info.pairDecimals, info.pairDecimals)
+        }
+        setTradeAmount(text)
+    }
+
+    private fun slippageBps(text: String): Int? {
+        val v = text.toDoubleOrNull() ?: return null
+        if (v < 0.1 || v > 50.0) return null
+        return Math.round(v * 100).toInt()
+    }
+
+    private fun requestQuote(immediate: Boolean = false) {
+        quoteJob?.cancel()
+        val t = _uiState.value.trade
+        val info = t.info
+        if (!t.open || info == null || !info.supported) return
+        val decimals = if (t.side == TradeSide.BUY) info.pairDecimals else info.decimals
+        val amount = TradeEngine.parseUnits(t.amountText, decimals)
+        val slip = slippageBps(t.slippageText)
+        if (amount == null) { updateTrade { it.copy(quote = null, quoteError = null, quoting = false) }; return }
+        if (slip == null) { updateTrade { it.copy(quote = null, quoteError = "Slippage must be 0.1% to 50%", quoting = false) }; return }
+        quoteJob = viewModelScope.launch {
+            if (!immediate) delay(400)
+            updateTrade { it.copy(quoting = true, quoteError = null) }
+            val res = runCatching { tradeEngine.quote(rpcCtx(), info, t.side, amount, slip) }
+            updateTrade { cur ->
+                if (cur.amountText != t.amountText || cur.side != t.side) cur else cur.copy(
+                    quoting = false,
+                    quote = res.getOrNull(),
+                    quoteError = res.exceptionOrNull()?.let { it.message ?: "No quote" }
+                )
+            }
+        }
+    }
+
+    fun executeTrade() {
+        val t = _uiState.value.trade
+        val info = t.info ?: return
+        val quote = t.quote ?: run { emitMessage("Wait for a quote first"); return }
+        if (t.submitting) return
+        val active = _uiState.value.activeWallet ?: return
+        if (quote.side == TradeSide.BUY && quote.snipeTaxBps > 0) {
+            emitMessage("Snipe tax is active. Wait a few seconds and requote.")
+            return
+        }
+        val have = if (quote.side == TradeSide.BUY) info.pairBalanceWei else info.tokenBalanceWei
+        if (quote.amountInWei > have) { emitMessage("Amount is more than your balance"); return }
+        val pkHex = keyVault.getPrivateKey(active.id) ?: run { emitMessage("No private key stored for ${active.nickname}"); return }
+        val verb = if (quote.side == TradeSide.BUY) "Buy" else "Sell"
+        updateTrade {
+            it.copy(
+                submitting = true, txHash = null, resultMessage = null,
+                steps = listOf(
+                    TradeStep("erc20", "Approve token for Permit2", TradeStepStatus.WAITING),
+                    TradeStep("permit2", "Allow router in Permit2", TradeStepStatus.WAITING),
+                    TradeStep("swap", "$verb ${info.symbol}", TradeStepStatus.WAITING)
+                )
+            )
+        }
+        val inLabel = if (quote.side == TradeSide.BUY) "${TradeEngine.formatUnits(quote.amountInWei, info.pairDecimals)} ${info.pairSymbol}"
+        else "${TradeEngine.formatUnits(quote.amountInWei, info.decimals)} ${info.symbol}"
+        viewModelScope.launch {
+            val res = runCatching {
+                tradeEngine.executeSwap(rpcCtx(), pkHex, active.address, info, quote) { id, status, detail ->
+                    updateTrade { cur -> cur.copy(steps = cur.steps.map { s -> if (s.id == id) s.copy(status = status, detail = detail) else s }) }
+                }
+            }
+            res.onSuccess { hash ->
+                val activityId = "tx_${UUID.randomUUID().toString().take(8)}"
+                recordActivity(
+                    WalletActivityRecord(
+                        id = activityId, walletId = active.id, action = "$verb ${info.symbol}", tokenTicker = info.symbol,
+                        amountLabel = inLabel, status = WalletTxStatus.PENDING, timeLabel = nowTimeLabel(), txHash = hash
+                    )
+                )
+                updateTrade { cur ->
+                    cur.copy(
+                        txHash = hash, resultMessage = "Sent. Waiting for confirmation…",
+                        steps = cur.steps.map { s -> if (s.id == "swap") s.copy(status = TradeStepStatus.DONE, detail = "Sent") else s }
+                    )
+                }
+                val ok = runCatching { tradeEngine.waitForReceipt(rpcCtx(), hash) }
+                if (ok.isSuccess) {
+                    updateActivityStatus(activityId, WalletTxStatus.CONFIRMED)
+                    updateTrade { it.copy(submitting = false, resultMessage = "$verb confirmed", amountText = "", quote = null) }
+                    emitMessage("$verb ${info.symbol} confirmed")
+                } else {
+                    val msg = ok.exceptionOrNull()?.message ?: "Not confirmed"
+                    updateActivityStatus(activityId, WalletTxStatus.FAILED, msg)
+                    updateTrade { it.copy(submitting = false, resultMessage = msg) }
+                }
+                if (_uiState.value.trade.open) loadTradeInfo(info.tokenAddress, active.address)
+                refreshWalletBalance(active.id)
+                refreshPricesForTokens(force = true)
+            }
+            res.onFailure { e ->
+                val msg = e.message ?: "Transaction failed"
+                updateTrade { cur ->
+                    cur.copy(
+                        submitting = false, resultMessage = msg,
+                        steps = cur.steps.map { s -> if (s.status == TradeStepStatus.RUNNING) s.copy(status = TradeStepStatus.FAILED, detail = msg.take(80)) else s }
+                    )
+                }
+                recordActivity(
+                    WalletActivityRecord(
+                        id = "tx_${UUID.randomUUID().toString().take(8)}", walletId = active.id, action = "$verb ${info.symbol}",
+                        tokenTicker = info.symbol, amountLabel = inLabel, status = WalletTxStatus.FAILED,
+                        timeLabel = nowTimeLabel(), txHash = "", errorMessage = msg
+                    )
+                )
+            }
+        }
+    }
+
+    // ---------- Send ----------
+    private fun updateSend(transform: (SendUiState) -> SendUiState) {
+        _uiState.update { it.copy(send = transform(it.send)) }
+    }
+
+    fun openSend() {
+        val active = _uiState.value.activeWallet ?: run { emitMessage("Add a wallet first"); return }
+        _uiState.update { it.copy(send = SendUiState(open = true, loadingAssets = true)) }
+        val state = _uiState.value
+        val candidates = state.pairAssets
+            .filter { !it.address.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true) }
+            .map { it.symbol to it.address } +
+            state.tokens.filter { it.walletId == active.id }.map { it.ticker to it.tokenAddress }
+        viewModelScope.launch {
+            val res = runCatching { tradeEngine.loadSendAssets(rpcCtx(), active.address, candidates) }
+            updateSend { s ->
+                if (!s.open) s else s.copy(
+                    loadingAssets = false,
+                    assets = res.getOrNull() ?: s.assets,
+                    error = res.exceptionOrNull()?.let { it.message ?: "Could not read balances" }
+                )
+            }
+        }
+    }
+
+    fun closeSend() {
+        _uiState.update { it.copy(send = SendUiState()) }
+    }
+
+    fun setSendAsset(address: String) = updateSend { it.copy(selectedAddress = address, amountText = "", error = null, txHash = null, resultMessage = null) }
+    fun setSendRecipient(text: String) = updateSend { it.copy(recipientText = text.trim(), error = null) }
+    fun setSendAmount(text: String) = updateSend { it.copy(amountText = text.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(40), error = null) }
+
+    fun setSendCustomToken(text: String) {
+        val t = text.trim()
+        updateSend { it.copy(customTokenText = t) }
+        val active = _uiState.value.activeWallet ?: return
+        if (!PonsContractsConfig.isValidAddress(t) || !t.matches(Regex("^0x[0-9a-fA-F]{40}$"))) return
+        viewModelScope.launch {
+            val res = runCatching { tradeEngine.loadCustomAsset(rpcCtx(), active.address, t) }
+            res.onSuccess { asset ->
+                updateSend { s ->
+                    s.copy(
+                        assets = s.assets.filterNot { it.address.equals(asset.address, ignoreCase = true) } + asset,
+                        selectedAddress = asset.address, customTokenText = "", error = null
+                    )
+                }
+            }.onFailure { e -> updateSend { it.copy(error = e.message ?: "Not an ERC-20 token") } }
+        }
+    }
+
+    fun setSendMax() {
+        val asset = _uiState.value.send.selected ?: return
+        if (!asset.isNative) {
+            setSendAmount(TradeEngine.formatUnits(asset.balanceWei, asset.decimals, asset.decimals))
+            return
+        }
+        viewModelScope.launch {
+            val res = runCatching { tradeEngine.maxEthSendable(rpcCtx(), asset.balanceWei) }
+            res.onSuccess { setSendAmount(TradeEngine.formatUnits(it, 18, 18)) }
+                .onFailure { updateSend { s -> s.copy(error = "Could not read gas price") } }
+        }
+    }
+
+    fun executeSend() {
+        val s = _uiState.value.send
+        if (s.submitting) return
+        val active = _uiState.value.activeWallet ?: return
+        val asset: SendAsset = s.selected ?: run { updateSend { it.copy(error = "Pick an asset") }; return }
+        if (!TradeEngine.isValidRecipient(s.recipientText)) {
+            updateSend { it.copy(error = "Recipient is not a valid address (checksum mismatch or wrong length)") }
+            return
+        }
+        val amount = TradeEngine.parseUnits(s.amountText, asset.decimals)
+            ?: run { updateSend { it.copy(error = "Enter a valid amount") }; return }
+        if (amount > asset.balanceWei) { updateSend { it.copy(error = "Amount is more than your balance") }; return }
+        val pkHex = keyVault.getPrivateKey(active.id) ?: run { updateSend { it.copy(error = "No private key stored for ${active.nickname}") }; return }
+        val to = s.recipientText.trim()
+        val label = "${TradeEngine.formatUnits(amount, asset.decimals)} ${asset.symbol}"
+        updateSend { it.copy(submitting = true, error = null, txHash = null, resultMessage = "Sending…") }
+        viewModelScope.launch {
+            val res = runCatching { tradeEngine.sendAsset(rpcCtx(), pkHex, active.address, asset, to, amount) }
+            res.onSuccess { hash ->
+                val activityId = "tx_${UUID.randomUUID().toString().take(8)}"
+                recordActivity(
+                    WalletActivityRecord(
+                        id = activityId, walletId = active.id, action = "Send ${asset.symbol}", tokenTicker = asset.symbol,
+                        amountLabel = label, status = WalletTxStatus.PENDING, timeLabel = nowTimeLabel(), txHash = hash
+                    )
+                )
+                updateSend { it.copy(txHash = hash, resultMessage = "Sent. Waiting for confirmation…") }
+                val ok = runCatching { tradeEngine.waitForReceipt(rpcCtx(), hash) }
+                if (ok.isSuccess) {
+                    updateActivityStatus(activityId, WalletTxStatus.CONFIRMED)
+                    updateSend { it.copy(submitting = false, resultMessage = "Confirmed", amountText = "") }
+                    emitMessage("Sent $label")
+                } else {
+                    val msg = ok.exceptionOrNull()?.message ?: "Not confirmed"
+                    updateActivityStatus(activityId, WalletTxStatus.FAILED, msg)
+                    updateSend { it.copy(submitting = false, resultMessage = msg) }
+                }
+                refreshWalletBalance(active.id)
+                if (_uiState.value.send.open) {
+                    val r = runCatching {
+                        tradeEngine.loadSendAssets(rpcCtx(), active.address, _uiState.value.send.assets.filterNot { it.isNative }.map { it.symbol to it.address })
+                    }
+                    r.onSuccess { list -> updateSend { st -> st.copy(assets = list) } }
+                }
+            }
+            res.onFailure { e ->
+                val msg = e.message ?: "Send failed"
+                updateSend { it.copy(submitting = false, resultMessage = null, error = msg) }
+                recordActivity(
+                    WalletActivityRecord(
+                        id = "tx_${UUID.randomUUID().toString().take(8)}", walletId = active.id, action = "Send ${asset.symbol}",
+                        tokenTicker = asset.symbol, amountLabel = label, status = WalletTxStatus.FAILED,
+                        timeLabel = nowTimeLabel(), txHash = "", errorMessage = msg
+                    )
+                )
+            }
+        }
+    }
 }

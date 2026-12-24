@@ -29,6 +29,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -81,8 +87,16 @@ fun HomeScreen(
     onOpenToken: (String) -> Unit,
     onOpenWalletSwitcher: () -> Unit,
     onGoToLaunchpad: () -> Unit,
+    onOpenTrade: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var showAddressDialog by remember { mutableStateOf(false) }
+    if (showAddressDialog) {
+        TokenAddressDialog(
+            onOpen = { addr -> showAddressDialog = false; onOpenTrade(addr) },
+            onDismiss = { showAddressDialog = false }
+        )
+    }
     val sc = LocalStatusColors.current
     val density = LocalListDensity.current
     val cardPad = if (density == ListDensity.COMPACT) 11.dp else 14.dp
@@ -129,6 +143,9 @@ fun HomeScreen(
                             }
                         )
                 )
+            }
+            IconButton(onClick = { showAddressDialog = true }, modifier = Modifier.testTag("home_open_token_address")) {
+                Icon(Icons.Outlined.Search, contentDescription = "Open token by address")
             }
             TopAppBarWalletChip(
                 activeWallet = state.activeWallet,
@@ -245,6 +262,9 @@ fun HomeScreen(
                             wallet = state.walletById(token.walletId),
                             innerPadding = cardPad,
                             onClick = { onOpenToken(token.id) },
+                            onTrade = if (token.status == LaunchStatus.CONFIRMED &&
+                                com.nabil.ponslauncher.crypto.PonsContractsConfig.isValidAddress(token.tokenAddress)
+                            ) ({ onOpenTrade(token.tokenAddress) }) else null,
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -334,6 +354,7 @@ private fun TokenSummaryCard(
     wallet: WalletAccount?,
     innerPadding: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
+    onTrade: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val sc = LocalStatusColors.current
@@ -478,6 +499,20 @@ private fun TokenSummaryCard(
                         color = if (token.status.isFailedOrExpired) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+            if (onTrade != null) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onTrade,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .testTag("token_trade_${token.ticker.lowercase()}")
+                ) {
+                    Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Trade")
                 }
             }
         }

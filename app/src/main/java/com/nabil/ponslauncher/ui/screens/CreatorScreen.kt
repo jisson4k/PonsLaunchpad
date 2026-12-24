@@ -27,6 +27,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,6 +72,7 @@ fun CreatorScreen(
     onCopy: (String, String) -> Unit,
     onOpenWalletSwitcher: () -> Unit,
     onOpenAddWallet: () -> Unit,
+    onSend: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sc = LocalStatusColors.current
@@ -224,6 +227,18 @@ fun CreatorScreen(
                                         value = activeWallet.address,
                                         onCopy = { onCopy(activeWallet.address, "${activeWallet.nickname} address copied") }
                                     )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = onSend,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("creator_send_button")
+                                ) {
+                                    Icon(Icons.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Send")
                                 }
                             }
                         }

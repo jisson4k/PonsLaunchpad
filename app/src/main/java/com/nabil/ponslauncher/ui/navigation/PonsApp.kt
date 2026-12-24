@@ -54,7 +54,9 @@ import com.nabil.ponslauncher.ui.screens.HomeScreen
 import com.nabil.ponslauncher.ui.screens.LaunchProgressFullScreenDialog
 import com.nabil.ponslauncher.ui.screens.LaunchpadScreen
 import com.nabil.ponslauncher.ui.screens.NetworkAndKeysScreen
+import com.nabil.ponslauncher.ui.screens.SendSheet
 import com.nabil.ponslauncher.ui.screens.SettingsScreen
+import com.nabil.ponslauncher.ui.screens.TradeDialog
 import com.nabil.ponslauncher.ui.screens.TokenDetailScreen
 import com.nabil.ponslauncher.ui.screens.WalletDetailScreen
 import com.nabil.ponslauncher.ui.screens.WalletsScreen
@@ -244,7 +246,8 @@ fun PonsApp(vm: PonsViewModel = viewModel()) {
                                 onRetryError = vm::retryHomeError,
                                 onOpenToken = { id -> vm.openTokenDetail(id, focusEarnings = false) },
                                 onOpenWalletSwitcher = { vm.setShowQuickWalletSwitcher(true) },
-                                onGoToLaunchpad = { vm.selectTab(AppTab.LAUNCHPAD) }
+                                onGoToLaunchpad = { vm.selectTab(AppTab.LAUNCHPAD) },
+                                onOpenTrade = vm::openTrade
                             )
                             AppTab.LAUNCHPAD -> LaunchpadScreen(
                                 state = state,
@@ -279,7 +282,8 @@ fun PonsApp(vm: PonsViewModel = viewModel()) {
                                 onChangeRecipient = vm::updateFeeRecipient,
                                 onCopy = copyWithFeedback,
                                 onOpenWalletSwitcher = { vm.setShowQuickWalletSwitcher(true) },
-                                onOpenAddWallet = { vm.setShowAddWalletSheet(true) }
+                                onOpenAddWallet = { vm.setShowAddWalletSheet(true) },
+                                onSend = vm::openSend
                             )
                             AppTab.SETTINGS -> SettingsScreen(
                                 state = state,
@@ -358,6 +362,29 @@ fun PonsApp(vm: PonsViewModel = viewModel()) {
                 )
             }
         }
+
+        TradeDialog(
+            state = state.trade,
+            explorerBaseUrl = state.settings.explorerUrl,
+            onClose = vm::closeTrade,
+            onSide = vm::setTradeSide,
+            onAmount = vm::setTradeAmount,
+            onSlippage = vm::setTradeSlippage,
+            onMax = vm::setTradeMax,
+            onSubmit = vm::executeTrade
+        )
+
+        SendSheet(
+            state = state.send,
+            explorerBaseUrl = state.settings.explorerUrl,
+            onDismiss = vm::closeSend,
+            onSelectAsset = vm::setSendAsset,
+            onCustomToken = vm::setSendCustomToken,
+            onRecipient = vm::setSendRecipient,
+            onAmount = vm::setSendAmount,
+            onMax = vm::setSendMax,
+            onSend = vm::executeSend
+        )
 
         LaunchProgressFullScreenDialog(
             state = state.launchProgress,

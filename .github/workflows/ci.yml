@@ -69,7 +69,7 @@ jobs:
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
           BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
-          mkdir -p out && cp "$APK" out/PonsLauncher-v1.0.1.apk
+          mkdir -p out && cp "$APK" out/PonsLauncher-v1.1.0.apk
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
@@ -125,11 +125,11 @@ jobs:
         with:
           name: release-apk
           path: release-apk
-      - name: Create release v1.0.1
+      - name: Create release v1.1.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && gh release delete v1.0.1 -R "$GITHUB_REPOSITORY" -y --cleanup-tag
-          gh release create v1.0.1 release-apk/PonsLauncher-v1.0.1.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Pons Launcher v1.0.1" \
-            --notes "Fix: launches now use the picked pair asset (reads pair_token from /v1/quote-assets; non-ETH pair with no address is refused). Signed APK, built, unit-tested and emulator-checked on GitHub Actions."
+          gh release view v1.1.0 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && gh release delete v1.1.0 -R "$GITHUB_REPOSITORY" -y --cleanup-tag
+          gh release create v1.1.0 release-apk/PonsLauncher-v1.1.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Pons Launcher v1.1.0" \
+            --notes "Buy / Sell on Pons v3 pools (Uniswap v4 UniversalRouter, signed locally), Send ETH and ERC-20, faster refresh (batched RPC reads, parallel loading). Built, unit-tested and emulator-checked on GitHub Actions. Not yet tested on chain: try small amounts from a spare wallet first."

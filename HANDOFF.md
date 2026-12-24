@@ -93,3 +93,11 @@ No app lock, no PIN or biometrics, and no confirmation prompts for launching or 
 - Fixed in PonsApiClient.getQuoteAssets (reads `pair_token`, ETH -> zero address internally), PonsViewModel (sends "ETH" or a valid 0x address only; preview/launch refuse a non-ETH pair with no address), quote-assets cache key bumped to drop the old blank cache.
 - Example: NVDA = 0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec.
 - Not built or tested on Hark: CI must compile and run tests.
+
+## v1.1.0 (2026-12-24): Buy / Sell / Send + faster refresh
+- Trade: Home "Trade" button on confirmed tokens, and the search icon in the Home top bar (paste a token address). Supported = factory.getLaunchedToken(token).exists && hookOf(token) != 0 && factory.poolManager() == 0x8366…0951, plus hook.launches(poolId).token == token and StateView slot0 != 0. Else "Trading not supported for this token yet".
+- Verified on chain 2026-12-24 (no guessing): router execute(bytes,bytes[],uint256); this router's ExactInputSingleParams has an extra uint256 minHopPriceX36 (sent as 0); Quoter quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes)); getLaunchedToken = 15 static words ([4] pairToken, [6] fee, [7] tickSpacing, [14] exists); hook launches = 13 words ([6] creatorTaxBps, [9] hookFeeBps). A real ETH buy encoded this way simulated OK. Golden-value unit tests in TradeAbiTest.
+- Flow: quote (Quoter + currentSnipeTaxBps, debounced) -> ERC-20 approve(Permit2, amount) if low -> Permit2.approve(token, router, amount, now+30m) if low -> eth_call simulate -> send. Buy blocked while snipe tax > 0. Receipt awaited, balances refreshed, wallet activity recorded.
+- Send: Creator wallet card "Send". ETH (Max leaves worst-case gas) or ERC-20 transfer (simulated first). EIP-55 checked.
+- Speed: escrow / hook / vault reads now go out as JSON-RPC batches (2 round trips instead of ~8 per token), Home shows tokens as soon as the list loads and fills the rest in parallel, duplicate Home refreshes are coalesced, wallet quotas load 4 at a time.
+- Not yet tested on chain with a real wallet: try small amounts from a spare wallet first.
