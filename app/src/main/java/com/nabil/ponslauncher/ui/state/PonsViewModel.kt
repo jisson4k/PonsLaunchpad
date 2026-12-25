@@ -14,6 +14,10 @@ import com.nabil.ponslauncher.crypto.RobinhoodRpcClient
 import com.nabil.ponslauncher.crypto.TxBroadcastResult
 import com.nabil.ponslauncher.crypto.RpcCtx
 import com.nabil.ponslauncher.crypto.TradeEngine
+import com.nabil.ponslauncher.crypto.SwapEngine
+import com.nabil.ponslauncher.crypto.TradeAbi
+import com.nabil.ponslauncher.data.HoldingsState
+import com.nabil.ponslauncher.data.SwapUiState
 import com.nabil.ponslauncher.data.SendAsset
 import com.nabil.ponslauncher.data.SendUiState
 import com.nabil.ponslauncher.data.TradeSide
@@ -128,7 +132,9 @@ data class PonsUiState(
     val launchProgress: LaunchProgressState = LaunchProgressState(),
     val settings: AppSettings = AppSettings(),
     val trade: TradeUiState = TradeUiState(),
-    val send: SendUiState = SendUiState()
+    val send: SendUiState = SendUiState(),
+    val swap: SwapUiState = SwapUiState(),
+    val holdings: HoldingsState = HoldingsState()
 ) {
     /** null until GET /status responds. */
     val ponsLaunchesOpen: Boolean?
@@ -270,6 +276,7 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { refreshEthUsdPrice() }
         viewModelScope.launch { refreshWalletsQuotaAndBalances() }
         viewModelScope.launch { refreshHome() }
+        viewModelScope.launch { delay(1500); refreshHoldings() }
     }
 
     fun emitMessage(message: String) {
@@ -287,6 +294,9 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                 showWalletsScreen = false,
                 showNetworkKeysScreen = false
             )
+        }
+        if (tab == AppTab.CREATOR && !_uiState.value.holdings.loading && _uiState.value.holdings.items.isEmpty()) {
+            viewModelScope.launch { refreshHoldings() }
         }
     }
 
@@ -881,6 +891,7 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                 launch { refreshEthUsdPrice() }
                 launch { refreshWalletBalance(active.id) }
                 launch { refreshPricesForTokens(force = false) }
+                launch { refreshHoldings() }
                 launch {
                     ensureContractsResolved(force = false)
                     refreshEscrowAndBuybackForTokens()
@@ -2382,6 +2393,7 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (_uiState.value.trade.open) loadTradeInfo(info.tokenAddress, active.address)
                 refreshWalletBalance(active.id)
+                refreshHoldings()
                 refreshPricesForTokens(force = true)
             }
             res.onFailure { e ->
@@ -2504,6 +2516,7 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                     updateActivityStatus(activityId, WalletTxStatus.FAILED, msg)
                     updateSend { it.copy(submitting = false, resultMessage = msg) }
                 }
+                refreshHoldings()
                 refreshWalletBalance(active.id)
                 if (_uiState.value.send.open) {
                     val r = runCatching {
@@ -2524,5 +2537,281 @@ class PonsViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    // ===================== Holdings + any-token Swap (v1.2.0) =====================
+    private val swapEngine = SwapEngine(rpcClient)
+    private var swapQuoteJob: Job? = null
+    private val stableSymbols = setOf("USDG", "USDC", "USDT")
+
+    private fun holdingCandidates(walletId: String): List<Pair<String, String>> {
+        val st = _uiState.value
+        return st.pairAssets
+            .filter { !it.address.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true) && PonsContractsConfig.isValidAddress(it.address) }
+            .map { it.symbol to it.address } +
+            st.tokens.filter { it.walletId == walletId && PonsContractsConfig.isValidAddress(it.tokenAddress) }.map { it.ticker to it.tokenAddress }
+    }
+
+    /** ETH + every quote asset (from the Pons API list) + my launched tokens, non-zero balances only. */
+    suspend fun refreshHoldings() {
+        val active = _uiState.value.activeWallet ?: run { _uiState.update { it.copy(holdings = HoldingsState()) }; return }
+        _uiState.update { it.copy(holdings = it.holdings.copy(loading = true, error = null)) }
+        val res = runCatching { tradeEngine.loadSendAssets(rpcCtx(), active.address, holdingCandidates(active.id)) }
+        if (_uiState.value.activeWallet?.id != active.id) return
+        val items = res.getOrNull()
+        if (items == null) {
+            _uiState.update { it.copy(holdings = it.holdings.copy(loading = false, error = res.exceptionOrNull()?.message ?: "Could not read balances")) }
+            return
+        }
+        val usd = HashMap<String, Double>()
+        val ethPrice = _uiState.value.ethUsdPrice
+        val needPrice = mutableListOf<String>()
+        items.forEach { a ->
+            val key = a.address.lowercase(Locale.US)
+            when {
+                a.isNative -> ethPrice?.let { usd[key] = it }
+                a.symbol.uppercase(Locale.US) in stableSymbols -> usd[key] = 1.0
+                else -> needPrice += key
+            }
+        }
+        if (needPrice.isNotEmpty()) {
+            val market = runCatching { priceService.fetchTokenPrices(needPrice, _uiState.value.settings, forceRefresh = false) }.getOrNull().orEmpty()
+            needPrice.forEach { k -> market[k]?.priceUsd?.let { usd[k] = it } }
+        }
+        val sorted = items.sortedByDescending { a ->
+            val units = TradeEngine.formatUnits(a.balanceWei, a.decimals, 8).toDoubleOrNull() ?: 0.0
+            (usd[a.address.lowercase(Locale.US)] ?: 0.0) * units
+        }
+        _uiState.update { it.copy(holdings = HoldingsState(loading = false, items = sorted, usdByAddress = usd)) }
+    }
+
+    fun refreshHoldingsNow() { viewModelScope.launch { refreshHoldings() } }
+
+    private fun updateSwap(transform: (SwapUiState) -> SwapUiState) {
+        _uiState.update { it.copy(swap = transform(it.swap)) }
+    }
+
+    /** Swap list: held assets with real balances, then every quote asset from the Pons API (balance 0 if not held). */
+    private fun buildSwapAssets(): List<SendAsset> {
+        val st = _uiState.value
+        val held = st.holdings.items
+        val heldKeys = held.map { it.address.lowercase(Locale.US) }.toSet()
+        val eth = held.firstOrNull { it.isNative } ?: SendAsset("ETH", PairAssetsCatalog.ZERO_ADDRESS, 18,
+            st.activeWallet?.ethBalance?.let { java.math.BigDecimal(it).movePointRight(18).toBigInteger() } ?: BigInteger.ZERO)
+        val catalog = st.pairAssets
+            .filter { !it.address.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true) && PonsContractsConfig.isValidAddress(it.address) }
+            .filter { it.address.lowercase(Locale.US) !in heldKeys }
+            .map { SendAsset(it.symbol, it.address, it.decimals, BigInteger.ZERO) }
+        return listOf(eth) + held.filterNot { it.isNative } + catalog
+    }
+
+    fun openSwap(from: String? = null, to: String? = null) {
+        val active = _uiState.value.activeWallet ?: run { emitMessage("Add a wallet first"); return }
+        swapQuoteJob?.cancel()
+        val usdg = PairAssetsCatalog.bySymbol("USDG")?.address
+        val fromAddr = from ?: PairAssetsCatalog.ZERO_ADDRESS
+        val toAddr = to ?: usdg?.takeIf { !it.equals(fromAddr, ignoreCase = true) }
+        _uiState.update {
+            it.copy(swap = SwapUiState(open = true, loadingAssets = true, assets = buildSwapAssets(), fromAddress = fromAddr, toAddress = toAddr))
+        }
+        viewModelScope.launch {
+            refreshHoldings()
+            updateSwap { s -> s.copy(assets = mergeExtra(buildSwapAssets(), s.assets), loadingAssets = false) }
+            listOfNotNull(from, to).forEach { addr -> ensureSwapAsset(active.address, addr) }
+        }
+    }
+
+    /** Keeps pasted tokens that are not in the catalog after a balance refresh. */
+    private fun mergeExtra(base: List<SendAsset>, old: List<SendAsset>): List<SendAsset> {
+        val keys = base.map { it.address.lowercase(Locale.US) }.toSet()
+        return base + old.filter { it.address.lowercase(Locale.US) !in keys }
+    }
+
+    private suspend fun ensureSwapAsset(wallet: String, addr: String) {
+        if (addr.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true)) return
+        if (_uiState.value.swap.assets.any { it.address.equals(addr, ignoreCase = true) }) return
+        val res = runCatching { tradeEngine.loadCustomAsset(rpcCtx(), wallet, addr) }
+        res.onSuccess { a -> updateSwap { s -> s.copy(assets = s.assets + a) } }
+            .onFailure { e -> updateSwap { s -> s.copy(error = e.message ?: "Not an ERC-20 token") } }
+    }
+
+    fun closeSwap() {
+        swapQuoteJob?.cancel()
+        _uiState.update { it.copy(swap = SwapUiState()) }
+    }
+
+    fun setSwapPicker(which: String?) = updateSwap { it.copy(pickerFor = which, pickerQuery = "") }
+    fun setSwapPickerQuery(q: String) = updateSwap { it.copy(pickerQuery = q.trim()) }
+
+    fun pickSwapAsset(address: String) {
+        val which = _uiState.value.swap.pickerFor ?: return
+        val active = _uiState.value.activeWallet ?: return
+        updateSwap { s ->
+            val next = if (which == "from") {
+                if (address.equals(s.toAddress, ignoreCase = true)) s.copy(fromAddress = address, toAddress = s.fromAddress)
+                else s.copy(fromAddress = address)
+            } else {
+                if (address.equals(s.fromAddress, ignoreCase = true)) s.copy(toAddress = address, fromAddress = s.toAddress ?: PairAssetsCatalog.ZERO_ADDRESS)
+                else s.copy(toAddress = address)
+            }
+            next.copy(pickerFor = null, pickerQuery = "", route = null, quoteError = null, txHash = null, resultMessage = null, amountText = if (which == "from") "" else s.amountText)
+        }
+        viewModelScope.launch {
+            ensureSwapAsset(active.address, address)
+            requestSwapQuote(immediate = true)
+        }
+    }
+
+    fun flipSwap() {
+        updateSwap { s ->
+            val to = s.toAddress ?: return@updateSwap s
+            s.copy(fromAddress = to, toAddress = s.fromAddress, amountText = "", route = null, quoteError = null, txHash = null, resultMessage = null)
+        }
+    }
+
+    fun setSwapAmount(text: String) {
+        updateSwap { it.copy(amountText = text.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(40), txHash = null, resultMessage = null) }
+        requestSwapQuote()
+    }
+
+    fun setSwapSlippage(text: String) {
+        updateSwap { it.copy(slippageText = text.filter { c -> c.isDigit() || c == '.' }.take(5)) }
+        requestSwapQuote()
+    }
+
+    fun setSwapMax() {
+        val from = _uiState.value.swap.from ?: return
+        if (!from.isNative) {
+            setSwapAmount(TradeEngine.formatUnits(from.balanceWei, from.decimals, from.decimals))
+            return
+        }
+        viewModelScope.launch {
+            val s = _uiState.value.settings
+            val res = rpcClient.maxFeePerGasWei(s.rpcEndpoints, s.activeRpcId, s.autoFallbackRpc)
+            res.onSuccess { maxFee ->
+                // keep worst-case gas for a two-hop swap (~450k gas incl. the signer's +20% margin)
+                val reserve = maxFee.multiply(BigInteger.valueOf(450_000L))
+                val v = (from.balanceWei - reserve).max(BigInteger.ZERO)
+                setSwapAmount(TradeEngine.formatUnits(v, 18, 18))
+            }.onFailure { updateSwap { st -> st.copy(error = "Could not read gas price") } }
+        }
+    }
+
+    private fun swapSymbolOf(addr: String): String =
+        _uiState.value.swap.assets.firstOrNull { it.address.equals(addr, ignoreCase = true) }?.symbol
+            ?: if (addr.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true)) "ETH" else addr.take(6) + "…"
+
+    private fun requestSwapQuote(immediate: Boolean = false) {
+        swapQuoteJob?.cancel()
+        val s = _uiState.value.swap
+        val from = s.from
+        val to = s.to
+        if (!s.open || from == null || to == null) return
+        val amount = TradeEngine.parseUnits(s.amountText, from.decimals)
+        val slip = slippageBps(s.slippageText)
+        if (amount == null) { updateSwap { it.copy(route = null, quoteError = null, quoting = false) }; return }
+        if (slip == null) { updateSwap { it.copy(route = null, quoteError = "Slippage must be 0.1% to 50%", quoting = false) }; return }
+        val mids = listOfNotNull(PairAssetsCatalog.ZERO_ADDRESS, PairAssetsCatalog.bySymbol("USDG")?.address)
+        swapQuoteJob = viewModelScope.launch {
+            if (!immediate) delay(450)
+            updateSwap { it.copy(quoting = true, quoteError = null) }
+            val res = runCatching {
+                swapEngine.findRoute(rpcCtx(), from.address, to.address, amount, slip, mids) { swapSymbolOf(it) }
+            }
+            updateSwap { cur ->
+                if (cur.amountText != s.amountText || cur.fromAddress != s.fromAddress || cur.toAddress != s.toAddress) cur
+                else cur.copy(quoting = false, route = res.getOrNull(), quoteError = res.exceptionOrNull()?.let { it.message ?: "No route" })
+            }
+        }
+    }
+
+    fun executeSwapRoute() {
+        val s = _uiState.value.swap
+        if (s.submitting) return
+        val route = s.route ?: run { emitMessage("Wait for a quote first"); return }
+        val from = s.from ?: return
+        val to = s.to ?: return
+        val active = _uiState.value.activeWallet ?: return
+        if (route.snipeTaxBps > 0) { emitMessage("Snipe tax is active on a Pons pool. Wait a few seconds and requote."); return }
+        if (route.amountInWei > from.balanceWei) { emitMessage("Amount is more than your balance"); return }
+        val pkHex = keyVault.getPrivateKey(active.id) ?: run { emitMessage("No private key stored for ${active.nickname}"); return }
+        val label = "${TradeEngine.formatUnits(route.amountInWei, from.decimals)} ${from.symbol} → ${to.symbol}"
+        updateSwap {
+            it.copy(
+                submitting = true, txHash = null, resultMessage = null, error = null,
+                steps = listOf(
+                    TradeStep("erc20", "Approve ${from.symbol} for Permit2", TradeStepStatus.WAITING),
+                    TradeStep("permit2", "Allow router in Permit2", TradeStepStatus.WAITING),
+                    TradeStep("swap", "Swap ${from.symbol} → ${to.symbol}", TradeStepStatus.WAITING)
+                )
+            )
+        }
+        viewModelScope.launch {
+            val res = runCatching {
+                swapEngine.execute(rpcCtx(), pkHex, active.address, route) { id, status, detail ->
+                    updateSwap { cur -> cur.copy(steps = cur.steps.map { st -> if (st.id == id) st.copy(status = status, detail = detail) else st }) }
+                }
+            }
+            res.onSuccess { hash ->
+                val activityId = "tx_${UUID.randomUUID().toString().take(8)}"
+                recordActivity(
+                    WalletActivityRecord(
+                        id = activityId, walletId = active.id, action = "Swap ${from.symbol} → ${to.symbol}", tokenTicker = to.symbol,
+                        amountLabel = label, status = WalletTxStatus.PENDING, timeLabel = nowTimeLabel(), txHash = hash
+                    )
+                )
+                updateSwap { cur ->
+                    cur.copy(txHash = hash, resultMessage = "Sent. Waiting for confirmation…",
+                        steps = cur.steps.map { st -> if (st.id == "swap") st.copy(status = TradeStepStatus.DONE, detail = "Sent") else st })
+                }
+                val ok = runCatching { swapEngine.waitForReceipt(rpcCtx(), hash) }
+                if (ok.isSuccess) {
+                    updateActivityStatus(activityId, WalletTxStatus.CONFIRMED)
+                    updateSwap { it.copy(submitting = false, resultMessage = "Swap confirmed", amountText = "", route = null) }
+                    emitMessage("Swap ${from.symbol} → ${to.symbol} confirmed")
+                } else {
+                    val msg = ok.exceptionOrNull()?.message ?: "Not confirmed"
+                    updateActivityStatus(activityId, WalletTxStatus.FAILED, msg)
+                    updateSwap { it.copy(submitting = false, resultMessage = msg) }
+                }
+                refreshWalletBalance(active.id)
+                refreshHoldings()
+                updateSwap { cur -> if (!cur.open) cur else cur.copy(assets = mergeExtra(buildSwapAssets(), cur.assets)) }
+                refreshCustomSwapBalances(active.address)
+            }
+            res.onFailure { e ->
+                val msg = e.message ?: "Swap failed"
+                updateSwap { cur ->
+                    cur.copy(submitting = false, resultMessage = msg,
+                        steps = cur.steps.map { st -> if (st.status == TradeStepStatus.RUNNING) st.copy(status = TradeStepStatus.FAILED, detail = msg.take(80)) else st })
+                }
+                recordActivity(
+                    WalletActivityRecord(
+                        id = "tx_${UUID.randomUUID().toString().take(8)}", walletId = active.id, action = "Swap ${from.symbol} → ${to.symbol}",
+                        tokenTicker = to.symbol, amountLabel = label, status = WalletTxStatus.FAILED,
+                        timeLabel = nowTimeLabel(), txHash = "", errorMessage = msg
+                    )
+                )
+            }
+        }
+    }
+
+    /** Re-reads balances of pasted (non-catalog) tokens in the swap list after a trade. */
+    private suspend fun refreshCustomSwapBalances(wallet: String) {
+        val heldKeys = _uiState.value.holdings.items.map { it.address.lowercase(Locale.US) }.toSet()
+        val catalogKeys = _uiState.value.pairAssets.map { it.address.lowercase(Locale.US) }.toSet()
+        val extras = _uiState.value.swap.assets.filter {
+            !it.isNative && it.address.lowercase(Locale.US) !in heldKeys && it.address.lowercase(Locale.US) !in catalogKeys
+        }
+        extras.forEach { a ->
+            runCatching { tradeEngine.loadCustomAsset(rpcCtx(), wallet, a.address) }.onSuccess { fresh ->
+                updateSwap { s -> s.copy(assets = s.assets.map { if (it.address.equals(fresh.address, ignoreCase = true)) fresh else it }) }
+            }
+        }
+    }
+
+    fun swapInsteadOfTrade(tokenAddress: String) {
+        closeTrade()
+        openSwap(from = PairAssetsCatalog.ZERO_ADDRESS, to = tokenAddress)
     }
 }

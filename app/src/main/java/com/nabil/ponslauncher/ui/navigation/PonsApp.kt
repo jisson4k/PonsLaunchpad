@@ -56,6 +56,7 @@ import com.nabil.ponslauncher.ui.screens.LaunchpadScreen
 import com.nabil.ponslauncher.ui.screens.NetworkAndKeysScreen
 import com.nabil.ponslauncher.ui.screens.SendSheet
 import com.nabil.ponslauncher.ui.screens.SettingsScreen
+import com.nabil.ponslauncher.ui.screens.SwapDialog
 import com.nabil.ponslauncher.ui.screens.TradeDialog
 import com.nabil.ponslauncher.ui.screens.TokenDetailScreen
 import com.nabil.ponslauncher.ui.screens.WalletDetailScreen
@@ -283,7 +284,9 @@ fun PonsApp(vm: PonsViewModel = viewModel()) {
                                 onCopy = copyWithFeedback,
                                 onOpenWalletSwitcher = { vm.setShowQuickWalletSwitcher(true) },
                                 onOpenAddWallet = { vm.setShowAddWalletSheet(true) },
-                                onSend = vm::openSend
+                                onSend = vm::openSend,
+                                onSwap = { addr -> vm.openSwap(from = addr) },
+                                onRefreshHoldings = vm::refreshHoldingsNow
                             )
                             AppTab.SETTINGS -> SettingsScreen(
                                 state = state,
@@ -371,7 +374,22 @@ fun PonsApp(vm: PonsViewModel = viewModel()) {
             onAmount = vm::setTradeAmount,
             onSlippage = vm::setTradeSlippage,
             onMax = vm::setTradeMax,
-            onSubmit = vm::executeTrade
+            onSubmit = vm::executeTrade,
+            onSwapInstead = vm::swapInsteadOfTrade
+        )
+
+        SwapDialog(
+            state = state.swap,
+            explorerBaseUrl = state.settings.explorerUrl,
+            onClose = vm::closeSwap,
+            onPicker = vm::setSwapPicker,
+            onPickerQuery = vm::setSwapPickerQuery,
+            onPick = vm::pickSwapAsset,
+            onFlip = vm::flipSwap,
+            onAmount = vm::setSwapAmount,
+            onSlippage = vm::setSwapSlippage,
+            onMax = vm::setSwapMax,
+            onSubmit = vm::executeSwapRoute
         )
 
         SendSheet(

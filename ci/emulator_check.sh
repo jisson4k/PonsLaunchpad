@@ -29,7 +29,7 @@ PY
   adb exec-out screencap -p > "$OUT/tab_$1.png"
   echo "Opened tab $1"
 }
-for t in Launchpad Creator Settings Home "Open token by address" Cancel; do tap_text "$t"; done
+for t in Launchpad Creator Swap Back Settings Home "Open token by address" Cancel; do tap_text "$t"; done
 adb logcat -d > "$OUT/logcat.txt"
 if ! adb shell pidof $PKG >/dev/null; then echo "APP NOT RUNNING"; fail=1; fi
 if grep -E "FATAL EXCEPTION|ANR in $PKG" "$OUT/logcat.txt" | grep -q .; then

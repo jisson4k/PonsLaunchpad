@@ -138,6 +138,58 @@ object TradeAbi {
         return executeCall(CMD_V4_SWAP, listOf(input), deadline)
     }
 
+    // ---------- multi-hop (any token) ----------
+    const val ACTIONS_EXACT_IN_PATH = "070c0f" // SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL
+
+    /** One hop of a v4 path: the currency you end this hop holding, and the pool to get there. */
+    data class PathHop(val intermediateCurrency: String, val fee: Int, val tickSpacing: Int, val hooks: String)
+
+    /** PathKey[] tail: (address intermediateCurrency, uint24 fee, int24 tickSpacing, address hooks, bytes hookData). */
+    private fun pathKeysTail(hops: List<PathHop>): String {
+        val items = hops.map { h ->
+            wordAddr(h.intermediateCurrency) + word(h.fee.toLong()) + word(h.tickSpacing.toLong()) +
+                wordAddr(h.hooks) + word(0xa0) + word(0)
+        }
+        val sb = StringBuilder(word(items.size.toLong()))
+        var offset = items.size * 32L
+        items.forEach { sb.append(word(offset)); offset += it.length / 2 }
+        items.forEach { sb.append(it) }
+        return sb.toString()
+    }
+
+    /** Quoter.quoteExactInput((address exactCurrency, PathKey[] path, uint128 exactAmount)). */
+    fun quoteExactInput(currencyIn: String, hops: List<PathHop>, amountIn: BigInteger): String =
+        "0x" + sel("quoteExactInput((address,(address,uint24,int24,address,bytes)[],uint128))") +
+            word(0x20) + wordAddr(currencyIn) + word(0x60) + word(amountIn) + pathKeysTail(hops)
+
+    /** abi.encode(ExactInputParams(currencyIn, path, minHopPriceX36 = [], amountIn, amountOutMinimum)). */
+    fun swapExactInParams(currencyIn: String, hops: List<PathHop>, amountIn: BigInteger, minOut: BigInteger): String {
+        val p = pathKeysTail(hops)
+        return word(0x20) + wordAddr(currencyIn) + word(0xa0) + word(0xa0L + p.length / 2) +
+            word(amountIn) + word(minOut) + p + word(0)
+    }
+
+    fun buildPathSwapCalldata(
+        currencyIn: String,
+        hops: List<PathHop>,
+        amountIn: BigInteger,
+        minOut: BigInteger,
+        deadline: Long
+    ): String {
+        val currencyOut = hops.last().intermediateCurrency
+        val input = v4SwapInput(
+            ACTIONS_EXACT_IN_PATH,
+            listOf(
+                swapExactInParams(currencyIn, hops, amountIn, minOut),
+                currencyAmount(currencyIn, amountIn),
+                currencyAmount(currencyOut, minOut)
+            )
+        )
+        return executeCall(CMD_V4_SWAP, listOf(input), deadline)
+    }
+
+    fun stateViewLiquidity(poolIdHex: String) = "0x" + sel("getLiquidity(bytes32)") + poolIdHex.removePrefix("0x").padStart(64, '0')
+
     // ---------- simple calls ----------
     fun erc20Transfer(to: String, amount: BigInteger) = "0x" + sel("transfer(address,uint256)") + wordAddr(to) + word(amount)
     fun erc20Approve(spender: String, amount: BigInteger) = "0x" + sel("approve(address,uint256)") + wordAddr(spender) + word(amount)
@@ -191,6 +243,7 @@ object TradeAbi {
             "V4TooLittleReceived(uint256,uint256)" to "Price moved past your slippage. Raise slippage or try a smaller amount.",
             "V4TooMuchRequested(uint256,uint256)" to "Swap needed more input than allowed.",
             "V4TooLittleReceivedPerHopSingle(uint256,uint256)" to "Price moved past your slippage.",
+            "V4TooLittleReceivedPerHop(uint256,uint256,uint256)" to "Price moved past your slippage.",
             "DeadlinePassed(uint256)" to "Transaction deadline passed. Try again.",
             "TransactionDeadlinePassed()" to "Transaction deadline passed. Try again.",
             "AllowanceExpired(uint256)" to "Permit2 allowance expired. Try again to re-approve.",

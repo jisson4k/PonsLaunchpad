@@ -101,3 +101,9 @@ No app lock, no PIN or biometrics, and no confirmation prompts for launching or 
 - Send: Creator wallet card "Send". ETH (Max leaves worst-case gas) or ERC-20 transfer (simulated first). EIP-55 checked.
 - Speed: escrow / hook / vault reads now go out as JSON-RPC batches (2 round trips instead of ~8 per token), Home shows tokens as soon as the list loads and fills the rest in parallel, duplicate Home refreshes are coalesced, wallet quotas load 4 at a time.
 - Not yet tested on chain with a real wallet: try small amounts from a spare wallet first.
+
+## v1.2.0 (2026-12-25): any-token Swap + Holdings
+- Swap (Creator wallet card "Swap", tap a holding, or "Swap … instead" on a non-Pons token): from/to any asset in ETH + the Pons API quote-asset list + pasted ERC-20 address.
+- Routing (crypto/SwapEngine.kt), all read on chain: hookless v4 pools on tiers (100,1) (500,10) (3000,60) (10000,200) (2500,50) (50,1) kept only if StateView.getLiquidity > 0, plus Pons v3 pools (getLaunchedToken + hookOf). Direct or 2-hop via ETH / USDG (USDG address from the Pons quote-asset list). Up to 40 candidates priced in one batch with Quoter.quoteExactInput; best output wins. Snipe tax checked on any Pons hop.
+- Execution: SWAP_EXACT_IN (0x07) + SETTLE_ALL + TAKE_ALL, ExactInputParams(currencyIn, PathKey[], minHopPriceX36 = [], amountIn, amountOutMinimum). Verified 2026-12-25: quoteExactInput selector in Quoter bytecode; ETH -> USDG -> TSLA and ETH -> NVDA -> Pons token quoted live; ETH -> USDG -> TSLA swap simulated OK on the router. Golden test in TradeAbiTest.
+- Holdings: ETH + every quote asset + my tokens, non-zero only, batched balanceOf; USD from ETH price, stables = 1, others from the existing price service.

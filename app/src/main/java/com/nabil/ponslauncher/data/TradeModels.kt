@@ -92,3 +92,47 @@ data class SendUiState(
 ) {
     val selected: SendAsset? get() = assets.firstOrNull { it.address.equals(selectedAddress, ignoreCase = true) }
 }
+
+/** A priced route through Uniswap v4 pools (hookless pools and Pons pools), read from chain. */
+@Immutable
+data class SwapRoute(
+    val currencyIn: String,
+    val hops: List<com.nabil.ponslauncher.crypto.TradeAbi.PathHop>,
+    val amountInWei: BigInteger,
+    val amountOutWei: BigInteger,
+    val minOutWei: BigInteger,
+    val label: String,
+    val snipeTaxBps: Int
+)
+
+@Immutable
+data class SwapUiState(
+    val open: Boolean = false,
+    val assets: List<SendAsset> = emptyList(),
+    val loadingAssets: Boolean = false,
+    val fromAddress: String = PairAssetsCatalog.ZERO_ADDRESS,
+    val toAddress: String? = null,
+    val pickerFor: String? = null, // "from" | "to" | null
+    val pickerQuery: String = "",
+    val amountText: String = "",
+    val slippageText: String = "1",
+    val quoting: Boolean = false,
+    val route: SwapRoute? = null,
+    val quoteError: String? = null,
+    val submitting: Boolean = false,
+    val steps: List<TradeStep> = emptyList(),
+    val txHash: String? = null,
+    val resultMessage: String? = null,
+    val error: String? = null
+) {
+    val from: SendAsset? get() = assets.firstOrNull { it.address.equals(fromAddress, ignoreCase = true) }
+    val to: SendAsset? get() = toAddress?.let { a -> assets.firstOrNull { it.address.equals(a, ignoreCase = true) } }
+}
+
+@Immutable
+data class HoldingsState(
+    val loading: Boolean = false,
+    val items: List<SendAsset> = emptyList(),
+    val usdByAddress: Map<String, Double> = emptyMap(),
+    val error: String? = null
+)

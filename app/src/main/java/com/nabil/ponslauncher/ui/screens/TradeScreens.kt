@@ -124,7 +124,8 @@ fun TradeDialog(
     onAmount: (String) -> Unit,
     onSlippage: (String) -> Unit,
     onMax: () -> Unit,
-    onSubmit: () -> Unit
+    onSubmit: () -> Unit,
+    onSwapInstead: (String) -> Unit = {}
 ) {
     if (!state.open) return
     Dialog(
@@ -182,6 +183,10 @@ fun TradeDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("trade_unsupported")
                         )
+                        Button(
+                            onClick = { onSwapInstead(info.tokenAddress) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("trade_swap_instead")
+                        ) { Text("Swap ${info.symbol} on Uniswap v4 instead") }
                         return@Column
                     }
 

@@ -73,6 +73,8 @@ fun CreatorScreen(
     onOpenWalletSwitcher: () -> Unit,
     onOpenAddWallet: () -> Unit,
     onSend: () -> Unit = {},
+    onSwap: (String?) -> Unit = {},
+    onRefreshHoldings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sc = LocalStatusColors.current
@@ -229,17 +231,36 @@ fun CreatorScreen(
                                     )
                                 }
                                 Spacer(Modifier.height(10.dp))
-                                OutlinedButton(
-                                    onClick = onSend,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .testTag("creator_send_button")
-                                ) {
-                                    Icon(Icons.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Send")
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { onSwap(null) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("creator_swap_button")
+                                    ) {
+                                        Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Swap")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onSend,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("creator_send_button")
+                                    ) {
+                                        Icon(Icons.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Send")
+                                    }
                                 }
+                                Spacer(Modifier.height(8.dp))
+                                HoldingsList(
+                                    holdings = state.holdings,
+                                    onTap = { addr -> onSwap(addr) },
+                                    onRefresh = onRefreshHoldings
+                                )
                             }
                         }
                     }
