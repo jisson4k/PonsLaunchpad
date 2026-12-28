@@ -5,7 +5,6 @@ import org.web3j.abi.FunctionReturnDecoder
 import org.web3j.abi.TypeReference
 import org.web3j.abi.datatypes.Address
 import org.web3j.abi.datatypes.Function
-import org.web3j.abi.datatypes.generated.Bytes32
 import org.web3j.abi.datatypes.generated.Uint256
 import org.web3j.crypto.Bip32ECKeyPair
 import org.web3j.crypto.Credentials
@@ -19,12 +18,10 @@ import java.math.BigInteger
 import java.util.Locale
 
 /**
- * Wallet cryptography, ABI encoding/decoding, and EIP-1559 signing backed by web3j
- * (Bouncy Castle under the hood). No hand-rolled elliptic curve, Keccak, or RLP code.
+ * Multi-chain EVM wallet cryptography, ABI helpers, and EIP-1559 transaction signing
+ * backed by web3j (BouncyCastle under the hood).
  */
 object EvmCrypto {
-
-    /** Standard MetaMask BIP-44 derivation path for Ethereum account 1: m/44'/60'/0'/0/0. */
     private val ETH_PATH = intArrayOf(
         44 or Bip32ECKeyPair.HARDENED_BIT,
         60 or Bip32ECKeyPair.HARDENED_BIT,
@@ -32,6 +29,8 @@ object EvmCrypto {
         0,
         0
     )
+
+    const val ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 
     fun isValidMnemonic(words: List<String>): Boolean {
         if (words.size != 12 && words.size != 24) return false
@@ -44,13 +43,11 @@ object EvmCrypto {
         return MnemonicUtils.generateSeed(normalized, passphrase)
     }
 
-    /** Derives the 32-byte private key hex at m/44'/60'/0'/0/0 using web3j BIP-32. */
     fun deriveEthPrivateKeyHexFromMnemonic(words: List<String>, passphrase: String = ""): String {
         val seed = mnemonicToSeed(words, passphrase)
         val master = Bip32ECKeyPair.generateKeyPair(seed)
         val derived = Bip32ECKeyPair.deriveKeyPair(master, ETH_PATH)
-        val hex = derived.privateKey.toString(16).padStart(64, '0')
-        return hex.lowercase(Locale.US)
+        return derived.privateKey.toString(16).padStart(64, '0').lowercase(Locale.US)
     }
 
     fun addressFromPrivateKeyHex(privateKeyHex: String): String {
@@ -62,15 +59,19 @@ object EvmCrypto {
         return Keys.toChecksumAddress(credentials.address)
     }
 
-    fun toChecksumAddress(address: String): String =
-        Keys.toChecksumAddress(address.trim())
+    fun isValidAddress(address: String?): Boolean {
+        if (address.isNullOrBlank()) return false
+        val clean = address.trim()
+        return clean.matches(Regex("^0x[0-9a-fA-F]{40}$")) &&
+            !clean.equals(ZERO_ADDRESS, ignoreCase = true)
+    }
 
-    fun keccak256Hex(bytes: ByteArray): String =
-        Numeric.toHexString(Hash.sha3(bytes))
+    fun toChecksumAddress(address: String): String = Keys.toChecksumAddress(address.trim())
 
     fun keccak256(bytes: ByteArray): ByteArray = Hash.sha3(bytes)
 
-    /** ABI 4-byte selector for any Solidity function signature, e.g. "claim()". */
+    fun keccak256Hex(bytes: ByteArray): String = Numeric.toHexString(Hash.sha3(bytes))
+
     fun functionSelector(signature: String): ByteArray =
         Hash.sha3(signature.toByteArray(Charsets.US_ASCII)).copyOfRange(0, 4)
 
@@ -79,94 +80,6 @@ object EvmCrypto {
 
     fun encodeFunctionCall(name: String, inputs: List<org.web3j.abi.datatypes.Type<*>> = emptyList()): String =
         FunctionEncoder.encode(Function(name, inputs, emptyList()))
-
-    fun encodeNoArgAddressCall(name: String): String {
-        val fn = Function(name, emptyList(), listOf(object : TypeReference<Address>() {}))
-        return FunctionEncoder.encode(fn)
-    }
-
-    fun encodeAddressToAddressCall(name: String, arg: String): String {
-        val fn = Function(name, listOf(Address(arg)), listOf(object : TypeReference<Address>() {}))
-        return FunctionEncoder.encode(fn)
-    }
-
-    fun encodeBalanceOfCall(walletAddress: String): String {
-        val fn = Function(
-            PonsContractsConfig.FeeEscrowAbi.BALANCE_OF,
-            listOf(Address(walletAddress)),
-            listOf(object : TypeReference<Uint256>() {})
-        )
-        return FunctionEncoder.encode(fn)
-    }
-
-    fun encodeBalanceOfTokenCall(walletAddress: String, tokenAddress: String): String {
-        val fn = Function(
-            PonsContractsConfig.FeeEscrowAbi.BALANCE_OF_TOKEN,
-            listOf(Address(walletAddress), Address(tokenAddress)),
-            listOf(object : TypeReference<Uint256>() {})
-        )
-        return FunctionEncoder.encode(fn)
-    }
-
-    fun encodeVaultReadCall(name: String, tokenAddress: String): String {
-        val fn = Function(
-            name,
-            listOf(Address(tokenAddress)),
-            listOf(object : TypeReference<Uint256>() {})
-        )
-        return FunctionEncoder.encode(fn)
-    }
-
-    fun encodePendingHookReadCall(name: String, poolIdHex: String, currencyAddress: String): String {
-        val cleanPool = poolIdHex.trim().removePrefix("0x").removePrefix("0X")
-        require(cleanPool.length == 64 && cleanPool.all { it in "0123456789abcdefABCDEF" }) {
-            "Pool ID must be 32-byte hex (bytes32)"
-        }
-        val poolBytes = Numeric.hexStringToByteArray(cleanPool)
-        val currency = currencyAddress.trim().ifBlank { "0x0000000000000000000000000000000000000000" }
-        val fn = Function(
-            name,
-            listOf(Bytes32(poolBytes), Address(currency)),
-            listOf(object : TypeReference<Uint256>() {})
-        )
-        return FunctionEncoder.encode(fn)
-    }
-
-    fun encodePendingFeesCall(poolIdHex: String, currencyAddress: String): String =
-        encodePendingHookReadCall(PonsContractsConfig.HookAbi.PENDING_FEES, poolIdHex, currencyAddress)
-
-    fun encodePendingCreatorTaxCall(poolIdHex: String, currencyAddress: String): String =
-        encodePendingHookReadCall(PonsContractsConfig.HookAbi.PENDING_CREATOR_TAX, poolIdHex, currencyAddress)
-
-    fun encodeClaimEthCall(): String =
-        FunctionEncoder.encode(Function(PonsContractsConfig.FeeEscrowAbi.CLAIM, emptyList(), emptyList()))
-
-    fun encodeClaimTokenCall(tokenAddress: String): String =
-        FunctionEncoder.encode(
-            Function(
-                PonsContractsConfig.FeeEscrowAbi.CLAIM_TOKEN,
-                listOf(Address(tokenAddress)),
-                emptyList()
-            )
-        )
-
-    fun encodeBuybackReleaseCall(tokenAddress: String): String =
-        FunctionEncoder.encode(
-            Function(
-                PonsContractsConfig.BuybackVaultAbi.RELEASE,
-                listOf(Address(tokenAddress)),
-                emptyList()
-            )
-        )
-
-    fun encodeTransferFeeRecipientCall(tokenAddress: String, newRecipient: String): String =
-        FunctionEncoder.encode(
-            Function(
-                PonsContractsConfig.FactoryAbi.TRANSFER_CREATOR_FEE_RECIPIENT,
-                listOf(Address(tokenAddress), Address(newRecipient)),
-                emptyList()
-            )
-        )
 
     fun decodeSingleAddress(rawHex: String): String? {
         if (rawHex.isBlank() || rawHex == "0x") return null
@@ -191,10 +104,10 @@ object EvmCrypto {
         }.getOrNull()
     }
 
-    /** Signs an EIP-1559 (type 0x02) transaction using web3j and returns (rawTxHex, txHashHex). */
+    /** Signs an EIP-1559 (type 0x02) transaction for any EVM chainId. */
     fun signEip1559Transaction(
         privateKeyHex: String,
-        chainId: Long = PonsContractsConfig.CHAIN_ID,
+        chainId: Long,
         nonce: BigInteger,
         maxPriorityFeePerGas: BigInteger,
         maxFeePerGas: BigInteger,
@@ -217,10 +130,29 @@ object EvmCrypto {
             maxFeePerGas
         )
         val signedBytes = TransactionEncoder.signMessage(rawTx, credentials)
-        val rawTxHex = Numeric.toHexString(signedBytes)
-        val txHash = Numeric.toHexString(Hash.sha3(signedBytes))
-        return rawTxHex to txHash
+        return Numeric.toHexString(signedBytes) to Numeric.toHexString(Hash.sha3(signedBytes))
     }
+
+    /** Signs a contract deployment EIP-1559 transaction (toAddress = ""). */
+    fun signEip1559Deployment(
+        privateKeyHex: String,
+        chainId: Long,
+        nonce: BigInteger,
+        maxPriorityFeePerGas: BigInteger,
+        maxFeePerGas: BigInteger,
+        gasLimit: BigInteger,
+        initCodeHex: String
+    ): Pair<String, String> = signEip1559Transaction(
+        privateKeyHex = privateKeyHex,
+        chainId = chainId,
+        nonce = nonce,
+        maxPriorityFeePerGas = maxPriorityFeePerGas,
+        maxFeePerGas = maxFeePerGas,
+        gasLimit = gasLimit,
+        toAddress = "",
+        valueWei = BigInteger.ZERO,
+        dataHex = initCodeHex
+    )
 
     fun toHex(bytes: ByteArray): String = Numeric.toHexStringNoPrefix(bytes)
 

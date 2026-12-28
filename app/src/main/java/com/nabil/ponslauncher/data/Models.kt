@@ -1,466 +1,298 @@
 package com.nabil.ponslauncher.data
 
 import androidx.compose.runtime.Immutable
-import com.nabil.ponslauncher.ui.theme.AccentPreset
-import com.nabil.ponslauncher.ui.theme.ListDensity
-import com.nabil.ponslauncher.ui.theme.ThemeMode
-import java.util.UUID
+import java.math.BigInteger
 
 enum class AppTab(val label: String) {
-    HOME("Home"),
-    LAUNCHPAD("Launchpad"),
-    CREATOR("Creator"),
-    SETTINGS("Settings")
+    DISCOVER("Discover"),
+    FLASH("Flash"),
+    POSITIONS("Positions"),
+    WALLET("Wallet"),
+    ACTIVITY("Activity")
 }
 
-enum class LaunchStatus(val label: String) {
-    QUEUED("Queued"),
-    HELD_FOR_GAS("Held for gas"),
-    SUBMITTED("Submitted"),
-    CONFIRMED("Confirmed"),
-    FAILED("Failed"),
-    EXPIRED("Expired");
-
-    val isPending: Boolean
-        get() = this == QUEUED || this == HELD_FOR_GAS || this == SUBMITTED
-
-    val isFailedOrExpired: Boolean
-        get() = this == FAILED || this == EXPIRED
-}
-
-enum class HomeFilter(val label: String) {
-    ALL("All"),
-    CONFIRMED("Confirmed"),
-    PENDING("Pending"),
-    FAILED("Failed")
-}
-
-enum class EarningsPeriod(val label: String, val windowMillis: Long) {
-    DAY("24h", 24L * 60 * 60 * 1000),
-    WEEK("7d", 7L * 24 * 60 * 60 * 1000),
-    MONTH("30d", 30L * 24 * 60 * 60 * 1000),
-    ALL("All", Long.MAX_VALUE)
-}
-
-enum class PairCategory(val label: String) {
-    CRYPTO("Crypto"),
-    STOCKS_ETFS("Stocks & ETFs"),
-    COMMUNITY("Community")
-}
-
-enum class WalletImportType(val label: String) {
-    SEED("Seed"),
-    PRIVATE_KEY("Private key")
-}
-
-enum class ApiKeyStatus(val label: String) {
-    LINKED("Linked"),
-    NONE("No API key"),
-    REFUSED("Key refused")
-}
-
-enum class QuotaHealth { GOOD, LOW, EXHAUSTED, UNAVAILABLE }
-
-/**
- * Mirrors live response from GET /v1/account/limits.
- * All values start unloaded (isLoaded = false) until fetched from Pons.
- */
-@Immutable
-data class WalletQuota(
-    val isLoaded: Boolean = false,
-    val errorReason: String? = null,
-    val dailyLimit: Int = 20,
-    val walletLaunchesToday: Int = 0,
-    val nextLaunchInSecs: Int = 0,
-    val budgetRemainingUsd: Double? = null,
-    val walletSpentTodayUsd: Double? = null,
-    val budgetResetsInSecs: Int? = null
-) {
-    val launchesLeft: Int
-        get() = (dailyLimit - walletLaunchesToday).coerceAtLeast(0)
-
-    val dailyBudgetTotalUsd: Double?
-        get() {
-            val rem = budgetRemainingUsd ?: return null
-            val spent = walletSpentTodayUsd ?: 0.0
-            return (rem + spent).takeIf { it > 0.0 }
-        }
-
-    val isExhausted: Boolean
-        get() = isLoaded && (launchesLeft <= 0 || (budgetRemainingUsd != null && budgetRemainingUsd <= 0.0))
-
-    val fractionLeft: Float
-        get() = if (!isLoaded || dailyLimit <= 0) 0f
-        else (launchesLeft.toFloat() / dailyLimit.toFloat()).coerceIn(0f, 1f)
-
-    val health: QuotaHealth
-        get() = when {
-            !isLoaded -> QuotaHealth.UNAVAILABLE
-            isExhausted -> QuotaHealth.EXHAUSTED
-            fractionLeft <= 0.25f -> QuotaHealth.LOW
-            else -> QuotaHealth.GOOD
-        }
-}
+enum class ChainFamily { EVM, SOLANA, SUI }
 
 @Immutable
-data class WalletAccount(
+data class ChainSpec(
     val id: String,
-    val nickname: String,
-    val address: String,
-    val importType: WalletImportType,
-    val derivationPath: String = STANDARD_ETH_PATH,
-    val wordCount: Int = 12,
-    val ethBalance: Double? = null,
-    val ethBalanceError: String? = null,
-    val avatarEmoji: String = "🚀",
-    val avatarColorHex: Long = 0xFF008A20,
-    val maskedSecretPreview: String = "",
-    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.NONE,
-    val apiKeyHint: String = "",
-    val quota: WalletQuota = WalletQuota()
-) {
-    val canLaunch: Boolean
-        get() = apiKeyStatus == ApiKeyStatus.LINKED && (!quota.isLoaded || !quota.isExhausted)
-
-    val health: QuotaHealth
-        get() = if (apiKeyStatus != ApiKeyStatus.LINKED) QuotaHealth.UNAVAILABLE else quota.health
-
-    val shortCounter: String
-        get() = when {
-            apiKeyStatus == ApiKeyStatus.NONE -> "No key"
-            apiKeyStatus == ApiKeyStatus.REFUSED -> "Refused"
-            !quota.isLoaded -> "—"
-            else -> "${quota.launchesLeft}/${quota.dailyLimit}"
-        }
-
-    companion object {
-        const val STANDARD_ETH_PATH = "m/44'/60'/0'/0/0"
-    }
-}
+    val name: String,
+    val family: ChainFamily,
+    val chainId: Long,
+    val nativeSymbol: String,
+    val nativeDecimals: Int,
+    val defaultRpcUrl: String,
+    val fallbackRpcUrls: List<String> = emptyList(),
+    val explorerBaseUrl: String,
+    val dexScreenerId: String,
+    val kyberChainSlug: String,
+    val wrappedNative: String,
+    val uniV4PoolManager: String
+)
 
 @Immutable
-data class PairAsset(
+data class TokenSpec(
+    val chainId: String,
     val symbol: String,
     val name: String,
     val address: String,
-    val decimals: Int = 18,
-    val category: PairCategory,
-    val badgeColorHex: Long,
+    val decimals: Int,
+    val isStable: Boolean = false
+)
+
+@Immutable
+data class FlashLenderSpec(
+    val id: String,
+    val chainId: String,
+    val name: String,
+    val address: String,
+    val providerAddress: String = "",
+    val feeBps: Int? = null,
+    val callbackName: String,
+    val verified: Boolean,
+    val verificationNote: String = "Verified live on-chain",
+    val isAaveFork: Boolean = false,
+    val supportsMultiAsset: Boolean = false
+)
+
+enum class FlashStrategy(val label: String, val summary: String) {
+    ARBITRAGE("Arbitrage", "Borrow, buy on route A, sell on route B, repay."),
+    TRIANGULAR_ARB("Triangular Arbitrage", "Borrow A, swap A → B → C → A, repay."),
+    LIQUIDATION("Liquidation", "Borrow debt asset, liquidate, swap seized collateral, repay."),
+    COLLATERAL_SWAP("Collateral Swap", "Swap a position's collateral asset atomically."),
+    DEBT_SWAP("Debt Swap", "Swap a position's debt asset atomically."),
+    REFINANCE("Refinance", "Move a position between lending protocols in one tx."),
+    LEVERAGE("Leverage Up / Down", "Loop or unwind collateral and debt in one tx."),
+    CLOSE_POSITION("Close Position", "Flash-repay all debt, withdraw collateral, swap, repay."),
+    CUSTOM("Custom Steps", "Arrange ordered swap, supply, borrow, repay, withdraw, liquidate steps.")
+}
+
+enum class CustomStepKind(val label: String) {
+    SWAP("Swap"),
+    SUPPLY("Supply"),
+    BORROW("Borrow"),
+    REPAY("Repay"),
+    WITHDRAW("Withdraw"),
+    LIQUIDATE("Liquidate")
+}
+
+@Immutable
+data class CustomFlashStep(
+    val id: String,
+    val kind: CustomStepKind,
+    val protocol: String,
+    val tokenIn: String,
+    val tokenOut: String,
+    val amount: String
+)
+
+enum class WalletImportKind(val label: String) {
+    SEED_12("12-word Seed"),
+    SEED_24("24-word Seed"),
+    PRIVATE_KEY("EVM Private Key")
+}
+
+@Immutable
+data class MultiChainWallet(
+    val id: String,
+    val nickname: String,
+    val importKind: WalletImportKind,
+    val evmAddress: String,
+    val solanaAddress: String = "",
+    val suiAddress: String = "",
+    val evmPath: String = "m/44'/60'/0'/0/0",
+    val solanaPath: String = "m/44'/501'/0'/0'",
+    val suiPath: String = "m/44'/784'/0'/0'/0'"
+) {
+    val hasSeedDerivedChains: Boolean
+        get() = solanaAddress.isNotBlank() && suiAddress.isNotBlank()
+}
+
+@Immutable
+data class TokenHolding(
+    val chainId: String,
+    val symbol: String,
+    val name: String,
+    val address: String,
+    val decimals: Int,
+    val rawAmount: String,
+    val balance: Double,
     val usdPrice: Double? = null,
-    val iconUrl: String? = null
-)
-
-@Immutable
-data class SocialLinks(
-    val x: String = "",
-    val telegram: String = "",
-    val discord: String = "",
-    val website: String = "",
-    val farcaster: String = ""
+    val isNative: Boolean = false
 ) {
-    fun hasAny(): Boolean = x.isNotBlank() || telegram.isNotBlank() ||
-        discord.isNotBlank() || website.isNotBlank() || farcaster.isNotBlank()
+    val usdValue: Double? get() = usdPrice?.let { balance * it }
 }
 
 @Immutable
-data class ClaimRecord(
+data class ArbitrageOpportunity(
     val id: String,
-    val tokenId: String = "",
-    val walletId: String = "",
-    val timestampMillis: Long = System.currentTimeMillis(),
-    val dateLabel: String,
-    val amountAsset: Double,
-    val assetSymbol: String,
-    val amountUsd: Double?,
-    val txHash: String
+    val chainId: String,
+    val pairLabel: String,
+    val tokenInAddress: String,
+    val tokenInSymbol: String,
+    val tokenInDecimals: Int,
+    val tokenOutAddress: String,
+    val tokenOutSymbol: String,
+    val tokenOutDecimals: Int,
+    val amountInHuman: String,
+    val routeABuy: String,
+    val routeBSell: String,
+    val routeAOutHuman: Double,
+    val routeBOutHuman: Double,
+    val grossDiffUsd: Double,
+    val estLoanFeeUsd: Double,
+    val estGasUsd: Double,
+    val netProfitUsd: Double,
+    val fetchedAtMs: Long = System.currentTimeMillis()
 )
 
 @Immutable
-data class EarningsPoint(
-    val label: String,
-    val usdValue: Double
-)
-
-enum class PriceRange(val label: String) {
-    H24("24H"),
-    D7("7D"),
-    D30("30D")
-}
-
-@Immutable
-data class TokenMarketData(
-    val priceUsd: Double,
-    val change24hPercent: Double? = null,
-    val marketCapUsd: Double? = null,
-    val fdvUsd: Double? = null,
-    val liquidityUsd: Double? = null,
-    val volume24hUsd: Double? = null,
-    val imageUrl: String? = null,
-    val topPoolAddress: String? = null,
-    val series24h: List<EarningsPoint> = emptyList(),
-    val series7d: List<EarningsPoint> = emptyList(),
-    val series30d: List<EarningsPoint> = emptyList(),
-    val lastUpdatedLabel: String? = null,
-    val isRateLimited: Boolean = false
-)
-
-enum class RpcProviderType { OFFICIAL, ALCHEMY, CUSTOM }
-
-@Immutable
-data class RpcEndpoint(
+data class LiquidationOpportunity(
     val id: String,
-    val name: String,
-    val url: String,
-    val providerType: RpcProviderType,
-    val isHealthy: Boolean? = null,
-    val latencyMs: Int? = null,
-    val latestBlock: Long? = null,
-    val errorMessage: String? = null,
-    val alchemyKeyMasked: String = ""
-) {
-    val isOfficial: Boolean get() = providerType == RpcProviderType.OFFICIAL
-}
-
-enum class PriceRefreshInterval(val label: String, val seconds: Int) {
-    S30("30s", 30),
-    M1("1m", 60),
-    M5("5m", 300),
-    MANUAL("Manual", 0)
-}
-
-enum class DisplayCurrency(val label: String, val symbol: String) {
-    USD("USD", "$"),
-    EUR("EUR", "€"),
-    ETH("ETH", "Ξ")
-}
-
-@Immutable
-data class OtherApiKey(
-    val id: String,
-    val name: String,
-    val keyValue: String
+    val chainId: String,
+    val protocol: String,
+    val poolAddress: String = "",
+    val borrower: String,
+    val healthFactor: Double,
+    val collateralUsd: Double,
+    val debtUsd: Double,
+    val liquidationBonusPct: Double,
+    val estNetUsd: Double,
+    val collateralAssetAddress: String = "",
+    val collateralSymbol: String = "",
+    val collateralDecimals: Int = 18,
+    val debtAssetAddress: String = "",
+    val debtSymbol: String = "",
+    val debtDecimals: Int = 6,
+    val debtRaw: String = "",
+    val marketId: String = "",
+    val lltvRaw: String = ""
 )
 
-enum class ClaimableAssetKind(val label: String) {
-    NATIVE_ETH("ETH fees"),
-    PAIR_TOKEN("Pair fees"),
-    BUYBACK_TOKEN("Released vest")
-}
-
-/**
- * One deduplicated FeeEscrow balance row per wallet per asset.
- * FeeEscrow holds a single balance per (wallet, asset), never per token.
- */
 @Immutable
-data class ClaimableAssetRow(
-    val walletId: String,
-    val assetSymbol: String,
-    val tokenAddress: String,
-    val decimals: Int = 18,
-    val kind: ClaimableAssetKind,
-    val amountWei: String,
-    val amount: Double,
-    val usdPrice: Double? = null
-) {
-    val id: String get() = "${walletId}_${tokenAddress.lowercase()}"
-    val isNativeEth: Boolean get() = kind == ClaimableAssetKind.NATIVE_ETH
-    val usdValue: Double? get() = usdPrice?.let { amount * it }
-}
-
-enum class FeeRecipientSupport {
-    UNKNOWN,
-    CHECKING,
-    SUPPORTED,
-    UNAVAILABLE,
-    ERROR
-}
-
-@Immutable
-data class LaunchedToken(
+data class LendingPosition(
     val id: String,
-    val walletId: String,
-    val name: String,
-    val ticker: String,
-    val pairSymbol: String,
-    val pairTokenAddress: String = PairAssetsCatalog.ZERO_ADDRESS,
-    val pairUsdPrice: Double? = null,
-    val logoUrl: String? = null,
-    val logoUri: String? = null,
-    val logoColorHex: Long = 0xFF008A20,
-    val status: LaunchStatus,
-    val heldForGas: Boolean = false,
-    val launchedAtMillis: Long,
-    val launchedDateLabel: String,
-    val creatorTaxPercent: Double,
-    val buybackEnabled: Boolean,
-    val vestLocked: Double? = null,
-    val vestReleased: Double? = null,
-    val vestVested: Double? = null,
-    val vestReleasable: Double? = null,
-    val hookAddress: String? = null,
-    val tokenAddress: String,
-    val poolId: String,
-    val txHash: String,
-    val gasCostUsd: Double?,
-    val launchBlock: Long?,
-    val feeRecipient: String,
-    val pendingFeesAsset: Double? = null,
-    val pendingCreatorTaxAsset: Double? = null,
-    val pendingSweepError: String? = null,
-    val claimedAsset: Double = 0.0,
-    val marketData: TokenMarketData? = null,
-    val failureReason: String? = null,
-    val failureFixLabel: String? = null,
-    val socials: SocialLinks = SocialLinks(),
-    val claimHistory: List<ClaimRecord> = emptyList(),
-    val earningsSeries: List<EarningsPoint> = emptyList()
-) {
-    val isEthPair: Boolean
-        get() = pairTokenAddress.isBlank() ||
-            pairTokenAddress.equals(PairAssetsCatalog.ZERO_ADDRESS, ignoreCase = true) ||
-            pairSymbol.equals("ETH", ignoreCase = true)
-
-    val pendingSweepTotalAsset: Double?
-        get() {
-            val f = pendingFeesAsset
-            val t = pendingCreatorTaxAsset
-            return if (f == null && t == null) null else (f ?: 0.0) + (t ?: 0.0)
-        }
-
-    val pendingSweepUsd: Double?
-        get() {
-            val total = pendingSweepTotalAsset ?: return null
-            val p = pairUsdPrice ?: return null
-            return total * p
-        }
-
-    val claimedUsd: Double?
-        get() = claimHistory.mapNotNull { it.amountUsd }.takeIf { it.isNotEmpty() }?.sum()
-}
-
-@Immutable
-data class LaunchDraft(
-    val name: String = "",
-    val ticker: String = "",
-    val logoUri: String? = null,
-    val logoFileName: String? = null,
-    val logoError: String? = null,
-    val pairSymbol: String = "ETH",
-    val pairTokenAddress: String = PairAssetsCatalog.ZERO_ADDRESS,
-    val creatorTaxPercent: Double = 0.0,
-    val buybackEnabled: Boolean = false,
-    val idempotencyKey: String = UUID.randomUUID().toString(),
-    val socials: SocialLinks = SocialLinks()
+    val chainId: String,
+    val protocol: String,
+    val poolAddress: String,
+    val totalCollateralUsd: Double,
+    val totalDebtUsd: Double,
+    val availableBorrowsUsd: Double,
+    val currentLiquidationThresholdPct: Double,
+    val ltvPct: Double,
+    val healthFactor: Double,
+    val collateralSymbol: String = "Multi-asset",
+    val debtSymbol: String = "Multi-asset",
+    val collateralAssetAddress: String = "",
+    val debtAssetAddress: String = "",
+    val isAaveFork: Boolean = true,
+    val marketId: String = ""
 )
 
-enum class WalletTxStatus(val label: String) {
+@Immutable
+data class FlashSimulationResult(
+    val isSuccess: Boolean,
+    val grossProfitToken: Double = 0.0,
+    val grossProfitUsd: Double = 0.0,
+    val loanFeeToken: Double = 0.0,
+    val loanFeeUsd: Double = 0.0,
+    val swapFeeUsd: Double = 0.0,
+    val priceImpactPct: Double = 0.0,
+    val gasFeeToken: Double = 0.0,
+    val gasFeeUsd: Double = 0.0,
+    val netProfitToken: Double = 0.0,
+    val netProfitUsd: Double = 0.0,
+    val assetSymbol: String = "",
+    val revertReason: String? = null,
+    val routeSummary: String = "",
+    val simulatedOnChain: Boolean = false,
+    val simulatedBlock: Long = 0L,
+    val executorAddress: String = "",
+    val calldataHex: String = "",
+    val gasLimit: BigInteger = BigInteger.ZERO,
+    val quotePreviewText: String = "",
+    val unallowlistedTarget: String? = null,
+    val stepDescriptions: List<String> = emptyList()
+)
+
+enum class TxStatus(val label: String) {
     PENDING("Pending"),
     CONFIRMED("Confirmed"),
     FAILED("Failed")
 }
 
 @Immutable
-data class WalletActivityRecord(
+data class ActivityRecord(
     val id: String,
     val walletId: String,
-    val action: String,
-    val tokenTicker: String,
-    val amountLabel: String,
-    val status: WalletTxStatus,
-    val timeLabel: String,
+    val chainId: String,
+    val strategyOrAction: String,
+    val summary: String,
+    val status: TxStatus,
     val txHash: String,
-    val errorMessage: String? = null
+    val explorerUrl: String,
+    val realizedNetUsd: Double? = null,
+    val gasPaidLabel: String? = null,
+    val errorReason: String? = null,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark"),
+    MONET("Monet")
+}
+
+@Immutable
+data class RpcTestStatus(
+    val ok: Boolean,
+    val latencyMs: Int? = null,
+    val blockOrSlot: String? = null,
+    val error: String? = null
 )
 
 @Immutable
-data class LaunchTemplate(
-    val id: String,
-    val title: String,
-    val pairSymbol: String,
-    val pairTokenAddress: String = PairAssetsCatalog.ZERO_ADDRESS,
-    val creatorTaxPercent: Double,
-    val buybackEnabled: Boolean,
-    val socials: SocialLinks
-)
-
-enum class LaunchStepStatus { PENDING, ACTIVE, COMPLETED, SKIPPED, FAILED }
-
-@Immutable
-data class LaunchStep(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val status: LaunchStepStatus
-)
-
-@Immutable
-data class LaunchProgressState(
-    val isVisible: Boolean = false,
-    val isFinished: Boolean = false,
-    val isError: Boolean = false,
-    val errorMessage: String? = null,
-    val walletId: String = "",
-    val walletNickname: String = "",
-    val tokenName: String = "",
-    val ticker: String = "",
-    val pairSymbol: String = "ETH",
-    val steps: List<LaunchStep> = emptyList(),
-    val resultTokenId: String? = null,
-    val resultTokenAddress: String = "",
-    val resultPoolId: String = "",
-    val resultTxHash: String = ""
-)
-
-@Immutable
-data class PreviewCheckResult(
-    val passed: Boolean,
-    val message: String,
-    val fieldHint: String? = null
-)
-
-@Immutable
-data class AppSettings(
-    val autoSwitchWalletOnExhausted: Boolean = true,
-    val autoRelaunchOnExpired: Boolean = false,
-    val rpcEndpoints: List<RpcEndpoint> = defaultRpcList(),
-    val activeRpcId: String = OFFICIAL_RPC_ID,
-    val autoFallbackRpc: Boolean = true,
-    val explorerUrl: String = DEFAULT_EXPLORER_URL,
-    val pollIntervalSeconds: Int = 3,
-    val geckoTerminalEnabled: Boolean = true,
-    val coinGeckoEnabled: Boolean = true,
-    val coinGeckoApiKey: String = "",
-    val dexScreenerEnabled: Boolean = true,
-    val priceRefreshInterval: PriceRefreshInterval = PriceRefreshInterval.M1,
-    val displayCurrency: DisplayCurrency = DisplayCurrency.USD,
-    val otherApiKeys: List<OtherApiKey> = emptyList(),
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = false,
-    val accentPreset: AccentPreset = AccentPreset.EMERALD,
-    val listDensity: ListDensity = ListDensity.COMFORTABLE,
-    val notifyLaunchOutcome: Boolean = true,
-    val notifyFeeThreshold: Boolean = true,
-    val feeThresholdUsd: Double = 50.0,
-    val notifyBudgetReset: Boolean = true
+data class FlashSettings(
+    val enabledChainIds: Set<String> = setOf("eth", "base", "arb", "opt", "poly", "bnb", "avax", "rh", "sol", "sui"),
+    val customRpcByChain: Map<String, String> = emptyMap(),
+    val defaultSlippagePct: Double = 0.5,
+    val minProfitUsd: Double = 1.0,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM
 ) {
-    val activeRpc: RpcEndpoint
-        get() = rpcEndpoints.firstOrNull { it.id == activeRpcId } ?: rpcEndpoints.first()
+    fun rpcUrlFor(chain: ChainSpec): String =
+        customRpcByChain[chain.id]?.trim()?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
 
     companion object {
-        const val OFFICIAL_RPC_ID = "rpc_official_rh"
-        const val DEFAULT_RPC_URL = "https://rpc.mainnet.chain.robinhood.com"
-        const val DEFAULT_EXPLORER_URL = "https://robinhoodchain.blockscout.com"
-        const val ALCHEMY_RPC_PREFIX = "https://robinhood-mainnet.g.alchemy.com/v2/"
-        const val CHAIN_ID = 4663
-        const val APP_VERSION = "1.6.0 (4663)"
-
-        fun defaultRpcList(): List<RpcEndpoint> = listOf(
-            RpcEndpoint(
-                id = OFFICIAL_RPC_ID,
-                name = "Robinhood Official",
-                url = DEFAULT_RPC_URL,
-                providerType = RpcProviderType.OFFICIAL
-            )
-        )
+        const val APP_VERSION = "2.0.0"
+        const val VERSION_CODE = 5
     }
 }
+
+@Immutable
+data class SwapQuoteResult(
+    val provider: String,
+    val amountOutRaw: BigInteger,
+    val amountOutHuman: Double,
+    val estimatedGas: Long = 0L,
+    val routerTarget: String = "",
+    val txDataHex: String = "",
+    val rawJson: String = "",
+    val priceImpactPct: Double = 0.0
+)
+
+/** Deep-link payload sent from Discover or Positions into Tab 2 (Flash). */
+@Immutable
+data class FlashPrefill(
+    val chainId: String,
+    val strategy: FlashStrategy,
+    val tokenInAddress: String = "",
+    val tokenInSymbol: String = "",
+    val tokenOutAddress: String = "",
+    val tokenOutSymbol: String = "",
+    val amountHuman: String = "",
+    val borrowerAddress: String = "",
+    val protocolAddress: String = "",
+    val note: String = "",
+    val nonce: Long = System.currentTimeMillis()
+)

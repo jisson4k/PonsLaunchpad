@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Pons Launcher"
+rootProject.name = "Pons Flash"
 
 include(":app")

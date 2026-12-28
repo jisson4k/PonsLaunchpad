@@ -9,11 +9,11 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.nabil.ponslauncher"
+    applicationId = "com.nabil.ponsflash"
     minSdk = 24
     targetSdk = 37
-    versionCode = 4
-    versionName = "1.2.0"
+    versionCode = 5
+    versionName = "2.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -101,9 +101,9 @@ dependencies {
   // implementation(libs.androidx.camera.core)
   // implementation(libs.androidx.camera.lifecycle)
   // implementation(libs.androidx.camera.view)
-  implementation(libs.androidx.compose.material.icons.core)
-  implementation(libs.androidx.compose.material.icons.extended)
-  implementation(libs.androidx.compose.material3)
+  // implementation(libs.androidx.compose.material.icons.core)
+  // implementation(libs.androidx.compose.material.icons.extended)
+  // implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
@@ -121,10 +121,18 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
+  implementation(libs.miuix.ui)
+  implementation(libs.miuix.preference)
+  implementation(libs.miuix.icons.symbol)
+  implementation(libs.miuix.nav)
+  // implementation(libs.miuix.blur) // requires minSdk 33; keep minSdk 24
+  implementation(libs.miuix.squircle)
+  // implementation(libs.miuix.glass) // transitively pulls miuix-blur (minSdk 33)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   implementation(libs.web3j.core)
+  implementation(libs.zxing.core)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

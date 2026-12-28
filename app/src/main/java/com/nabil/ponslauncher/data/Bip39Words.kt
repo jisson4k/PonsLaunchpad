@@ -4,8 +4,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /**
- * Compact BIP-39 English wordlist helper for autocomplete, validation,
- * and deterministic demo address derivation from seed phrases or hex keys.
+ * Compact BIP-39 English wordlist helper for autocomplete and validation.
  */
 object Bip39Helper {
     val commonWords: List<String> = listOf(

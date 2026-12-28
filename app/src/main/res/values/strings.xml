@@ -1,3 +1,67 @@
 <resources>
-    <string name="app_name">Pons Launcher</string>
+    <string name="app_name">Pons Flash</string>
+    <string name="tab_discover">Discover</string>
+    <string name="tab_flash">Flash</string>
+    <string name="tab_positions">Positions</string>
+    <string name="tab_wallet">Wallet</string>
+    <string name="tab_activity">Activity</string>
+    <string name="title_settings">Settings</string>
+
+    <string name="action_retry">Retry</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_execute">Execute</string>
+    <string name="action_simulate">Simulate</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_open_explorer">Open Explorer</string>
+    <string name="action_scan_now">Scan Opportunities</string>
+    <string name="action_test_rpc">Test RPC</string>
+
+    <string name="label_not_profitable">Not profitable</string>
+    <string name="label_not_verified">Not verified yet</string>
+    <string name="label_no_wallet">No active wallet</string>
+    <string name="label_create_wallet">Create Wallet</string>
+    <string name="label_import_wallet">Import Wallet</string>
+    <string name="label_switch_wallet">Switch Wallet</string>
+    <string name="label_receive">Receive</string>
+    <string name="label_send">Send</string>
+    <string name="label_swap">Swap</string>
+    <string name="label_deploy_executor">Deploy Executor</string>
+
+    <string name="discover_subtitle">Read-only scanner across verified DEX routes and lending pools</string>
+    <string name="discover_empty_arb">No arbitrage gaps above your minimum net profit right now. Adjust filters or scan again.</string>
+    <string name="discover_empty_liq">No liquidatable positions returned from verified markets.</string>
+    <string name="discover_filter_all_chains">All chains</string>
+    <string name="discover_filter_all_protocols">All protocols</string>
+
+    <string name="flash_subtitle">Build, simulate, and sign flash loans in one tap</string>
+    <string name="flash_pick_chain">Chain</string>
+    <string name="flash_pick_strategy">Strategy</string>
+    <string name="flash_pick_lender">Flash Lender</string>
+    <string name="flash_simulation">Live Simulation</string>
+    <string name="flash_slippage">Slippage (%)</string>
+    <string name="flash_min_profit">Min Profit (USD)</string>
+    <string name="flash_executor_missing">Deploy FlashExecutor in Wallet first to run on-chain EVM flash loans.</string>
+    <string name="flash_bytecode_pending">Executor bytecode requires forge compile (not installed in this build environment).</string>
+
+    <string name="positions_subtitle">Your lending positions and plain supply, withdraw, borrow, repay actions</string>
+    <string name="positions_empty">No active lending positions found for this wallet on enabled chains.</string>
+    <string name="positions_no_wallet">Create or import a wallet in the Wallet tab to load your lending positions.</string>
+
+    <string name="wallet_subtitle">One seed derives EVM, Solana, and Sui addresses</string>
+    <string name="wallet_empty_title">No wallet yet</string>
+    <string name="wallet_empty_body">Create a new 12-word seed or import an existing BIP-39 mnemonic or EVM private key. Keys are stored only on this device with Android Keystore encryption.</string>
+
+    <string name="activity_subtitle">Read-only history of sent transactions and realized results</string>
+    <string name="activity_empty">No transactions sent yet. Flash loans, plain swaps, transfers, and lending actions appear here.</string>
+
+    <string name="settings_section_rpcs">RPC Endpoints</string>
+    <string name="settings_section_chains">Enabled Chains</string>
+    <string name="settings_section_defaults">Flash Defaults</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_about">Verification &amp; About</string>
+    <string name="settings_addresses_viewer">Verified Addresses (ADDRESSES.md)</string>
+    <string name="settings_about_version">Version 2.0.0 (5)</string>
 </resources>

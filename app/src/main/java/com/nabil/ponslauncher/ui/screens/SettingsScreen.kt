@@ -1,413 +1,267 @@
 package com.nabil.ponslauncher.ui.screens
 
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.TableChart
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.nabil.ponslauncher.data.AppSettings
-import com.nabil.ponslauncher.ui.components.TopAppBarWalletChip
-import com.nabil.ponslauncher.ui.components.WalletAvatar
-import com.nabil.ponslauncher.ui.components.formatUsd
-import com.nabil.ponslauncher.ui.components.quotaAccentColor
-import com.nabil.ponslauncher.ui.state.PonsUiState
-import com.nabil.ponslauncher.ui.theme.AccentPreset
-import com.nabil.ponslauncher.ui.theme.ListDensity
-import com.nabil.ponslauncher.ui.theme.ThemeMode
-import com.nabil.ponslauncher.ui.theme.tabular
-import java.io.OutputStreamWriter
+import com.nabil.ponslauncher.R
+import com.nabil.ponslauncher.crypto.ChainRegistry
+import com.nabil.ponslauncher.data.AppThemeMode
+import com.nabil.ponslauncher.data.ChainSpec
+import com.nabil.ponslauncher.ui.state.FlashUiState
+import com.nabil.ponslauncher.ui.state.FlashViewModel
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/**
+ * SETTINGS (opened via top bar gear icon, NOT a bottom tab).
+ * Uses native MIUIX preference rows: SwitchPreference, OverlayDropdownPreference, ArrowPreference.
+ */
 @Composable
-fun SettingsScreen(
-    state: PonsUiState,
-    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onOpenWalletsScreen: () -> Unit,
-    onOpenNetworkKeysScreen: () -> Unit,
-    onOpenWalletSwitcher: () -> Unit,
-    onSetThemeMode: (ThemeMode) -> Unit,
-    onSetDynamicColor: (Boolean) -> Unit,
-    onSetAccentPreset: (AccentPreset) -> Unit,
-    onSetDensity: (ListDensity) -> Unit,
-    onClearCache: () -> Unit,
-    onBuildConfigJson: () -> String,
-    onImportConfigJson: (String) -> Result<String>,
-    onBuildHistoryCsv: () -> String,
-    onEmitMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val s = state.settings
-    val context = LocalContext.current
-
-    val exportJsonLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    OutputStreamWriter(out).use { it.write(onBuildConfigJson()) }
-                }
-            }.onSuccess { onEmitMessage("Settings & templates exported") }
-                .onFailure { onEmitMessage("Export failed") }
-        }
+fun SettingsScreen(state: FlashUiState, viewModel: FlashViewModel) {
+    var editingRpcChain by remember { mutableStateOf<ChainSpec?>(null) }
+    var customRpcInput by remember { mutableStateOf("") }
+    var showAddressesViewer by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var slippageText by remember(state.settings.defaultSlippagePct) {
+        mutableStateOf(state.settings.defaultSlippagePct.toString())
+    }
+    var minProfitText by remember(state.settings.minProfitUsd) {
+        mutableStateOf(state.settings.minProfitUsd.toString())
     }
 
-    val importJsonLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Could not read file")
-            }.fold(
-                onSuccess = { json ->
-                    onImportConfigJson(json).fold(
-                        onSuccess = { msg -> onEmitMessage(msg) },
-                        onFailure = { err -> onEmitMessage("Invalid JSON: ${err.message ?: "parse error"}") }
-                    )
-                },
-                onFailure = { err -> onEmitMessage("Import failed: ${err.message ?: "unreadable file"}") }
-            )
-        }
-    }
-
-    val exportCsvLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    OutputStreamWriter(out).use { it.write(onBuildHistoryCsv()) }
-                }
-            }.onSuccess { onEmitMessage("Launch history exported as CSV") }
-                .onFailure { onEmitMessage("CSV export failed") }
-        }
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("settings_screen"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header with Quick Switcher
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("Settings", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
-            TopAppBarWalletChip(
-                activeWallet = state.activeWallet,
-                onClick = onOpenWalletSwitcher
-            )
+        // Appearance
+        item { SmallTitle(text = stringResource(R.string.settings_section_appearance)) }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                OverlayDropdownPreference(
+                    title = "Theme",
+                    items = AppThemeMode.entries.map { it.label },
+                    selectedIndex = AppThemeMode.entries.indexOf(state.settings.themeMode),
+                    onSelectedIndexChange = { idx -> viewModel.setThemeMode(AppThemeMode.entries[idx]) }
+                )
+            }
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            // Single "Wallets" row opening Settings > Wallets screen
-            item(key = "wallets_entry_row") {
-                val active = state.activeWallet
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(20.dp),
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable(onClick = onOpenWalletsScreen)
-                        .testTag("settings_wallets_row")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            if (active != null) {
-                                WalletAvatar(emoji = active.avatarEmoji, colorHex = active.avatarColorHex, size = 42.dp)
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                                }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("Wallets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = if (active != null) {
-                                        "${active.nickname} · ${state.wallets.size} wallet${if (state.wallets.size == 1) "" else "s"}"
-                                    } else {
-                                        "No wallets added yet"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (active != null) {
-                                Text(
-                                    text = active.shortCounter,
-                                    style = MaterialTheme.typography.titleSmall.tabular(),
-                                    fontWeight = FontWeight.Bold,
-                                    color = quotaAccentColor(active.health),
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(end = 6.dp)
-                                )
-                            }
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = "Open Wallets")
-                        }
-                    }
-                }
-            }
-
-            // 2. Network & API keys (single compact row)
-            item(key = "network_keys_entry_row") {
-                val activeRpc = s.activeRpc
-                val sc = com.nabil.ponslauncher.ui.theme.LocalStatusColors.current
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(20.dp),
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable(onClick = onOpenNetworkKeysScreen)
-                        .testTag("settings_network_keys_row")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Network & API keys", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = "Robinhood Chain · ${AppSettings.CHAIN_ID} · ${activeRpc.name}",
-                                style = MaterialTheme.typography.bodySmall.tabular(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when (activeRpc.isHealthy) {
-                                            true -> sc.confirmed
-                                            false -> sc.failed
-                                            null -> sc.expired
-                                        }
-                                    )
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = "Open Network & API keys")
-                        }
-                    }
-                }
-            }
-
-            // Appearance
-            item(key = "group_appearance") {
-                SettingsGroupCard(title = "Appearance") {
-                    Text("Theme", style = MaterialTheme.typography.labelLarge)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ThemeMode.entries) { mode ->
-                            FilterChip(selected = s.themeMode == mode, onClick = { onSetThemeMode(mode) }, label = { Text(mode.label) })
-                        }
-                    }
-                    SettingsSwitchRow("Dynamic color", "Match system wallpaper palette (Android 12+)", s.dynamicColor, onSetDynamicColor)
-                    if (!s.dynamicColor) {
-                        Text("Accent color", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            AccentPreset.entries.forEach { preset ->
-                                val selected = s.accentPreset == preset
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(preset.primaryDark)
-                                        .clickable { onSetAccentPreset(preset) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (selected) {
-                                        Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onPrimary))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text("List density", style = MaterialTheme.typography.labelLarge)
+        // Defaults
+        item { SmallTitle(text = stringResource(R.string.settings_section_defaults)) }
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ListDensity.entries.forEach { density ->
-                            FilterChip(selected = s.listDensity == density, onClick = { onSetDensity(density) }, label = { Text(density.label) })
-                        }
+                        TextField(
+                            value = slippageText,
+                            onValueChange = { slippageText = it },
+                            label = stringResource(R.string.flash_slippage),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextField(
+                            value = minProfitText,
+                            onValueChange = { minProfitText = it },
+                            label = stringResource(R.string.flash_min_profit),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.updateDefaults(
+                                slippageText.toDoubleOrNull() ?: 0.5,
+                                minProfitText.toDoubleOrNull() ?: 1.0
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.action_save), color = MiuixTheme.colorScheme.onPrimary)
                     }
                 }
             }
+        }
 
-            // Notifications
-            item(key = "group_notifications") {
-                SettingsGroupCard(title = "Notifications") {
-                    SettingsSwitchRow("Launch outcomes", "Notify when a launch is confirmed or failed", s.notifyLaunchOutcome) { v ->
-                        onUpdateSettings { it.copy(notifyLaunchOutcome = v) }
-                    }
-                    SettingsSwitchRow("Fee threshold (${formatUsd(s.feeThresholdUsd)})", "Alert when unclaimed fees cross threshold", s.notifyFeeThreshold) { v ->
-                        onUpdateSettings { it.copy(notifyFeeThreshold = v) }
-                    }
-                    SettingsSwitchRow("Daily budget reset", "Remind at 01:00 local (00:00 UTC)", s.notifyBudgetReset) { v ->
-                        onUpdateSettings { it.copy(notifyBudgetReset = v) }
+        // Enabled chains
+        item { SmallTitle(text = stringResource(R.string.settings_section_chains)) }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ChainRegistry.CHAINS.forEach { ch ->
+                        SwitchPreference(
+                            title = ch.name,
+                            summary = ch.family.name,
+                            checked = ch.id in state.settings.enabledChainIds,
+                            onCheckedChange = { checked -> viewModel.toggleChainEnabled(ch.id, checked) }
+                        )
                     }
                 }
             }
+        }
 
-            // Data
-            item(key = "group_data") {
-                SettingsGroupCard(title = "Data") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { exportJsonLauncher.launch("pons_settings_templates.json") }, modifier = Modifier.weight(1f).height(48.dp)) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Export JSON")
+        // RPCs with latency test
+        item { SmallTitle(text = stringResource(R.string.settings_section_rpcs)) }
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChainRegistry.CHAINS.forEach { ch ->
+                        val test = state.rpcTestResults[ch.id]
+                        val statusText = when {
+                            state.rpcTestingChainId == ch.id -> "Testing…"
+                            test == null -> state.settings.rpcUrlFor(ch)
+                            test.ok -> "${test.latencyMs}ms · ${test.blockOrSlot.orEmpty()}"
+                            else -> "ERR: ${test.error}"
                         }
-                        OutlinedButton(onClick = { importJsonLauncher.launch(arrayOf("application/json")) }, modifier = Modifier.weight(1f).height(48.dp)) {
-                            Text("Import JSON")
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { exportCsvLauncher.launch("pons_launch_history.csv") }, modifier = Modifier.weight(1f).height(48.dp)) {
-                            Icon(Icons.Outlined.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Export CSV")
-                        }
-                        OutlinedButton(onClick = onClearCache, modifier = Modifier.weight(1f).height(48.dp)) {
-                            Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Clear cache")
-                        }
-                    }
-                }
-            }
-
-            // About
-            item(key = "group_about") {
-                SettingsGroupCard(title = "About") {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Version", style = MaterialTheme.typography.bodyLarge)
-                        Text(AppSettings.APP_VERSION, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ponsfamily.com"))) } },
-                            modifier = Modifier.weight(1f).height(48.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("ponsfamily.com")
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ch.name, style = MiuixTheme.textStyles.body2)
+                                Text(
+                                    text = statusText,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = when {
+                                        test?.ok == true -> MiuixTheme.colorScheme.primary
+                                        test?.ok == false -> MiuixTheme.colorScheme.error
+                                        else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    }
+                                )
+                            }
+                            TextButton(
+                                text = "Edit",
+                                onClick = {
+                                    customRpcInput = state.settings.customRpcByChain[ch.id].orEmpty()
+                                    editingRpcChain = ch
+                                }
+                            )
+                            TextButton(
+                                text = "Test",
+                                onClick = { viewModel.testChainRpc(ch) }
+                            )
                         }
-                        OutlinedButton(
-                            onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://docs.ponsfamily.com"))) } },
-                            modifier = Modifier.weight(1f).height(48.dp)
-                        ) {
-                            Text("Pons docs")
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+
+        // Verification & About
+        item { SmallTitle(text = stringResource(R.string.settings_section_about)) }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ArrowPreference(
+                        title = stringResource(R.string.settings_addresses_viewer),
+                        summary = "Live on-chain verification log",
+                        onClick = { showAddressesViewer = true },
+                        modifier = Modifier.testTag("settings_addresses_button")
+                    )
+                    ArrowPreference(
+                        title = "Pons Flash",
+                        summary = stringResource(R.string.settings_about_version),
+                        onClick = { showAboutDialog = true },
+                        modifier = Modifier.testTag("settings_about_button")
+                    )
+                }
+            }
+        }
+    }
+
+    editingRpcChain?.let { ch ->
+        OverlayDialog(
+            show = true,
+            title = "${ch.name} Custom RPC",
+            onDismissRequest = { editingRpcChain = null }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Text("Default: ${ch.defaultRpcUrl}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                TextField(value = customRpcInput, onValueChange = { customRpcInput = it }, label = "Custom RPC URL (blank = default)", modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(text = stringResource(R.string.action_cancel), onClick = { editingRpcChain = null })
+                    Button(
+                        onClick = {
+                            viewModel.setCustomRpc(ch.id, customRpcInput)
+                            editingRpcChain = null
                         }
+                    ) {
+                        Text(stringResource(R.string.action_save), color = MiuixTheme.colorScheme.onPrimary)
                     }
                 }
             }
         }
     }
-}
 
-@Composable
-private fun SettingsGroupCard(title: String, content: @Composable () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            content()
+    if (showAddressesViewer) {
+        OverlayDialog(
+            show = true,
+            title = "ADDRESSES.md",
+            onDismissRequest = { showAddressesViewer = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp)
+            ) {
+                Text(state.addressesMarkdown, style = MiuixTheme.textStyles.footnote1)
+            }
         }
     }
-}
 
-@Composable
-private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (showAboutDialog) {
+        OverlayDialog(
+            show = true,
+            title = "About Pons Flash",
+            onDismissRequest = { showAboutDialog = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Text(stringResource(R.string.settings_about_version), style = MiuixTheme.textStyles.headline2)
+                Text(
+                    "Non-custodial multi-chain flash loan & swap engine (EVM, Solana, Sui). Keys stay device-local in Android Keystore with one-tap signing. Zero mock data.",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+                Button(
+                    onClick = {
+                        showAboutDialog = false
+                        showAddressesViewer = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("View ADDRESSES.md", color = MiuixTheme.colorScheme.onPrimary)
+                }
+                TextButton(
+                    text = stringResource(R.string.action_close),
+                    onClick = { showAboutDialog = false }
+                )
+            }
         }
-        Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

@@ -51,21 +51,10 @@ class KeyVault(context: Context) {
 
     fun getSeedPhrase(walletId: String): String? = decryptAndGet("seed_$walletId")
 
-    fun storeApiKey(walletId: String, apiKey: String) {
-        encryptAndPut("api_$walletId", apiKey.trim())
-    }
-
-    fun getApiKey(walletId: String): String? = decryptAndGet("api_$walletId")
-
-    fun deleteApiKey(walletId: String) {
-        prefs.edit().remove("api_$walletId").apply()
-    }
-
     fun deleteWalletKeys(walletId: String) {
         prefs.edit()
             .remove("pk_$walletId")
             .remove("seed_$walletId")
-            .remove("api_$walletId")
             .apply()
     }
 

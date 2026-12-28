@@ -4,19 +4,10 @@ import java.math.BigInteger
 import java.util.Locale
 
 /**
- * Hand-rolled ABI encoding for Uniswap v4 swaps on Pons v3 pools (Robinhood Chain 4663).
- *
- * Verified on 2026-12-24 against chain 4663:
- * - UniversalRouter source (Blockscout, verified): execute(bytes,bytes[],uint256), V4_SWAP = 0x10,
- *   SWAP_EXACT_IN_SINGLE = 0x06, SETTLE_ALL = 0x0c, TAKE_ALL = 0x0f.
- *   This router's ExactInputSingleParams has an extra field:
- *   (PoolKey poolKey, bool zeroForOne, uint128 amountIn, uint128 amountOutMinimum, uint256 minHopPriceX36, bytes hookData).
- *   minHopPriceX36 = 0 disables the per-hop price check.
- * - V4 Quoter bytecode carries quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes)).
- * - Factory impl carries getLaunchedToken(address) (15 static words: [4] pairToken, [6] poolFee, [7] tickSpacing,
- *   [14] exists), hookOf(address), poolManager().
- * - Hook carries launches(bytes32) (13 words: [6] creatorTaxBps, [9] hookFeeBps) and currentSnipeTaxBps(bytes32,bool).
- * - A real ETH-pair buy built with this exact encoding simulated successfully against the router.
+ * Hand-rolled ABI encoding for Uniswap v4 swaps (reused from Robinhood Chain 4663).
+ * Verified against UniversalRouter source: execute(bytes,bytes[],uint256), V4_SWAP = 0x10,
+ * SWAP_EXACT_IN_SINGLE = 0x06, SWAP_EXACT_IN = 0x07, SETTLE_ALL = 0x0c, TAKE_ALL = 0x0f.
+ * Quoter bytecode carries quoteExactInputSingle and quoteExactInput.
  */
 object TradeAbi {
     const val UNIVERSAL_ROUTER = "0x8876789976dEcBfCbBbe364623C63652db8C0904"
@@ -192,6 +183,8 @@ object TradeAbi {
 
     // ---------- simple calls ----------
     fun erc20Transfer(to: String, amount: BigInteger) = "0x" + sel("transfer(address,uint256)") + wordAddr(to) + word(amount)
+    fun erc20TransferFrom(from: String, to: String, amount: BigInteger) =
+        "0x" + sel("transferFrom(address,address,uint256)") + wordAddr(from) + wordAddr(to) + word(amount)
     fun erc20Approve(spender: String, amount: BigInteger) = "0x" + sel("approve(address,uint256)") + wordAddr(spender) + word(amount)
     fun erc20Allowance(owner: String, spender: String) = "0x" + sel("allowance(address,address)") + wordAddr(owner) + wordAddr(spender)
     fun erc20BalanceOf(owner: String) = "0x" + sel("balanceOf(address)") + wordAddr(owner)
@@ -205,12 +198,6 @@ object TradeAbi {
     fun permit2Allowance(owner: String, token: String, spender: String) =
         "0x" + sel("allowance(address,address,address)") + wordAddr(owner) + wordAddr(token) + wordAddr(spender)
 
-    fun factoryGetLaunchedToken(token: String) = "0x" + sel("getLaunchedToken(address)") + wordAddr(token)
-    fun factoryHookOf(token: String) = "0x" + sel("hookOf(address)") + wordAddr(token)
-    fun factoryPoolManager() = "0x" + sel("poolManager()")
-    fun hookLaunches(poolIdHex: String) = "0x" + sel("launches(bytes32)") + poolIdHex.removePrefix("0x").padStart(64, '0')
-    fun hookSnipeTax(poolIdHex: String, zeroForOne: Boolean) =
-        "0x" + sel("currentSnipeTaxBps(bytes32,bool)") + poolIdHex.removePrefix("0x").padStart(64, '0') + wordBool(zeroForOne)
     fun stateViewSlot0(poolIdHex: String) = "0x" + sel("getSlot0(bytes32)") + poolIdHex.removePrefix("0x").padStart(64, '0')
 
     // ---------- decoding ----------
