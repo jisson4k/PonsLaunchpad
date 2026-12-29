@@ -136,6 +136,11 @@ walk_dropdown() {
   local rows
   rows=$($UI rows "$OUT/${prefix}_open.png" 2>/dev/null)
   if [ -z "$rows" ]; then
+    # A disabled dropdown (e.g. no verified lender on the selected chain) shows its honest summary and does not open.
+    if grep -qiE 'No verified lender|Unavailable' "$OUT/ui_${prefix}_open.xml" 2>/dev/null; then
+      echo "Dropdown '$title' is disabled on this state (summary text shown), skipped"
+      return 0
+    fi
     echo "DROPDOWN DID NOT OPEN: $title"
     fail=1
     adb shell input keyevent KEYCODE_BACK
@@ -158,6 +163,30 @@ walk_dropdown() {
     echo "Picked row $count of '$title' at $x,$y"
   done 3<<< "$rows"
   echo "Dropdown '$title': picked $count item(s)"
+}
+
+# pick_dropdown_first_row <title> <shot-prefix>: re-selects the first (current) item of a dropdown, e.g. to go
+# back to Ethereum after walking the chain list, so the lender dropdown is enabled again.
+pick_dropdown_first_row() {
+  local title="$1" prefix="$2"
+  tap_label "$title" "${prefix}_reset_open" || return 0
+  local rows
+  rows=$($UI rows "$OUT/${prefix}_reset_open.png" 2>/dev/null)
+  local x y1 y2
+  x=$(echo "$rows" | sed -n '1p' | cut -d' ' -f1)
+  y1=$(echo "$rows" | sed -n '1p' | cut -d' ' -f2)
+  y2=$(echo "$rows" | sed -n '2p' | cut -d' ' -f2)
+  if [ -z "${x:-}" ] || [ -z "${y1:-}" ] || [ -z "${y2:-}" ]; then
+    echo "RESET DROPDOWN: no rows for '$title'"
+    fail=1
+    return 0
+  fi
+  local first=$((2 * y1 - y2))
+  adb shell input tap "$x" "$first" </dev/null
+  sleep 3
+  shot "${prefix}_reset_first"
+  check_alive "${prefix}_reset_first" || true
+  echo "Selected first row of '$title' at $x,$first"
 }
 
 # --- Phase 1: fresh install, no wallet ---
@@ -190,8 +219,11 @@ tap_label "Activity" "14_wallet_activity" || true
 # --- Phase 4: every dropdown on the Flash tab, every item ---
 tap_label "Flash" "15_wallet_flash_for_dropdowns" || true
 walk_dropdown "Chain" "20_dropdown_chain"
+pick_dropdown_first_row "Chain" "20_dropdown_chain"
 walk_dropdown "Strategy" "21_dropdown_strategy"
 walk_dropdown "Flash Lender" "22_dropdown_lender"
+pick_dropdown_first_row "Chain" "20_dropdown_chain_again"
+walk_dropdown "Flash Lender" "22_dropdown_lender_eth"
 pull_refresh "23_flash_pull_refresh"
 
 # --- Phase 5: Settings with wallet ---
