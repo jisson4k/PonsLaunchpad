@@ -214,8 +214,8 @@ jobs:
             app/build/reports/androidTests/
 
   release:
-    name: GitHub Release (manual on main only)
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    name: GitHub Release flash-v1.0.0 (pons-flash, [release] commit or manual)
+    if: github.ref == 'refs/heads/pons-flash' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
     needs: [build, emulator]
     runs-on: ubuntu-latest
     steps:
@@ -223,10 +223,12 @@ jobs:
         with:
           name: release-apk
           path: release-apk
-      - name: Create release v2.0.0
+      - name: Create test release flash-v1.0.0 (prerelease, not Latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v2.0.0 release-apk/PonsFlash-v2.0.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Pons Flash v2.0.0" \
-            --notes "Pons Flash v2.0.0 (versionCode 5). Built, fork-tested, unit-tested, and emulator-checked on GitHub Actions."
+          cp release-apk/PonsFlash-v2.0.0.apk Flash-v1.0.0.apk
+          gh release create flash-v1.0.0 Flash-v1.0.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Flash v1.0.0 (test build)" \
+            --notes "Flash v1.0.0 test build from branch pons-flash (package com.nabil.ponsflash, versionName 2.0.0, versionCode 5). Contracts fork-tested, unit-tested, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
