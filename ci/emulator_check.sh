@@ -13,6 +13,24 @@ fail=0
 dump_ui() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
   adb pull /sdcard/ui.xml "$OUT/ui_$1.xml" >/dev/null 2>&1 || true
+  # A slow CI emulator can show a "Pixel Launcher isn't responding" system dialog on top of the app.
+  # It hides every app node from the UI dump, so tap "Wait" and dump again.
+  local n waitxy
+  for n in 1 2; do
+    grep -q "isn't responding" "$OUT/ui_$1.xml" 2>/dev/null || break
+    waitxy=$($UI find "$OUT/ui_$1.xml" "Wait" exact 2>/dev/null)
+    if [ -z "${waitxy:-}" ]; then
+      waitxy=$($UI find "$OUT/ui_$1.xml" "Close app" exact 2>/dev/null)
+    fi
+    if [ -z "${waitxy:-}" ]; then
+      break
+    fi
+    echo "Dismissed system ANR dialog before $1 (tap=$waitxy)" | tee -a "$OUT/launch.log"
+    adb shell input tap $waitxy </dev/null
+    sleep 2
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+    adb pull /sdcard/ui.xml "$OUT/ui_$1.xml" >/dev/null 2>&1 || true
+  done
 }
 
 # Prefer the signed release APK (R8 build); the baseline *-nor8.apk and the debug APK are fallbacks only.
