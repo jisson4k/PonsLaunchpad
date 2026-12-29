@@ -1,4 +1,4 @@
-# Pons Flash — Project Manifest (Round 5)
+# Pons Flash — Project Manifest (Round 4)
 
 Generated: `2026-12-29T07:47:48Z`  
 Excludes build outputs (`build/`), `.gradle/`, `.aistudio/`, binary images/jars/keystores, `MANIFEST.md`, and `BUILD_STAMP.txt`.
