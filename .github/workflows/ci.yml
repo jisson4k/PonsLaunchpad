@@ -18,11 +18,11 @@ jobs:
   contracts:
     name: Foundry build + fork tests
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       ETH_RPC_URL: ${{ vars.ETH_RPC_URL || 'https://ethereum-rpc.publicnode.com' }}
       BASE_RPC_URL: ${{ vars.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
-      ARB_RPC_URL: ${{ vars.ARB_RPC_URL || 'https://arbitrum-one-rpc.publicnode.com' }}
+      ARB_RPC_URL: ${{ vars.ARB_RPC_URL || 'https://arb1.arbitrum.io/rpc' }}
       RH_RPC_URL: ${{ vars.RH_RPC_URL || 'https://rpc.mainnet.chain.robinhood.com' }}
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +30,26 @@ jobs:
       - name: Forge build
         working-directory: contracts
         run: forge build
+      - name: Pin recent fork blocks
+        run: |
+          pin() {
+            local rpc_var="$1" block_var="$2"
+            local url="${!rpc_var}"
+            local n
+            n=$(cast block-number --rpc-url "$url" 2>/dev/null || true)
+            if [ -n "$n" ]; then
+              local blk=$((n - 10))
+              if [ "$blk" -lt 1 ]; then blk=1; fi
+              echo "$block_var=$blk" >> "$GITHUB_ENV"
+              echo "$rpc_var -> block $blk"
+            else
+              echo "::warning::Could not read block number from $rpc_var; fork will use the latest block"
+            fi
+          }
+          pin ETH_RPC_URL ETH_FORK_BLOCK
+          pin BASE_RPC_URL BASE_FORK_BLOCK
+          pin ARB_RPC_URL ARB_FORK_BLOCK
+          pin RH_RPC_URL RH_FORK_BLOCK
       - name: Forge fork tests
         working-directory: contracts
         run: forge test -vvv
@@ -39,10 +59,10 @@ jobs:
           path: contracts/out/FlashExecutor.sol/FlashExecutor.json
 
   build:
-    name: Unit tests + debug & signed release APKs
+    name: Unit tests + lint + debug & signed release APKs
     needs: contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -104,14 +124,16 @@ jobs:
           { echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks"; echo "KEY_ALIAS=$ALIAS"; } >> "$GITHUB_ENV"
           echo "::add-mask::$STORE"; echo "::add-mask::$KEYPW"
           { echo "KEYSTORE_PASSWORD=$STORE"; echo "KEY_PASSWORD_A=$KEYPW"; } >> "$GITHUB_ENV"
-      - name: Unit tests
+      - name: Unit tests (incl. Robolectric Compose UI tests)
         run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
+      - name: Android lint
+        run: ./gradlew --no-daemon lintDebug
       - name: Assemble debug APK
         run: ./gradlew --no-daemon assembleDebug
-      - name: Assemble signed release APK
+      - name: Assemble signed release APK (R8 on)
         run: |
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
-      - name: Verify signature and rename APKs
+      - name: Verify signature, report APK sizes and rename APKs
         run: |
           mkdir -p out
           cp app/build/outputs/apk/debug/app-debug.apk out/PonsFlash-v2.0.0-debug.apk
@@ -119,6 +141,8 @@ jobs:
           BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
           cp "$APK" out/PonsFlash-v2.0.0.apk
+          ls -l out/*.apk
+          { echo "debug APK bytes: $(wc -c < out/PonsFlash-v2.0.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/PonsFlash-v2.0.0.apk)"; } | tee apk-sizes.txt
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
@@ -129,18 +153,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-apk
-          path: out/PonsFlash-v2.0.0.apk
+          path: |
+            out/PonsFlash-v2.0.0.apk
+            apk-sizes.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: test-reports
           path: app/build/reports/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lint-report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+            app/build/reports/lint-results-debug.txt
 
   emulator:
-    name: Emulator check + Compose UI tests (API 30)
+    name: Emulator check (signed release APK) + Compose UI tests (API 30)
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -150,6 +184,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - uses: actions/download-artifact@v4
         with:
+          name: release-apk
+          path: release-apk
+      - uses: actions/download-artifact@v4
+        with:
           name: debug-apk
           path: debug-apk
       - name: Enable KVM
@@ -157,7 +195,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run instrumented UI tests & emulator check
+      - name: Emulator check on the signed release APK, then debug APK + instrumented tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -168,9 +206,11 @@ jobs:
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
           script: |
+            set -e
             chmod +x gradlew
-            ./gradlew --no-daemon connectedDebugAndroidTest
             bash ci/emulator_check.sh
+            adb uninstall com.nabil.ponsflash || true
+            ./gradlew --no-daemon connectedDebugAndroidTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:
