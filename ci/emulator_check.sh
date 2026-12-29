@@ -10,14 +10,18 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 UI="python3 $HERE/ui.py"
 fail=0
 
-APK=""
-for dir in release-apk debug-apk; do
-  if [ -z "$APK" ]; then
-    APK=$(ls "$dir"/*.apk 2>/dev/null | head -1)
-  fi
-done
+dump_ui() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  adb pull /sdcard/ui.xml "$OUT/ui_$1.xml" >/dev/null 2>&1 || true
+}
+
+# Prefer the signed release APK (R8 build); the baseline *-nor8.apk and the debug APK are fallbacks only.
+APK=$(find release-apk -name '*.apk' ! -name '*-nor8.apk' ! -name '*unsigned*' 2>/dev/null | head -1)
 if [ -z "$APK" ]; then
-  APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | grep -v unsigned | head -1)
+  APK=$(find debug-apk -name '*.apk' 2>/dev/null | head -1)
+fi
+if [ -z "$APK" ]; then
+  APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | grep -v unsigned | grep -v nor8 | head -1)
 fi
 if [ -z "$APK" ]; then
   APK=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1)
@@ -29,16 +33,44 @@ fi
 echo "Installing $APK"
 
 adb logcat -c
+adb shell svc power stayon true >/dev/null 2>&1 || true
 adb uninstall "$PKG" >/dev/null 2>&1 || true
 adb install -r "$APK" || { echo "INSTALL FAILED: $APK"; exit 1; }
-adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
-sleep 8
+for i in $(seq 1 20); do
+  adb shell cmd package resolve-activity --brief "$PKG/.MainActivity" 2>/dev/null | grep -q "$PKG" && break
+  sleep 2
+done
+adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+adb shell input keyevent 224 >/dev/null 2>&1 || true
+launched=0
+for i in $(seq 1 15); do
+  adb shell am start -W -n "$PKG/.MainActivity" >> "$OUT/launch.log" 2>&1 || true
+  sleep 3
+  if adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp" | grep -q "$PKG"; then
+    launched=1
+    break
+  fi
+  sleep 2
+done
+echo "launch loop: launched=$launched after $i attempt(s)" | tee -a "$OUT/launch.log"
+if [ "$launched" != "1" ]; then
+  echo "APP DID NOT START: $PKG/.MainActivity"
+  adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp" | tee -a "$OUT/launch.log"
+  fail=1
+fi
+# Wait until the first Compose frame is on screen (a tab label shows up in a UI dump).
+rendered=0
+for i in $(seq 1 15); do
+  dump_ui "00_first_frame"
+  if grep -qE 'text="(Discover|Flash|Positions|Wallet|Activity)"' "$OUT/ui_00_first_frame.xml" 2>/dev/null; then
+    rendered=1
+    break
+  fi
+  sleep 2
+done
+echo "first frame rendered=$rendered after $i check(s)" | tee -a "$OUT/launch.log"
+sleep 3
 adb exec-out screencap -p > "$OUT/00_fresh_launch.png"
-
-dump_ui() {
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-  adb pull /sdcard/ui.xml "$OUT/ui_$1.xml" >/dev/null 2>&1 || true
-}
 
 check_alive() {
   if ! adb shell pidof "$PKG" >/dev/null 2>&1; then
@@ -54,14 +86,19 @@ shot() {
 }
 
 # tap_label <label> <shot-name> <mode exact|contains> : dumps UI, taps bottom-most matching node, screenshots.
+# Retries the dump a few times because the first uiautomator dump after a screen change can be empty.
 tap_label() {
   local label="$1" name="$2" mode="${3:-exact}"
-  dump_ui "$name"
-  local coords
-  coords=$($UI find "$OUT/ui_$name.xml" "$label" "$mode" 2>/dev/null)
-  if [ -z "${coords:-}" ] && [ "$mode" = "exact" ]; then
-    coords=$($UI find "$OUT/ui_$name.xml" "$label" contains 2>/dev/null)
-  fi
+  local coords="" try
+  for try in 1 2 3 4; do
+    dump_ui "$name"
+    coords=$($UI find "$OUT/ui_$name.xml" "$label" "$mode" 2>/dev/null)
+    if [ -z "${coords:-}" ] && [ "$mode" = "exact" ]; then
+      coords=$($UI find "$OUT/ui_$name.xml" "$label" contains 2>/dev/null)
+    fi
+    [ -n "${coords:-}" ] && break
+    sleep 2
+  done
   if [ -z "${coords:-}" ]; then
     echo "NODE NOT FOUND: $label (shot=$name)"
     fail=1

@@ -13,6 +13,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Before
@@ -265,6 +267,13 @@ class PonsFlashUiTest {
     @Test
     fun walletSendFormRejectsInvalidInput() {
         createWallet()
+        // On a real device the Send row can sit below the fold of the LazyColumn, so scroll to it first.
+        var swipes = 0
+        while (!hasTag("wallet_send_button") && swipes < 4) {
+            composeRule.onNodeWithTag("wallet_screen").performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+            swipes++
+        }
         composeRule.onNodeWithTag("wallet_send_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("send_recipient_input").performTextInput("not-an-address")
