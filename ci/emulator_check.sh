@@ -112,7 +112,7 @@ tap_label() {
     fail=1
     return 1
   fi
-  adb shell input tap $coords
+  adb shell input tap $coords </dev/null
   sleep 3
   shot "$name"
   check_alive "$name" || true
@@ -122,7 +122,7 @@ tap_label() {
 
 pull_refresh() {
   local name="$1"
-  adb shell input swipe 540 500 540 1500 300
+  adb shell input swipe 540 500 540 1500 300 </dev/null
   sleep 3
   shot "$name"
   check_alive "$name" || true
@@ -143,19 +143,20 @@ walk_dropdown() {
     return 0
   fi
   local count=0 x y
-  while read -r x y; do
-    [ -z "$x" ] && continue
+  # Read the row list from fd 3: adb reads stdin, so the loop must not get its input from there.
+  while read -r x y <&3; do
+    [ -z "${x:-}" ] && continue
     count=$((count + 1))
     if [ "$count" -gt 1 ]; then
       # The popup closes after each pick; open it again (same anchor row, so the same row positions).
       tap_label "$title" "${prefix}_reopen_$count" || break
     fi
-    adb shell input tap "$x" "$y"
+    adb shell input tap "$x" "$y" </dev/null
     sleep 3
     shot "${prefix}_pick_$count"
     check_alive "${prefix}_pick_$count" || true
     echo "Picked row $count of '$title' at $x,$y"
-  done <<< "$rows"
+  done 3<<< "$rows"
   echo "Dropdown '$title': picked $count item(s)"
 }
 
