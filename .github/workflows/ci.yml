@@ -204,49 +204,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Boot emulator, check the signed release APK, then debug APK + instrumented tests
-        run: |
-          set -u
-          mkdir -p device-out
-          {
-            echo "== kvm =="; ls -l /dev/kvm || true
-            echo "== cpuinfo virt (vmx|svm lines) =="; grep -cE '(vmx|svm)' /proc/cpuinfo || true
-            echo "ANDROID_HOME=${ANDROID_HOME:-}"; echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
-          } > device-out/diag.txt 2>&1
-          cat device-out/diag.txt
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          export PATH="$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH"
-          (yes | sdkmanager --licenses >/dev/null 2>&1) || true
-          sdkmanager "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64" > device-out/sdkmanager.log 2>&1 || { echo "SDKMANAGER FAILED"; tail -20 device-out/sdkmanager.log; }
-          (echo no | avdmanager create avd -n ci30 -k "system-images;android-30;google_apis;x86_64" -d pixel_6 --force) > device-out/avd.log 2>&1 || true
-          cat device-out/avd.log
-          echo "emulator binary: $(command -v emulator || true)" >> device-out/diag.txt
-          nohup emulator -avd ci30 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none -memory 4096 > device-out/emulator.log 2>&1 &
-          timeout 300 adb wait-for-device || echo "adb wait-for-device timed out" >> device-out/boot.txt
-          b=""
-          i=0
-          for i in $(seq 1 150); do
-            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            [ "$b" = "1" ] && break
-            if ! pidof emulator >/dev/null 2>&1 && ! pgrep -f qemu-system >/dev/null 2>&1; then echo "emulator process died at loop $i" >> device-out/boot.txt; break; fi
-            sleep 5
-          done
-          echo "boot_completed='$b' after loop $i" | tee -a device-out/boot.txt
-          tail -20 device-out/emulator.log | tee -a device-out/boot.txt
-          if [ "$b" != "1" ]; then echo "EMULATOR DID NOT BOOT"; exit 1; fi
-          adb shell input keyevent 82 || true
-          chmod +x gradlew
-          bash ci/emulator_check.sh > device-out/emulator_check.log 2>&1
-          walk=$?
-          tail -40 device-out/emulator_check.log
-          echo "emulator_check exit=$walk" | tee -a device-out/boot.txt
-          adb uninstall com.nabil.ponsflash >/dev/null 2>&1 || true
-          ./gradlew --no-daemon connectedDebugAndroidTest > device-out/connected_test.log 2>&1
-          tests=$?
-          echo "connectedDebugAndroidTest exit=$tests" | tee -a device-out/boot.txt
-          cp -r app/build/reports/androidTests device-out/ 2>/dev/null || true
-          tail -40 device-out/connected_test.log
-          adb emu kill >/dev/null 2>&1 || true
-          exit $(( walk != 0 || tests != 0 ))
+        run: bash ci/emulator_boot.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
