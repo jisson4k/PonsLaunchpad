@@ -128,51 +128,34 @@ pull_refresh() {
   check_alive "$name" || true
 }
 
-# walk_dropdown <title> <shot-prefix>: opens the dropdown, captures the popup, then re-opens it and picks every item.
+# walk_dropdown <title> <shot-prefix>: opens the dropdown, reads the popup rows from the screenshot
+# (MIUIX popups are separate windows that uiautomator does not dump), then re-opens the popup and picks every row.
 walk_dropdown() {
   local title="$1" prefix="$2"
-  dump_ui "${prefix}_before"
   tap_label "$title" "${prefix}_open" || return 0
-  local items
-  items=$($UI newtexts "$OUT/ui_${prefix}_before.xml" "$OUT/ui_${prefix}_open.xml" 2>/dev/null)
-  if [ -z "$items" ]; then
-    echo "DROPDOWN EMPTY OR DID NOT OPEN: $title"
+  local rows
+  rows=$($UI rows "$OUT/${prefix}_open.png" 2>/dev/null)
+  if [ -z "$rows" ]; then
+    echo "DROPDOWN DID NOT OPEN: $title"
     fail=1
     adb shell input keyevent KEYCODE_BACK
     sleep 1
     return 0
   fi
-  local count=0
-  while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    local item="${line#*|}"
-    local case_item=$(echo "$item" | tr ' /' '__' | tr -cd 'A-Za-z0-9_')
-    [ -z "$case_item" ] && case_item="item$count"
+  local count=0 x y
+  while read -r x y; do
+    [ -z "$x" ] && continue
     count=$((count + 1))
-    # Re-open the popup (it closes after each selection) and pick this item.
-    dump_ui "${prefix}_reopen"
-    local coords
-    coords=$($UI find "$OUT/ui_${prefix}_reopen.xml" "$title" exact 2>/dev/null)
-    if [ -n "${coords:-}" ]; then
-      adb shell input tap $coords
-      sleep 2
+    if [ "$count" -gt 1 ]; then
+      # The popup closes after each pick; open it again (same anchor row, so the same row positions).
+      tap_label "$title" "${prefix}_reopen_$count" || break
     fi
-    dump_ui "${prefix}_pick"
-    local icoords
-    icoords=$($UI find "$OUT/ui_${prefix}_pick.xml" "$item" exact 2>/dev/null)
-    if [ -z "${icoords:-}" ]; then
-      echo "DROPDOWN ITEM NOT FOUND: $title -> $item"
-      adb shell input keyevent KEYCODE_BACK
-      sleep 1
-      fail=1
-      continue
-    fi
-    adb shell input tap $icoords
+    adb shell input tap "$x" "$y"
     sleep 3
-    shot "${prefix}_${count}_${case_item}"
-    check_alive "${prefix}_${item}" || true
-    echo "Picked '$item' in $title"
-  done <<< "$items"
+    shot "${prefix}_pick_$count"
+    check_alive "${prefix}_pick_$count" || true
+    echo "Picked row $count of '$title' at $x,$y"
+  done <<< "$rows"
   echo "Dropdown '$title': picked $count item(s)"
 }
 

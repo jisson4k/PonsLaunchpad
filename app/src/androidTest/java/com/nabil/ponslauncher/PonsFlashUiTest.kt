@@ -57,9 +57,13 @@ class PonsFlashUiTest {
     private fun hasTag(tag: String): Boolean =
         composeRule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
+    private fun seedDialogOpen(): Boolean =
+        composeRule.onAllNodes(hasText("Back Up Seed Phrase")).fetchSemanticsNodes().isNotEmpty()
+
     private fun closeSeedDialogIfOpen() {
-        if (composeRule.onAllNodes(hasText("Back Up Seed Phrase")).fetchSemanticsNodes().isNotEmpty()) {
-            composeRule.onNodeWithText("Close").performClick()
+        if (seedDialogOpen()) {
+            composeRule.onAllNodesWithText("Close")[0].performClick()
+            composeRule.waitUntil(8000) { !seedDialogOpen() }
             composeRule.waitForIdle()
         }
     }
@@ -69,8 +73,11 @@ class PonsFlashUiTest {
         if (hasTag("wallet_create_button")) {
             composeRule.onNodeWithTag("wallet_create_button").performClick()
             composeRule.waitForIdle()
+            // Key generation + seed reveal run off the main thread: wait until the seed dialog or the wallet UI shows up.
+            composeRule.waitUntil(10000) { seedDialogOpen() || hasTag("wallet_send_button") }
         }
         closeSeedDialogIfOpen()
+        composeRule.waitUntil(10000) { hasTag("wallet_send_button") || hasTag("wallet_create_button") }
         assertAlive("wallet_screen")
     }
 
