@@ -1,20 +1,27 @@
 # Pons Flash — Test & Verification Report (Round 4, v2.0.0 / versionCode 5)
 
-Date: 2026-12-28
+Date: 2026-12-29
 
 ## GitHub Actions
 
 - Workflow: `.github/workflows/ci.yml` on branch `pons-flash`.
-- Latest run URL: _filled in after the run for the final commit_ (see below).
-- Jobs: `contracts`, `build`, `emulator`, `release` (skipped: only runs on `main` + `workflow_dispatch`).
+- Verified run (commit `a50172b194c9bf9cc1fde66abc842c58c537a985`, the last code change): https://github.com/jisson4k/PonsLaunchpad/actions/runs/52470152001
+- Jobs:
 
-## Local verification (authoring sandbox, 2026-12-28)
+| Job | Result | What it did |
+|---|---|---|
+| `Foundry build + fork tests` | **PASS** | Forge build, fork blocks pinned at `latest - 10`, 16/16 tests (7 local + 9 fork on Ethereum/Base/Arbitrum/Robinhood) |
+| `Unit tests + lint + debug & signed release APKs` | **PASS** | Secret check + keystore decode, `testDebugUnitTest` 55/55 (Robolectric runs offline), `lintDebug`, `assembleDebug`, R8-off baseline (`-PpreR8 assembleRelease`), signed R8 release, `apksigner verify`, `apk-sizes.txt`, artifacts `debug-apk`, `release-apk`, `test-reports`, `lint-report` |
+| `Emulator check (signed release APK) + Compose UI tests (API 30)` | **PASS** | `ci/emulator_boot.sh` boots an API 30 x86_64 AVD; `ci/emulator_check.sh` installs `PonsFlash-v2.0.0.apk` (signed release, R8), launches it via the resolved launcher component, walks Discover/Flash/Positions/Wallet/Activity + Settings before and after wallet creation (create, reveal, close seed), opens every Flash dropdown (Chain: 8 items, then back to Ethereum; Strategy: every listed item; Flash Lender: every lender on Ethereum) and taps every listed row (rows are read from the screenshot because MIUIX popups are separate windows that uiautomator does not dump; a dropdown that is honestly disabled for the selected chain, e.g. no verified lender on Robinhood Chain, is recognised from its summary text and does not fail the walk), pull-to-refresh on Discover/Positions/Flash, checks for FATAL EXCEPTION/ANR; then uninstalls and runs `connectedDebugAndroidTest` on the debug APK: 14/14 passed. Logs, UI dumps and screenshots are in the `emulator-out` artifact |
+| `GitHub Release (manual on main only)` | **SKIPPED** | Only runs on `main` + `workflow_dispatch`; never triggered |
+
+## Local verification (authoring sandbox, 2026-12-28/29)
 
 | Check | Command | Result |
 |---|---|---|
 | JVM unit tests | `./gradlew --no-daemon :app:testDebugUnitTest` | **PASS** — 55/55 (FlashAbiTest 7, FlashStrategyBuilderTest 8, MultiChainSignerTest 7, Round4LogicTest 15, PonsFlashRobolectricUiTest 18) |
 | Foundry build & tests | `cd contracts && forge test -vvv` | **PASS** — 16/16 (7 local security/callback tests, 9 fork tests on Ethereum/Base/Arbitrum/Robinhood at latest block) |
-| Android lint | `./gradlew --no-daemon :app:lintDebug` | _see below_ |
+| Android lint | `./gradlew --no-daemon :app:lintDebug` | **PASS** — BUILD SUCCESSFUL, no UnusedResources (also green on CI, `lintDebug` job step)
 | Debug APK | `./gradlew --no-daemon :app:assembleDebug` | _see below_ |
 | Signed release APK (R8) | CI only (needs repo secrets) | _see Actions run_ |
 
@@ -35,11 +42,11 @@ Date: 2026-12-28
 
 | APK | Size |
 |---|---|
-| Release APK before R8 (Round 3: `isMinifyEnabled = false`, `isShrinkResources = false`) | _filled in after the first signed build_ |
-| Release APK after R8 (Round 4: `isMinifyEnabled = true`, `isShrinkResources = true`) | _filled in after the Actions run_ |
-| Debug APK (Round 4) | _filled in after the Actions run_ |
+| Release APK before R8 (same Round 4 code, `-PpreR8`: `isMinifyEnabled = false`, `isShrinkResources = false`) | 15,224,264 bytes (14.52 MiB) |
+| Release APK after R8 (Round 4: `isMinifyEnabled = true`, `isShrinkResources = true`) | 5,756,531 bytes (5.49 MiB) |
+| Debug APK (Round 4) | 23,255,405 bytes (22.18 MiB) |
 
-Reference: the last Pons Launcher release was about 19.4 MB.
+Measured on GitHub Actions (`build` job, `apk-sizes.txt` in the `release-apk` artifact). R8 + resource shrinking cuts the release APK by about 62 %. The env-var release signing block in `app/build.gradle.kts` is unchanged; `-PpreR8` only exists to measure the baseline.
 
 ## Stripped junk (Round 4)
 
