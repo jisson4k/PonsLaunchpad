@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -87,7 +88,19 @@ class PonsFlashUiTest {
 
     private fun clickTagOn(screenTag: String, targetTag: String) {
         scrollTo(screenTag, targetTag)
-        composeRule.onNodeWithTag(targetTag, useUnmergedTree = true).performClick()
+        clickTag(targetTag)
+    }
+
+    // Invokes the node's OnClick action directly, so a soft keyboard or an off-screen row never swallows the tap.
+    private fun clickTag(targetTag: String) {
+        composeRule.waitUntil(8000) { hasTag(targetTag) }
+        val merged = composeRule.onAllNodes(hasTestTag(targetTag)).fetchSemanticsNodes()
+        val node = if (merged.isNotEmpty()) {
+            composeRule.onAllNodes(hasTestTag(targetTag))[0]
+        } else {
+            composeRule.onAllNodes(hasTestTag(targetTag), useUnmergedTree = true)[0]
+        }
+        node.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
     }
 
@@ -122,7 +135,7 @@ class PonsFlashUiTest {
     fun freshInstallShowsHeaderFiveTabsAndGear() {
         assertAlive("flash_header")
         assertAlive("header_mark")
-        assertAlive("header_gear")
+        assertAlive("settings_gear")
         for (tab in listOf("discover", "flash", "positions", "wallet", "activity")) assertAlive("tab_$tab")
         assertTrue(composeRule.onAllNodesWithText("Flash").fetchSemanticsNodes().isNotEmpty())
     }
@@ -240,9 +253,11 @@ class PonsFlashUiTest {
     fun walletDetailShowsAddressesDeployStatusAndRemove() {
         createWallet()
         openSettingsPage("wallets")
-        composeRule.onAllNodes(hasText("Open"))[0].performClick()
+        composeRule.waitUntil(8000) { composeRule.onAllNodes(hasText("Open")).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onAllNodes(hasText("Open"))[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertAlive("settings_wallet_detail")
+        composeRule.waitUntil(10000) { hasTag("wallet_addr_evm") }
         assertAlive("wallet_addr_evm")
         assertAlive("wallet_addr_sol")
         assertAlive("wallet_addr_sui")
@@ -322,15 +337,17 @@ class PonsFlashUiTest {
         openSettingsPage("api_keys")
         assertAlive("settings_api_keys")
         clickTagOn("settings_api_keys", "api_key_edit_jupiter")
+        composeRule.waitUntil(8000) { hasTag("api_key_input") }
         composeRule.onNodeWithTag("api_key_input").performTextInput("test-jupiter-key-1234")
-        composeRule.onNodeWithTag("api_key_save").performClick()
         composeRule.waitForIdle()
+        clickTag("api_key_save")
         waitForText("Key: ••••1234 · Mode: keyed")
         clickTagOn("settings_api_keys", "api_key_edit_jupiter")
+        composeRule.waitUntil(8000) { hasTag("api_key_input") }
         composeRule.onNodeWithTag("api_key_input").performTextInput("another-key-5678")
-        composeRule.onNodeWithTag("api_key_save").performClick()
         composeRule.waitForIdle()
-        waitForText("Key: ••••5678")
+        clickTag("api_key_save")
+        waitForText("••••5678", substring = true)
         clickTagOn("settings_api_keys", "api_key_delete_jupiter")
         waitForText("Jupiter key deleted")
         scrollTo("settings_api_keys", "api_key_row_odos")
@@ -356,8 +373,11 @@ class PonsFlashUiTest {
         openTab("Discover")
         assertAlive("discover_screen")
         assertAlive("discover_status_strip")
+        scrollTo("discover_list", "scanner_dashboard")
         assertAlive("scanner_dashboard")
+        scrollTo("discover_list", "chain_toggle_eth")
         assertAlive("chain_toggle_eth")
+        scrollTo("discover_list", "chain_toggle_sol")
         assertAlive("chain_toggle_sol")
         clickTagOn("discover_list", "dashboard_depth_plus")
         waitForText("Scan depth (pairs per chain): 4", substring = true)

@@ -251,9 +251,27 @@ back_to_tabs
 tap_label "Settings" "30h_settings_reopen" || true
 tap_label "App icon" "30i_settings_app_icon" || true
 tap_label "Silver" "30j_app_icon_silver" || true
-adb shell input keyevent KEYCODE_BACK
-sleep 2
-check_alive "app_icon_switch" || true
+# Switching the launcher icon disables the old launcher alias; Android then closes the task and shows the
+# home screen. Re-resolve the launcher (it must now be the Silver alias), relaunch Flash and keep walking.
+sleep 3
+NEWCOMPONENT=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | grep "$PKG/" | tail -1)
+echo "Launcher component after icon switch: $NEWCOMPONENT" | tee -a "$OUT/launch.log"
+if ! echo "$NEWCOMPONENT" | grep -qi "IconSilver"; then
+  echo "ICON SWITCH FAILED: launcher component is not the Silver alias ($NEWCOMPONENT)"
+  fail=1
+fi
+relaunched=0
+for i in $(seq 1 10); do
+  adb shell am start -W -n "${NEWCOMPONENT:-$COMPONENT}" >> "$OUT/launch.log" 2>&1 || true
+  sleep 3
+  if adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp" | grep -q "$PKG"; then
+    relaunched=1
+    break
+  fi
+done
+if [ "$relaunched" != "1" ]; then echo "APP DID NOT RELAUNCH AFTER ICON SWITCH"; fail=1; fi
+sleep 3
+shot "30j_after_icon_switch_relaunch"
 back_to_tabs
 tap_label "Settings" "30k_settings_reopen" || true
 tap_label "Appearance" "30l_settings_appearance" || true
