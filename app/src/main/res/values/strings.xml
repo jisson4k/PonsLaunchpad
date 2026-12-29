@@ -6,45 +6,29 @@
     <string name="tab_wallet">Wallet</string>
     <string name="tab_activity">Activity</string>
     <string name="title_settings">Settings</string>
-
-    <string name="action_retry">Retry</string>
     <string name="action_refresh">Refresh</string>
-    <string name="action_execute">Execute</string>
-    <string name="action_simulate">Simulate</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_save">Save</string>
     <string name="action_close">Close</string>
     <string name="action_copy">Copy</string>
     <string name="action_open_explorer">Open Explorer</string>
     <string name="action_scan_now">Scan Opportunities</string>
-    <string name="action_test_rpc">Test RPC</string>
 
     <string name="label_not_profitable">Not profitable</string>
-    <string name="label_not_verified">Not verified yet</string>
     <string name="label_no_wallet">No active wallet</string>
     <string name="label_create_wallet">Create Wallet</string>
-    <string name="label_import_wallet">Import Wallet</string>
-    <string name="label_switch_wallet">Switch Wallet</string>
-    <string name="label_receive">Receive</string>
     <string name="label_send">Send</string>
     <string name="label_swap">Swap</string>
-    <string name="label_deploy_executor">Deploy Executor</string>
 
     <string name="discover_subtitle">Read-only scanner across verified DEX routes and lending pools</string>
     <string name="discover_empty_arb">No arbitrage gaps above your minimum net profit right now. Adjust filters or scan again.</string>
-    <string name="discover_empty_liq">No liquidatable positions returned from verified markets.</string>
-    <string name="discover_filter_all_chains">All chains</string>
-    <string name="discover_filter_all_protocols">All protocols</string>
 
     <string name="flash_subtitle">Build, simulate, and sign flash loans in one tap</string>
     <string name="flash_pick_chain">Chain</string>
     <string name="flash_pick_strategy">Strategy</string>
     <string name="flash_pick_lender">Flash Lender</string>
-    <string name="flash_simulation">Live Simulation</string>
     <string name="flash_slippage">Slippage (%)</string>
     <string name="flash_min_profit">Min Profit (USD)</string>
-    <string name="flash_executor_missing">Deploy FlashExecutor in Wallet first to run on-chain EVM flash loans.</string>
-    <string name="flash_bytecode_pending">Executor bytecode requires forge compile (not installed in this build environment).</string>
 
     <string name="positions_subtitle">Your lending positions and plain supply, withdraw, borrow, repay actions</string>
     <string name="positions_empty">No active lending positions found for this wallet on enabled chains.</string>

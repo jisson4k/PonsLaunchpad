@@ -1,13 +1,9 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API keys, wallet keys and app preferences are never backed up (API 30 and older). -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="pons_flash_api_keys.xml"/>
+    <exclude domain="sharedpref" path="pons_key_vault_v1.xml"/>
+    <exclude domain="sharedpref" path="pons_flash_prefs_v2.xml"/>
+    <exclude domain="file" path="last_crash.txt"/>
+    <exclude domain="file" path="handled_errors.log"/>
 </full-backup-content>

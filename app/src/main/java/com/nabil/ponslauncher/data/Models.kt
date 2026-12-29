@@ -212,7 +212,42 @@ data class FlashSimulationResult(
     val gasLimit: BigInteger = BigInteger.ZERO,
     val quotePreviewText: String = "",
     val unallowlistedTarget: String? = null,
-    val stepDescriptions: List<String> = emptyList()
+    val stepDescriptions: List<String> = emptyList(),
+    val profitRecipient: String = "",
+    val liquidityNote: String? = null,
+    val approvals: List<FlashApproval> = emptyList()
+)
+
+/** An approval (ERC-20 approve, Aave aToken approve, approveDelegation, Permit2) needed before a main tx. */
+@Immutable
+data class FlashApproval(
+    val kind: String,
+    val target: String,
+    val token: String,
+    val spender: String,
+    val amountRaw: BigInteger,
+    val label: String
+)
+
+enum class DealStatus { RUNNING, SENT, FAILED }
+
+@Immutable
+data class DealExecResult(
+    val status: DealStatus,
+    val message: String,
+    val txHash: String = "",
+    val explorerUrl: String = ""
+)
+
+@Immutable
+data class ApiKeySummary(
+    val serviceId: String,
+    val name: String,
+    val features: String,
+    val masked: String,
+    val present: Boolean,
+    val wired: Boolean,
+    val hint: String = ""
 )
 
 enum class TxStatus(val label: String) {
@@ -258,7 +293,8 @@ data class FlashSettings(
     val customRpcByChain: Map<String, String> = emptyMap(),
     val defaultSlippagePct: Double = 0.5,
     val minProfitUsd: Double = 1.0,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val loanSizeUsd: Double = 100.0
 ) {
     fun rpcUrlFor(chain: ChainSpec): String =
         customRpcByChain[chain.id]?.trim()?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl

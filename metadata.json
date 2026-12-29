@@ -1,6 +1,0 @@
-{
-  "name": "Pons Flash",
-  "description": "Multi-chain flash loan builder, on-chain eth_call simulator, and swap wallet for EVM, Robinhood Chain, Solana, and Sui.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

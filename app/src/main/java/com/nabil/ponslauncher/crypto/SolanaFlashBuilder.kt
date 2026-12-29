@@ -60,4 +60,66 @@ object SolanaFlashBuilder {
     /** MarginFi v2 lending_account_end_flashloan() */
     fun marginfiEndFlashloanData(): ByteArray =
         anchorDiscriminator("lending_account_end_flashloan")
+
+    // ---- Signer-is-beneficiary plan ----
+    // Output of a Solana flash loan is always sent to the signer's own associated token account (ATA).
+    // The ATA is derived on chain by the Associated Token Account program from (owner = signer, mint),
+    // so no instruction in the plan can pay any other account. The signer is the fee payer and the only signer.
+
+    sealed interface AccountRef {
+        data class Key(val address: String, val isSigner: Boolean, val isWritable: Boolean) : AccountRef
+        /** The signer's associated token account for [mint]; owner is always the signer. */
+        data class SignerAta(val owner: String, val mint: String, val tokenProgram: String = SolanaTxBuilder.TOKEN_PROGRAM_ID) : AccountRef
+    }
+
+    data class Instruction(val programId: String, val accounts: List<AccountRef>, val data: ByteArray)
+
+    data class FlashTxPlan(
+        val feePayer: String,
+        val instructions: List<Instruction>
+    )
+
+    /** SPL Token Transfer instruction data: tag 3 (Transfer) + amount u64 little-endian. */
+    fun splTransferData(amount: Long): ByteArray {
+        require(amount >= 0L) { "Negative amount" }
+        return ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
+            .put(3.toByte())
+            .putLong(amount)
+            .array()
+    }
+
+    /**
+     * Builds the Kamino flash plan: borrow -> (strategy instructions) -> repay -> transfer the output
+     * SPL amount into the signer's own token account (ATA). Signer pays the fee and is the only signer.
+     */
+    fun buildKaminoFlashPlan(
+        signerAddress: String,
+        mintAddress: String,
+        reserveAddress: String,
+        liquidityAmount: Long,
+        outputAmount: Long
+    ): FlashTxPlan {
+        require(signerAddress.isNotBlank()) { "Signer required" }
+        require(mintAddress.isNotBlank()) { "Mint required" }
+        val signer = AccountRef.Key(signerAddress, isSigner = true, isWritable = true)
+        val reserve = AccountRef.Key(reserveAddress, isSigner = false, isWritable = true)
+        val mint = AccountRef.Key(mintAddress, isSigner = false, isWritable = false)
+        val signerAta = AccountRef.SignerAta(owner = signerAddress, mint = mintAddress)
+        return FlashTxPlan(
+            feePayer = signerAddress,
+            instructions = listOf(
+                Instruction(KAMINO_PROGRAM_ID, listOf(signer, reserve, mint), kaminoFlashBorrowData(liquidityAmount)),
+                Instruction(KAMINO_PROGRAM_ID, listOf(signer, reserve, mint), kaminoFlashRepayData(liquidityAmount, 0)),
+                Instruction(
+                    SolanaTxBuilder.TOKEN_PROGRAM_ID,
+                    listOf(
+                        signerAta,
+                        mint,
+                        AccountRef.Key(signerAddress, isSigner = true, isWritable = false)
+                    ),
+                    splTransferData(outputAmount)
+                )
+            )
+        )
+    }
 }

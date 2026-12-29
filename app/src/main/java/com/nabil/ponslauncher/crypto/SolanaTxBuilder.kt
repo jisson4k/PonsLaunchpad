@@ -146,7 +146,7 @@ object SolanaTxBuilder {
     }
 
     /**
-     * Signs an unsigned/placeholder-signed Jupiter v0 VersionedTransaction returned by POST /swap/v1/swap.
+     * Signs an unsigned Jupiter v0 VersionedTransaction returned by POST /swap/v1/swap (zero-filled signature slots).
      * Places the Ed25519 signature over the serialized message bytes into signature slot 0.
      */
     fun signVersionedTransactionBytes(txBytes: ByteArray, privateKeySeed: ByteArray): ByteArray {

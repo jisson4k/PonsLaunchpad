@@ -1,7 +1,6 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.secrets)
 }
 
 android {
@@ -29,27 +28,20 @@ android {
         keyPassword = System.getenv("KEY_PASSWORD")
       }
     }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
   }
 
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       if (System.getenv("KEYSTORE_PATH") != null) {
         signingConfig = signingConfigs.getByName("release")
       }
     }
     debug {
-      // AI Studio ships a debug.keystore; CI falls back to the default debug key.
-      signingConfig = if (file("${rootDir}/debug.keystore").exists()) signingConfigs.getByName("debugConfig")
-        else signingConfigs.getByName("debug")
+      // Use the normal debug key for debug builds.
     }
   }
   compileOptions {
@@ -58,6 +50,7 @@ android {
   }
   buildFeatures {
     compose = true
+    // BuildConfig is used by CrashReporter for versionName/versionCode.
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -84,53 +77,25 @@ android {
   }
 }
 
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-}
-
-// Some unused dependencies are commented out below instead of being removed.
-// This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
-  // implementation(libs.androidx.camera.camera2)
-  // implementation(libs.androidx.camera.core)
-  // implementation(libs.androidx.camera.lifecycle)
-  // implementation(libs.androidx.camera.view)
-  // implementation(libs.androidx.compose.material.icons.core)
-  // implementation(libs.androidx.compose.material.icons.extended)
-  // implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
-  // implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
-  // implementation(libs.androidx.navigation.compose)
-  // implementation(libs.androidx.room.ktx)
-  // implementation(libs.androidx.room.runtime)
-  implementation(libs.coil.compose)
-  // implementation(libs.converter.moshi)
+  implementation(libs.androidx.navigationevent)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  // implementation(libs.logging.interceptor)
-  // implementation(libs.moshi.kotlin)
   implementation(libs.miuix.ui)
   implementation(libs.miuix.preference)
   implementation(libs.miuix.icons.symbol)
   implementation(libs.miuix.nav)
-  // implementation(libs.miuix.blur) // requires minSdk 33; keep minSdk 24
   implementation(libs.miuix.squircle)
-  // implementation(libs.miuix.glass) // transitively pulls miuix-blur (minSdk 33)
   implementation(libs.okhttp)
-  // implementation(libs.play.services.location)
-  // implementation(libs.retrofit)
   implementation(libs.web3j.core)
   implementation(libs.zxing.core)
   testImplementation(libs.androidx.compose.ui.test.junit4)

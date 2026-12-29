@@ -1,15 +1,16 @@
-# Pons Flash — Live-Verified Addresses (Round 3, 2026-12-28)
+# Pons Flash — Live-Verified Addresses (Round 4, 2026-12-28)
 
 Every enabled address below was queried directly against the live RPC or GraphQL endpoint. Unverified or unavailable items remain disabled with the exact reason.
 
-## Pinned Fork Blocks (2026-12-28)
+## Fork Blocks (Round 4)
 
-| Chain | RPC URL | Live Block | Pinned Fork Block |
-|---|---|---|---|
-| Ethereum (1) | `https://ethereum-rpc.publicnode.com` | `26731278` | `26731258` |
-| Base (8453) | `https://base-rpc.publicnode.com` | `76501028` | `76501008` |
-| Arbitrum (42161) | `https://arbitrum-one-rpc.publicnode.com` (fallback `https://arb1.arbitrum.io/rpc` for `eth_getLogs`) | `537545733` | `537545713` |
-| Robinhood Chain (4663) | `https://rpc.mainnet.chain.robinhood.com` | `148604295` | `148604275` |
+Foundry fork tests no longer use hard-coded block numbers (the old pins were in the future and failed on real RPCs).
+The CI `contracts` job reads `cast block-number` from each RPC (Ethereum `https://ethereum-rpc.publicnode.com`, Base
+`https://base-rpc.publicnode.com`, Arbitrum `https://arb1.arbitrum.io/rpc`, Robinhood `https://rpc.mainnet.chain.robinhood.com`)
+and pins each fork to `latest - 10` blocks via `ETH_FORK_BLOCK`, `BASE_FORK_BLOCK`, `ARB_FORK_BLOCK`, `RH_FORK_BLOCK`.
+Locally, with no env set, the tests fork at the latest block. All 16 Foundry tests (7 local security/callback tests +
+9 fork tests) passed locally on 2026-12-28 against the public RPCs and `contracts/out` was regenerated for
+`app/src/main/assets/flash_executor.bin` (sha256 `69b256a56a6c2dc3…`, 7,710 bytes).
 
 ## EVM — Flash Lenders & Routers (Live `eth_getCode` verified 2026-12-28)
 
@@ -68,16 +69,21 @@ Every enabled address below was queried directly against the live RPC or GraphQL
 - **Scallop Core** (`0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf`): verified Move functions `flash_loan::borrow_flash_loan<T>(&Version, &mut Market, u64, &mut TxContext): (Coin<T>, FlashLoan<T>)` and `flash_loan::repay_flash_loan<T>(&Version, &mut Market, Coin<T>, FlashLoan<T>, &mut TxContext)`.
   - Official shared objects: Version `0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf`, Market `0xa757975255146dc9686aa823b7838b507f315d704f428cbadad2f4ea061939d9`.
 
+## Round 4 — FlashExecutor & Test Evidence
+
+- `FlashExecutor.sol` constructor takes `address[] initialAllowedTargets` and allowlists them in the deploy transaction (one tap, one tx). `run()` sweeps the whole asset balance (profit and leftovers) to `owner`, which is the deployer/signer; `InsufficientProfit` reverts when profit is below `minProfit`.
+- Foundry tests in `contracts/test/FlashExecutor.t.sol`: `testConstructorOwnerAndAllowlist`, `testNonOwnerRunAndCallbacksRejected`, `testWrongLenderAndInitiatorRejected`, `testNonAllowlistedTargetRejected`, `testSweepAndWithdrawOwnerOnly`, `testLocalAaveCallbackSweepsAllToOwner`, `testLocalUniswapV4UnlockCallbackPath`, `testForkEthBalancerFlashZeroFeeAndMinProfitRevert`, `testForkEthDeployAllowlistWithBalancerAndSwapRouter02` (real Balancer V2 loan + real Uniswap SwapRouter02 `exactInputSingle` / `exactOutputSingle` round trip, leftover swept to owner), `testForkEthMorphoFlashZeroFeeAndStepAllowlist`, `testForkEthSparkFlashZeroFee`, `testForkEthAaveV3FlashWithFundedFee`, `testForkBaseBalancerAndMorphoFlash`, `testForkBaseAaveV3FlashWithFundedFee`, `testForkArbBalancerAndAaveV3FlashWithFundedFee`, `testForkRobinhoodPoolManagerUnlockCallback`.
+
 ## Not Verified Yet / Disabled and Why
 
 | Item | Reason |
 |---|---|
 | Euler V2 (Ethereum) | Dynamic per-vault factory; no single canonical pool address verified. |
 | Navi Lending (Sui) | Sui GraphQL returned `null` for `0xd899cf7d2b5db716bd2cf55599fb0d5ee38a3061e7b6bb6eebf73fa5bc4c815`. |
-| Pons v3 pools (`getLaunchedToken`) on Robinhood Chain | Private repo `jisson4k/PonsLaunchpad` commit `236367d` returned HTTP 404 without GitHub auth, so the Pons Factory address/ABI could not be inspected or verified in this container. Non-native RH token Trade button honestly reports `"Trading not supported for <SYM> yet"`. |
-| Odos aggregator | Returned HTTP 530 during live endpoint verification; omitted from active calls. |
-| KyberSwap rapid polling | Shared cloud IP hit HTTP 429 on back-to-back retry; ParaSwap/Velora is primary with TX build verified HTTP 200. |
-| Robinhood Chain `PoolManager` flash loan fork test | `unlockCallback` `eth_call` simulation path and Foundry fork test (`block 148604275`) are written, but Foundry is unavailable in AI Studio so the fork test is marked `"Not run in AI Studio"`. |
-| Solana Kamino/MarginFi & Sui DeepBook/Scallop live flash tx broadcast | Anchor discriminators and Move/BCS encoders are implemented and unit-tested, but full mainnet flash tx assembly (live reserve accounts, ALTs, gas coin objects, full Sui PTB BCS tx signing) is not wired end-to-end yet; stays honestly disabled. |
-| SPL direct token send & Sui plain send/swap PTB signing | Native SOL transfer (`SystemProgram.transfer`) and Jupiter v0 swap signing are wired end-to-end; SPL ATA transfers and Sui BCS PTB signing remain disabled until verified on-chain. |
-| `FlashExecutor` bytecode inside AI Studio build | `flash_executor.bin` and `flash_executor.sha256` are produced by the Foundry `contracts` job in `.github/workflows/ci.yml`. Local builds without Foundry honestly report `"Executor bytecode missing from this build"`. |
+| Pons v3 buy/sell on Robinhood Chain (getLaunchedToken / hook quote) | Port of `crypto/TradeEngine.kt` and the Trade screen from `main` was not completed in this round. The Holdings `Trade` action stays visible and reports `Trading not supported for <SYM> yet (Pons v3 buy/sell is not enabled in this build).` |
+| SPL token send with ATA creation | Token-account creation + transfer transaction is not verified end-to-end on mainnet. The Send dialog states this and only enables native SOL and EVM assets. |
+| Sui send (SUI / any coin) and Sui swap PTBs | Sui PTB BCS signing is not verified end-to-end. The Send dialog states this; the swap engine returns `Sui swap PTB execution is not enabled yet`. |
+| Solana Kamino/MarginFi & Sui DeepBook/Scallop live flash tx broadcast | Verified Anchor discriminators, Move specs, BCS encoders and signer-beneficiary plans are implemented and unit-tested, but full live transaction assembly (reserve accounts, address lookup tables, Sui gas coin objects) is not wired yet. |
+| Odos aggregator | Returned HTTP 530 during earlier live endpoint verification; omitted from active calls. |
+| API key "wired" flags | Helius (Solana RPC), Alchemy (EVM RPC), QuickNode URL and Custom RPC are used by the RPC resolver. Jupiter, 1inch, 0x, Odos and Birdeye keys are stored encrypted (masked, backup-excluded) but the quote clients still call public endpoints until those providers' authenticated endpoints are verified. |
+| Solana direct Jupiter execution | Implemented (quote → swap tx → sign → simulate → send) through the public Jupiter lite API, gated on a seed-phrase wallet; not exercised in the offline emulator run. |

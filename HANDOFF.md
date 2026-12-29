@@ -1,29 +1,30 @@
-# Pons Flash — Handoff (Round 3, v2.0.0 / versionCode 5)
+# Pons Flash — Handoff (Round 4, v2.0.0 / versionCode 5)
 
-## Status
+## State
 
-All Round 3 edits are saved directly in this AI Studio workspace (no Git pushes were made and `.github` was kept valid). `compile_applet` succeeds, all **23/23** JVM unit tests pass, and `compileDebugAndroidTestKotlin` compiles cleanly.
+- Branch `pons-flash` (from `main` at `236367d`). `main` is untouched.
+- 55 JVM unit tests pass locally: `FlashAbiTest` 7, `FlashStrategyBuilderTest` 8, `MultiChainSignerTest` 7, `Round4LogicTest` 15, `PonsFlashRobolectricUiTest` 18 (Robolectric Compose UI, offline).
+- 16 Foundry tests pass locally against the public RPCs and `contracts/out` generated `app/src/main/assets/flash_executor.bin` (7,710 bytes, sha256 `69b256a56a6c2dc3…`); CI rebuilds and re-embeds the bytecode.
+- Emulator tests only run on GitHub Actions (no KVM emulator in the authoring sandbox). See `TEST_REPORT.md` for the Actions run URL, job results and APK sizes.
 
-Foundry (`contracts/test/FlashExecutor.t.sol`) and the Android emulator (`PonsFlashUiTest.kt`, `ci/emulator_check.sh`) are **not available in AI Studio** and are explicitly marked `"Not run in AI Studio"` in `TEST_REPORT.md`.
+## How CI works
 
-## Running Contracts, Signed Builds & Emulator Tests Externally
+- `.github/workflows/ci.yml`: triggers `push` to `pons-flash`, `pull_request` to `main`, `workflow_dispatch`.
+  - `contracts`: Foundry build, pins fork blocks with `cast block-number` (`latest - 10`) for Ethereum/Base/Arbitrum/Robinhood, runs `forge test -vvv`, uploads `flash-executor`.
+  - `build`: embeds bytecode + sha256, checks and decodes the release keystore exactly as on `main`, runs `testDebugUnitTest` (incl. Robolectric), `lintDebug`, `assembleDebug`, signed `assembleRelease` (R8), `apksigner verify`, uploads both APKs, reports and lint report.
+  - `emulator`: API 30 x86_64 KVM. Installs the **signed release APK** and runs `ci/emulator_check.sh` (fresh install, every tab + Settings before and after wallet creation, every dropdown opened and every item picked with `ci/ui.py`, pull-to-refresh, screenshots, UI dumps, FATAL/ANR check), then installs the debug APK through `connectedDebugAndroidTest`.
+  - `release`: only `refs/heads/main` + `workflow_dispatch`. Not triggered by `pons-flash`.
 
-Export this workspace as a ZIP, copy it into a local clone of `jisson4k/PonsLaunchpad` on branch `pons-flash`, and run CI (or run locally with Foundry + Android SDK emulator):
+## Disabled items (honest reasons, shown in the app)
 
-- **Foundry**: `cd contracts && forge build && forge test -vvv` (runs pinned fork tests including `testForkEthDeployAllowlistWithBalancerAndSwapRouter02` and `testForkRobinhoodPoolManagerUnlockCallback` at block `148604275`).
-- **Gradle**: `./gradlew :app:testDebugUnitTest :app:connectedDebugAndroidTest :app:assembleDebug`
-- **CI Workflow**: `.github/workflows/ci.yml` embeds `flash_executor.bin` + `flash_executor.sha256` into `app/src/main/assets/` before APK builds so Deploy works on-chain.
+1. **Pons v3 buy/sell on Robinhood Chain** — not ported in this round; Trade on a Holdings row reports `Trading not supported for <SYM> yet (Pons v3 buy/sell is not enabled in this build).`
+2. **SPL token send with ATA creation** and **Sui send (SUI / any coin)** — not verified end-to-end on mainnet; the Send dialog states this and enables native SOL and EVM assets only. Sui swap PTBs return `Sui swap PTB execution is not enabled yet`.
+3. **Solana Kamino/MarginFi & Sui DeepBook/Scallop live flash tx broadcast** — encoders, discriminators, signer-beneficiary plans and tests exist; full live transaction assembly is still pending. Navi and Euler v2 stay disabled for the reasons in `ADDRESSES.md`.
+4. **API keys for Jupiter, 1inch, 0x, Odos, Birdeye** — stored encrypted and masked, but clients still call public endpoints until authenticated quote endpoints are verified; each row shows which features use it.
 
-## Honest Disabled Items / Remaining Follow-Ups
+## Local commands
 
-1. **Pons v3 buy/sell on Robinhood Chain**: Private repo `jisson4k/PonsLaunchpad` commit `236367d` returned HTTP 404 without GitHub auth, so `getLaunchedToken` / Pons hook quoting cannot be verified here. Non-native RH tokens show `"Trading not supported for <SYM> yet"`.
-2. **Solana Kamino/MarginFi & Sui DeepBook/Scallop full flash tx execution**: Verified Anchor discriminators and Move/BCS encoders are implemented and unit-tested, but full live tx assembly (reserve accounts, address lookup tables, Sui gas coin selection & PTB BCS signing) is still pending before enabling mainnet broadcast.
-3. **SPL ATA token send & Sui plain send/swap PTB signing**: Native SOL transfer and Jupiter v0 swap signing are wired; SPL ATA transfers and Sui PTB signing remain disabled.
-4. **Morpho Blue GraphQL deprecation notice**: `Query.marketPositions` currently returns HTTP 200 live data with a deprecation warning in `extensions.warnings`; consider migrating to the replacement Morpho API field when announced.
-
-## Architecture Notes
-
-- **Identity**: `applicationId = "com.nabil.ponsflash"`, `namespace = "com.nabil.ponslauncher"`, `versionName = "2.0.0"`, `versionCode = 5`, `signingConfigs` untouched.
-- **UI**: 100% MIUIX `0.9.5-rc06` (`minSdk = 24`), zero Material 3 or Material Icons.
-- **One-Tap Signing**: No PIN, lock, biometrics, or confirmation dialogs.
-- **Single-Owner Tabs**: Swap/Send/Deploy/Allowlist in Wallet; Flash simulation & execution in Flash; Discover is read-only (with auto-scanning Morpho Blue + Aave/Spark liquidations); Positions manages owner positions + aToken/debt delegation approvals; Activity is read-only history & receipt polling.
+- Unit tests: `./gradlew :app:testDebugUnitTest`
+- Lint: `./gradlew :app:lintDebug`
+- APKs: `./gradlew :app:assembleDebug :app:assembleRelease` (release needs `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`; CI sets them from repo secrets).
+- Contracts: `cd contracts && forge build && forge test -vvv`

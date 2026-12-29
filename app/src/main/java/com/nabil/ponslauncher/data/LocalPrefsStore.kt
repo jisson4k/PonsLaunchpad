@@ -18,6 +18,7 @@ class LocalPrefsStore(context: Context) {
             put("defaultSlippagePct", settings.defaultSlippagePct)
             put("minProfitUsd", settings.minProfitUsd)
             put("themeMode", settings.themeMode.name)
+            put("loanSizeUsd", settings.loanSizeUsd)
         }
         prefs.edit().putString(KEY_SETTINGS, obj.toString()).apply()
     }
@@ -45,7 +46,8 @@ class LocalPrefsStore(context: Context) {
                 defaultSlippagePct = o.optDouble("defaultSlippagePct", 0.5),
                 minProfitUsd = o.optDouble("minProfitUsd", 1.0),
                 themeMode = runCatching { AppThemeMode.valueOf(o.optString("themeMode")) }
-                    .getOrDefault(AppThemeMode.SYSTEM)
+                    .getOrDefault(AppThemeMode.SYSTEM),
+                loanSizeUsd = o.optDouble("loanSizeUsd", 100.0).takeIf { it.isFinite() && it > 0.0 } ?: 100.0
             )
         }.getOrDefault(FlashSettings())
     }

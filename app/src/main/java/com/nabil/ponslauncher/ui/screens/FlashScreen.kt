@@ -22,13 +22,16 @@ import androidx.compose.ui.unit.dp
 import com.nabil.ponslauncher.R
 import com.nabil.ponslauncher.crypto.ChainRegistry
 import com.nabil.ponslauncher.crypto.FlashStrategyBuilder
+import com.nabil.ponslauncher.crypto.LoanSizing
 import com.nabil.ponslauncher.data.AppTab
 import com.nabil.ponslauncher.data.CustomFlashStep
 import com.nabil.ponslauncher.data.CustomStepKind
 import com.nabil.ponslauncher.data.FlashStrategy
+import com.nabil.ponslauncher.ui.components.SafeDropdown
 import com.nabil.ponslauncher.ui.components.formatAsset
 import com.nabil.ponslauncher.ui.components.formatSignedUsd
 import com.nabil.ponslauncher.ui.components.formatUsd
+import com.nabil.ponslauncher.ui.state.FlashBackend
 import com.nabil.ponslauncher.ui.state.FlashUiState
 import com.nabil.ponslauncher.ui.state.FlashViewModel
 import top.yukonga.miuix.kmp.basic.Button
@@ -37,18 +40,18 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.Locale
 import java.util.UUID
 
 /**
- * TAB 2 — FLASH (only place flash loans are built, eth_call-simulated, and signed).
- * Execute is enabled strictly when eth_call against the deployed FlashExecutor succeeds.
+ * TAB 2 — FLASH (owner of flash loan building, eth_call simulation and signing).
+ * Execute is enabled strictly when the on-chain eth_call against FlashExecutor succeeds.
  */
 @Composable
 fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
     val enabledChains = remember(state.settings.enabledChainIds) {
-        ChainRegistry.CHAINS.filter { it.id in state.settings.enabledChainIds }
+        ChainRegistry.CHAINS.filter { it.id in state.settings.enabledChainIds }.ifEmpty { ChainRegistry.CHAINS }
     }
     var selectedChainId by remember { mutableStateOf(enabledChains.firstOrNull()?.id ?: "eth") }
     var selectedStrategy by remember { mutableStateOf(FlashStrategy.ARBITRAGE) }
@@ -59,9 +62,18 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
     val tokens = remember(selectedChainId) { ChainRegistry.tokensForChain(selectedChainId) }
     var tokenInSym by remember(selectedChainId) { mutableStateOf(tokens.firstOrNull()?.symbol.orEmpty()) }
     var tokenOutSym by remember(selectedChainId) { mutableStateOf(tokens.getOrNull(1)?.symbol ?: tokens.firstOrNull()?.symbol.orEmpty()) }
-    var amountText by remember { mutableStateOf("1.0") }
+    var amountText by remember { mutableStateOf("") }
+    var amountTouched by remember { mutableStateOf(false) }
     var borrowerText by remember { mutableStateOf("") }
     val customSteps = remember { mutableStateListOf<CustomFlashStep>() }
+
+    // Keep the selected lender valid when the chain changes (without removing the row).
+    LaunchedEffect(selectedChainId) {
+        val current = ChainRegistry.lendersForChain(selectedChainId)
+        if (current.none { it.id == selectedLenderId }) {
+            selectedLenderId = current.firstOrNull { it.verified }?.id ?: current.firstOrNull()?.id.orEmpty()
+        }
+    }
 
     LaunchedEffect(state.flashPrefill?.nonce) {
         state.flashPrefill?.let { pf ->
@@ -69,8 +81,21 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
             selectedStrategy = pf.strategy
             if (pf.tokenInSymbol.isNotBlank()) tokenInSym = pf.tokenInSymbol
             if (pf.tokenOutSymbol.isNotBlank()) tokenOutSym = pf.tokenOutSymbol
-            if (pf.amountHuman.isNotBlank()) amountText = pf.amountHuman
+            if (pf.amountHuman.isNotBlank()) {
+                amountText = pf.amountHuman
+                amountTouched = true
+            }
             if (pf.borrowerAddress.isNotBlank()) borrowerText = pf.borrowerAddress
+        }
+    }
+
+    // Default borrow size: Settings loan size in USD converted with a live price.
+    val priceUsd = viewModel.priceUsdFor(selectedChainId, tokenInSym)
+    val inDecimals = tokens.firstOrNull { it.symbol.equals(tokenInSym, true) }?.decimals ?: 18
+    LaunchedEffect(selectedChainId, tokenInSym, state.settings.loanSizeUsd, priceUsd) {
+        if (!amountTouched) {
+            val conv = priceUsd?.let { LoanSizing.usdToToken(state.settings.loanSizeUsd, it, inDecimals) }
+            if (conv != null) amountText = String.format(Locale.US, "%.8f", conv.tokenAmount).trimEnd('0').trimEnd('.')
         }
     }
 
@@ -81,6 +106,21 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
         !executorAddress.isNullOrBlank() &&
         sim != null && sim.simulatedOnChain && sim.isSuccess &&
         sim.calldataHex.isNotBlank() && !state.flashExecuting
+
+    val chainItems = remember(enabledChains) { enabledChains.map { it.name } }
+    val strategyItems = remember(selectedChainId) {
+        FlashStrategy.entries.map { st ->
+            val note = FlashStrategyBuilder.chainSupportNote(st, selectedChainId)
+            if (note == null) st.label else "${st.label} (Unavailable)"
+        }
+    }
+    val lenderItems = remember(lenders) {
+        lenders.map { l ->
+            val fee = l.feeBps?.let { "$it bps" } ?: "var"
+            val tag = if (l.verified) fee else "Not verified yet"
+            "${l.name} ($tag)"
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("flash_screen"),
@@ -117,33 +157,30 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    OverlayDropdownPreference(
+                    SafeDropdown(
                         title = stringResource(R.string.flash_pick_chain),
-                        items = enabledChains.map { it.name },
+                        items = chainItems,
                         selectedIndex = enabledChains.indexOfFirst { it.id == selectedChainId }.coerceAtLeast(0),
-                        onSelectedIndexChange = { idx -> selectedChainId = enabledChains[idx].id }
+                        onSelect = { idx -> enabledChains.getOrNull(idx)?.let { selectedChainId = it.id } },
+                        modifier = Modifier.testTag("flash_chain_dropdown")
                     )
-                    OverlayDropdownPreference(
+                    SafeDropdown(
                         title = stringResource(R.string.flash_pick_strategy),
-                        items = FlashStrategy.entries.map { st ->
-                            val note = FlashStrategyBuilder.chainSupportNote(st, selectedChainId)
-                            if (note == null) st.label else "${st.label} (Unavailable)"
-                        },
-                        selectedIndex = FlashStrategy.entries.indexOf(selectedStrategy),
-                        onSelectedIndexChange = { idx -> selectedStrategy = FlashStrategy.entries[idx] }
+                        items = strategyItems,
+                        selectedIndex = FlashStrategy.entries.indexOf(selectedStrategy).coerceAtLeast(0),
+                        onSelect = { idx -> FlashStrategy.entries.getOrNull(idx)?.let { selectedStrategy = it } },
+                        modifier = Modifier.testTag("flash_strategy_dropdown")
                     )
-                    if (lenders.isNotEmpty()) {
-                        OverlayDropdownPreference(
-                            title = stringResource(R.string.flash_pick_lender),
-                            items = lenders.map { l ->
-                                val fee = l.feeBps?.let { "$it bps" } ?: "var"
-                                val tag = if (l.verified) fee else "Not verified yet"
-                                "${l.name} ($tag)"
-                            },
-                            selectedIndex = lenders.indexOfFirst { it.id == selectedLenderId }.coerceAtLeast(0),
-                            onSelectedIndexChange = { idx -> selectedLenderId = lenders[idx].id }
-                        )
-                    }
+                    // Always in composition; disabled (not removed) when a chain has no lenders.
+                    SafeDropdown(
+                        title = stringResource(R.string.flash_pick_lender),
+                        items = lenderItems,
+                        selectedIndex = lenders.indexOfFirst { it.id == selectedLenderId }.coerceAtLeast(0),
+                        enabled = lenders.isNotEmpty(),
+                        summary = if (lenders.isEmpty()) "No verified lender on this chain" else null,
+                        onSelect = { idx -> lenders.getOrNull(idx)?.let { selectedLenderId = it.id } },
+                        modifier = Modifier.testTag("flash_lender_dropdown")
+                    )
                 }
             }
         }
@@ -160,7 +197,25 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         TextField(value = tokenInSym, onValueChange = { tokenInSym = it.uppercase() }, label = "Borrow / debt token", modifier = Modifier.weight(1f))
                         TextField(value = tokenOutSym, onValueChange = { tokenOutSym = it.uppercase() }, label = "Target / collateral", modifier = Modifier.weight(1f))
                     }
-                    TextField(value = amountText, onValueChange = { amountText = it }, label = "Borrow amount", modifier = Modifier.fillMaxWidth())
+                    TextField(
+                        value = amountText,
+                        onValueChange = { amountText = it; amountTouched = true },
+                        label = "Borrow amount",
+                        modifier = Modifier.fillMaxWidth().testTag("flash_amount_input")
+                    )
+                    val loanLine = if (priceUsd != null && priceUsd > 0) {
+                        val conv = LoanSizing.usdToToken(state.settings.loanSizeUsd, priceUsd, inDecimals)
+                        "Settings loan size ${LoanSizing.formatPreset(state.settings.loanSizeUsd)} ≈ " +
+                            (conv?.let { formatAsset(it.tokenAmount, tokenInSym) } ?: "unavailable") +
+                            " (live price ${formatUsd(priceUsd)}/${tokenInSym})"
+                    } else {
+                        "Settings loan size ${LoanSizing.formatPreset(state.settings.loanSizeUsd)} · no live price for $tokenInSym"
+                    }
+                    Text(loanLine, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.testTag("flash_loan_size_line"))
+                    TextButton(
+                        text = "Use Settings loan size",
+                        onClick = { amountTouched = false }
+                    )
                     if (selectedStrategy == FlashStrategy.LIQUIDATION) {
                         TextField(value = borrowerText, onValueChange = { borrowerText = it }, label = "Borrower 0x address", modifier = Modifier.fillMaxWidth().testTag("flash_borrower_input"))
                     }
@@ -180,7 +235,7 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("${idx + 1}. ${s.kind.label}: ${s.tokenIn} → ${s.tokenOut} (${s.amount})", style = MiuixTheme.textStyles.body2)
-                                TextButton(text = "Remove", onClick = { customSteps.removeAt(idx) })
+                                TextButton(text = "Remove", onClick = { if (idx in customSteps.indices) customSteps.removeAt(idx) })
                             }
                         }
                         TextButton(
@@ -237,6 +292,9 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         if (sim.routeSummary.isNotBlank()) {
                             Text(sim.routeSummary, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                         }
+                        sim.liquidityNote?.let {
+                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
                         sim.stepDescriptions.forEach { stepLine ->
                             Text("• $stepLine", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                         }
@@ -245,8 +303,19 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
                             Text("Loan fee: ${formatUsd(sim.loanFeeUsd)} · Est. gas: ${formatUsd(sim.gasFeeUsd)}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             Text("Net: ${formatSignedUsd(sim.netProfitUsd)}", style = MiuixTheme.textStyles.headline2)
                         }
+                        if (sim.profitRecipient.isNotBlank()) {
+                            Text(
+                                FlashBackend.beneficiaryLine(sim.profitRecipient),
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.testTag("flash_profit_recipient")
+                            )
+                        }
+                        sim.approvals.forEach { ap ->
+                            Text("Same tap sends approval first: ${ap.label}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
                         sim.revertReason?.let {
-                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, modifier = Modifier.testTag("flash_revert_reason"))
                         }
                         if (sim.unallowlistedTarget != null || sim.revertReason?.contains("TargetNotAllowed") == true) {
                             Button(
@@ -270,7 +339,7 @@ fun FlashScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         executorAddress.isNullOrBlank() -> "Deploy FlashExecutor in Wallet tab first for ${chain.name}."
                         sim == null -> "Run on-chain eth_call simulation before executing."
                         !sim.simulatedOnChain || !sim.isSuccess -> "Execute unlocks only when eth_call succeeds above minProfit."
-                        else -> "Ready to sign exact calldata simulated at block #${sim.simulatedBlock}."
+                        else -> "Ready to sign exact calldata simulated at block #${sim.simulatedBlock}. Profit goes to ${state.activeWallet?.evmAddress.orEmpty()}."
                     }
                     Text(reasonText, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     Button(

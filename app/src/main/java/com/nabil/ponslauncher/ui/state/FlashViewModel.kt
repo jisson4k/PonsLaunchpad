@@ -3,6 +3,8 @@ package com.nabil.ponslauncher.ui.state
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.nabil.ponslauncher.crypto.ApiKeyCatalog
+import com.nabil.ponslauncher.crypto.ApiKeyStore
 import com.nabil.ponslauncher.crypto.ChainRegistry
 import com.nabil.ponslauncher.crypto.DexAggregatorClient
 import com.nabil.ponslauncher.crypto.EvmCrypto
@@ -12,6 +14,7 @@ import com.nabil.ponslauncher.crypto.FlashAbi
 import com.nabil.ponslauncher.crypto.FlashStrategyBuilder
 import com.nabil.ponslauncher.crypto.KeyVault
 import com.nabil.ponslauncher.crypto.LendingApiClient
+import com.nabil.ponslauncher.crypto.LoanSizing
 import com.nabil.ponslauncher.crypto.MultiChainKeys
 import com.nabil.ponslauncher.crypto.SolanaRpcClient
 import com.nabil.ponslauncher.crypto.SolanaSigner
@@ -21,11 +24,16 @@ import com.nabil.ponslauncher.crypto.SuiGraphQlClient
 import com.nabil.ponslauncher.crypto.SwapEngine
 import com.nabil.ponslauncher.crypto.TradeAbi
 import com.nabil.ponslauncher.data.ActivityRecord
+import com.nabil.ponslauncher.data.ApiKeySummary
 import com.nabil.ponslauncher.data.AppTab
 import com.nabil.ponslauncher.data.AppThemeMode
 import com.nabil.ponslauncher.data.ArbitrageOpportunity
 import com.nabil.ponslauncher.data.ChainFamily
 import com.nabil.ponslauncher.data.ChainSpec
+import com.nabil.ponslauncher.data.DealExecResult
+import com.nabil.ponslauncher.data.DealStatus
+import com.nabil.ponslauncher.data.FlashApproval
+import com.nabil.ponslauncher.data.FlashLenderSpec
 import com.nabil.ponslauncher.data.FlashPrefill
 import com.nabil.ponslauncher.data.FlashSettings
 import com.nabil.ponslauncher.data.FlashSimulationResult
@@ -40,8 +48,13 @@ import com.nabil.ponslauncher.data.SwapQuoteResult
 import com.nabil.ponslauncher.data.TokenHolding
 import com.nabil.ponslauncher.data.TokenSpec
 import com.nabil.ponslauncher.data.TxStatus
+import com.nabil.ponslauncher.util.CrashReporter
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,12 +77,17 @@ data class FlashUiState(
     val balances: List<TokenHolding> = emptyList(),
     val customTokens: List<TokenSpec> = emptyList(),
     val balancesLoading: Boolean = false,
+    val balanceErrors: Map<String, String> = emptyMap(),
     val arbitrageOpps: List<ArbitrageOpportunity> = emptyList(),
     val liquidationOpps: List<LiquidationOpportunity> = emptyList(),
     val discoverScanning: Boolean = false,
     val liquidationsScanning: Boolean = false,
     val discoverError: String? = null,
     val liquidationsError: String? = null,
+    val discoverLastRefreshMs: Long = 0L,
+    val liquidationsLastRefreshMs: Long = 0L,
+    val dealResults: Map<String, DealExecResult> = emptyMap(),
+    val apiKeys: List<ApiKeySummary> = emptyList(),
     val flashPrefill: FlashPrefill? = null,
     val flashSimulation: FlashSimulationResult? = null,
     val flashSimulating: Boolean = false,
@@ -113,6 +131,29 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     private val aggregators = DexAggregatorClient()
     private val lendingApi = LendingApiClient(evmRpc)
     private val prices = PriceService()
+    private val apiKeyStore = ApiKeyStore(application)
+
+    private val crashHandler = CoroutineExceptionHandler { _, error ->
+        runCatching { CrashReporter.noteHandled(getApplication(), error) }
+    }
+
+    private fun launchSafe(block: suspend CoroutineScope.() -> Unit) {
+        viewModelScope.launch(crashHandler + Dispatchers.IO, block = block)
+    }
+
+    /** Resolves the RPC URL for a chain: custom RPC, then saved API key, then public default. */
+    private fun rpcUrlFor(chain: ChainSpec): String {
+        val settings = _uiState.value.settings
+        val configured = settings.rpcUrlFor(chain)
+        return runCatching {
+            ApiKeyCatalog.resolveRpcUrl(chain.id, chain.family.name, configured, chain.defaultRpcUrl) { id -> apiKeyStore.get(id) }
+        }.getOrDefault(configured)
+    }
+
+    private fun apiKeySummaries(): List<ApiKeySummary> = ApiKeyCatalog.ALL.map { svc ->
+        val value = runCatching { apiKeyStore.get(svc.id) }.getOrNull()
+        ApiKeySummary(svc.id, svc.name, svc.features, ApiKeyCatalog.mask(value.orEmpty()), !value.isNullOrBlank(), svc.wired, svc.hint)
+    }
 
     private val _uiState = MutableStateFlow(FlashUiState())
     val uiState: StateFlow<FlashUiState> = _uiState.asStateFlow()
@@ -142,10 +183,16 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             refreshBalances()
             refreshPositions()
         }
-        viewModelScope.launch {
-            val p = prices.fetchNativePricesUsd()
-            _uiState.update { it.copy(nativePricesUsd = p) }
+        launchSafe {
+            val p = if (offlineMode) emptyMap() else runCatching { prices.fetchNativePricesUsd() }.getOrDefault(emptyMap())
+            _uiState.update { it.copy(nativePricesUsd = p, apiKeys = apiKeySummaries()) }
         }
+    }
+
+    companion object {
+        /** Test hook: when true, no network call is made and screens show real-shaped error states. */
+        @Volatile
+        var offlineMode: Boolean = false
     }
 
     private fun checkExecutorAssets(): Pair<Boolean, Boolean> {
@@ -193,7 +240,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reportUnsupportedTokenTrade(symbol: String) {
         _uiState.update {
-            it.copy(walletActionMessage = "Trading not supported for $symbol yet (awaiting verified Pons v3 factory & ABI).")
+            it.copy(walletActionMessage = "Trading not supported for $symbol yet (Pons v3 buy/sell is not enabled in this build).")
         }
     }
 
@@ -211,6 +258,41 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         )
         prefs.saveSettings(updated)
         _uiState.update { it.copy(settings = updated) }
+    }
+
+    /** Live USD price for a token symbol on a chain, from the fetched spot map. */
+    fun priceUsdFor(chainId: String, symbol: String): Double? =
+        runCatching { prices.priceForSymbol(chainId, symbol, _uiState.value.nativePricesUsd) }.getOrNull()
+
+    fun setWalletMessageForSettings(message: String) {
+        _uiState.update { it.copy(walletActionMessage = message) }
+    }
+
+    fun setLoanSize(usd: Double) {
+        if (!usd.isFinite() || usd <= 0.0 || usd > 1_000_000_000.0) {
+            _uiState.update { it.copy(walletActionMessage = "Enter a positive loan size in USD.") }
+            return
+        }
+        val updated = _uiState.value.settings.copy(loanSizeUsd = usd)
+        prefs.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun refreshApiKeys() {
+        _uiState.update { it.copy(apiKeys = apiKeySummaries()) }
+    }
+
+    fun saveApiKey(serviceId: String, value: String) {
+        if (ApiKeyCatalog.byId(serviceId) == null) return
+        runCatching { apiKeyStore.set(serviceId, value) }.onFailure { err ->
+            _uiState.update { it.copy(walletActionMessage = "Could not save API key: ${err.message}") }
+        }
+        refreshApiKeys()
+    }
+
+    fun deleteApiKey(serviceId: String) {
+        runCatching { apiKeyStore.delete(serviceId) }
+        refreshApiKeys()
     }
 
     fun toggleChainEnabled(chainId: String, enabled: Boolean) {
@@ -231,9 +313,18 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testChainRpc(chain: ChainSpec) {
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         _uiState.update { it.copy(rpcTestingChainId = chain.id) }
-        viewModelScope.launch {
+        if (offlineMode) {
+            _uiState.update {
+                it.copy(
+                    rpcTestingChainId = null,
+                    rpcTestResults = it.rpcTestResults + (chain.id to RpcTestStatus(false, error = "Offline test mode: network is disabled"))
+                )
+            }
+            return
+        }
+        launchSafe {
             val start = System.currentTimeMillis()
             val status = when (chain.family) {
                 ChainFamily.EVM -> evmRpc.getBlockNumber(url).fold(
@@ -260,75 +351,89 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Wallets ----------
     fun createNewWallet(nickname: String) {
-        runCatching {
-            val words = MultiChainKeys.generateMnemonic12()
-            val (wallet, evmPk, phrase) = MultiChainKeys.deriveWalletFromMnemonic(words, nickname)
-            vault.storePrivateKey(wallet.id, evmPk)
-            vault.storeSeedPhrase(wallet.id, phrase)
-            val next = _uiState.value.wallets + wallet
-            prefs.saveWallets(next, wallet.id)
-            _uiState.update {
-                it.copy(
-                    wallets = next,
-                    activeWalletId = wallet.id,
-                    revealedSeedWords = phrase,
-                    walletActionMessage = "Created ${wallet.nickname} (EVM, Solana, Sui)"
-                )
+        launchSafe {
+            runCatching {
+                val words = MultiChainKeys.generateMnemonic12()
+                val (wallet, evmPk, phrase) = MultiChainKeys.deriveWalletFromMnemonic(words, nickname.ifBlank { "Main Wallet" })
+                vault.storePrivateKey(wallet.id, evmPk)
+                vault.storeSeedPhrase(wallet.id, phrase)
+                val next = _uiState.value.wallets + wallet
+                prefs.saveWallets(next, wallet.id)
+                _uiState.update {
+                    it.copy(
+                        wallets = next,
+                        activeWalletId = wallet.id,
+                        revealedSeedWords = phrase,
+                        walletActionMessage = "Created ${wallet.nickname} (EVM, Solana, Sui)"
+                    )
+                }
+                refreshBalances()
+                refreshPositions()
+            }.onFailure { err ->
+                _uiState.update { it.copy(walletActionMessage = err.message ?: "Wallet creation failed") }
             }
-            refreshBalances()
-            refreshPositions()
-        }.onFailure { err ->
-            _uiState.update { it.copy(walletActionMessage = err.message ?: "Wallet creation failed") }
         }
     }
 
     fun importSeedWallet(seedInput: String, nickname: String) {
-        runCatching {
-            val words = seedInput.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-            val (wallet, evmPk, phrase) = MultiChainKeys.deriveWalletFromMnemonic(words, nickname)
-            vault.storePrivateKey(wallet.id, evmPk)
-            vault.storeSeedPhrase(wallet.id, phrase)
-            val next = _uiState.value.wallets + wallet
-            prefs.saveWallets(next, wallet.id)
-            _uiState.update {
-                it.copy(
-                    wallets = next,
-                    activeWalletId = wallet.id,
-                    walletActionMessage = "Imported ${wallet.nickname} (EVM, Solana, Sui)"
-                )
+        launchSafe {
+            runCatching {
+                val words = seedInput.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                if (words.size != 12 && words.size != 24) error("Enter a 12-word or 24-word seed phrase (got ${words.size} words).")
+                val (wallet, evmPk, phrase) = MultiChainKeys.deriveWalletFromMnemonic(words, nickname.ifBlank { "Imported Wallet" })
+                vault.storePrivateKey(wallet.id, evmPk)
+                vault.storeSeedPhrase(wallet.id, phrase)
+                val next = _uiState.value.wallets + wallet
+                prefs.saveWallets(next, wallet.id)
+                _uiState.update {
+                    it.copy(
+                        wallets = next,
+                        activeWalletId = wallet.id,
+                        walletActionMessage = "Imported ${wallet.nickname} (EVM, Solana, Sui)"
+                    )
+                }
+                refreshBalances()
+                refreshPositions()
+            }.onFailure { err ->
+                _uiState.update { it.copy(walletActionMessage = err.message ?: "Invalid seed phrase") }
             }
-            refreshBalances()
-            refreshPositions()
-        }.onFailure { err ->
-            _uiState.update { it.copy(walletActionMessage = err.message ?: "Invalid seed phrase") }
         }
     }
 
     fun importPrivateKeyWallet(pkHex: String, nickname: String) {
-        runCatching {
-            val (wallet, cleanPk) = MultiChainKeys.deriveWalletFromEvmPrivateKey(pkHex, nickname)
-            vault.storePrivateKey(wallet.id, cleanPk)
-            val next = _uiState.value.wallets + wallet
-            prefs.saveWallets(next, wallet.id)
-            _uiState.update {
-                it.copy(
-                    wallets = next,
-                    activeWalletId = wallet.id,
-                    walletActionMessage = "Imported ${wallet.nickname} (EVM only — Solana/Sui require a seed phrase)"
-                )
+        launchSafe {
+            runCatching {
+                val clean = pkHex.trim().removePrefix("0x").removePrefix("0X")
+                if (clean.length != 64 || !clean.all { it in "0123456789abcdefABCDEF" }) {
+                    error("Enter a 64-character hex private key.")
+                }
+                val (wallet, cleanPk) = MultiChainKeys.deriveWalletFromEvmPrivateKey(pkHex, nickname.ifBlank { "Imported Wallet" })
+                vault.storePrivateKey(wallet.id, cleanPk)
+                val next = _uiState.value.wallets + wallet
+                prefs.saveWallets(next, wallet.id)
+                _uiState.update {
+                    it.copy(
+                        wallets = next,
+                        activeWalletId = wallet.id,
+                        walletActionMessage = "Imported ${wallet.nickname} (EVM only — Solana/Sui require a seed phrase)"
+                    )
+                }
+                refreshBalances()
+                refreshPositions()
+            }.onFailure { err ->
+                _uiState.update { it.copy(walletActionMessage = err.message ?: "Invalid private key") }
             }
-            refreshBalances()
-            refreshPositions()
-        }.onFailure { err ->
-            _uiState.update { it.copy(walletActionMessage = err.message ?: "Invalid private key") }
         }
     }
 
     fun switchWallet(walletId: String) {
-        prefs.saveWallets(_uiState.value.wallets, walletId)
-        _uiState.update { it.copy(activeWalletId = walletId, revealedSeedWords = null) }
-        refreshBalances()
-        refreshPositions()
+        if (_uiState.value.wallets.none { it.id == walletId }) return
+        launchSafe {
+            prefs.saveWallets(_uiState.value.wallets, walletId)
+            _uiState.update { it.copy(activeWalletId = walletId, revealedSeedWords = null) }
+            refreshBalances()
+            refreshPositions()
+        }
     }
 
     fun clearRevealedSeed() = _uiState.update { it.copy(revealedSeedWords = null) }
@@ -345,9 +450,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(walletActionMessage = "Custom token lookup currently supports EVM chains.") }
             return
         }
-        val url = _uiState.value.settings.rpcUrlFor(ch)
+        val url = rpcUrlFor(ch)
         _uiState.update { it.copy(walletBusy = true) }
-        viewModelScope.launch {
+        if (offlineMode) {
+            _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Offline test mode: network is disabled") }
+            return
+        }
+        launchSafe {
             val res = evmRpc.ethCallBatch(
                 url,
                 listOf(
@@ -370,54 +479,67 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshBalances() {
-        val wallet = _uiState.value.activeWallet ?: return
-        val enabledIds = _uiState.value.settings.enabledChainIds
-        val settings = _uiState.value.settings
-        val customs = _uiState.value.customTokens
-        _uiState.update { it.copy(balancesLoading = true) }
-        viewModelScope.launch {
-            val spot = prices.fetchNativePricesUsd()
-            val results = ChainRegistry.CHAINS.filter { it.id in enabledIds }.map { ch ->
-                async {
-                    val url = settings.rpcUrlFor(ch)
-                    val out = mutableListOf<TokenHolding>()
-                    when (ch.family) {
-                        ChainFamily.EVM -> {
-                            evmRpc.getBalance(url, wallet.evmAddress).getOrNull()?.let { wei ->
-                                val bal = wei.toBigDecimal().divide(BigDecimal.TEN.pow(ch.nativeDecimals), MathContext.DECIMAL64).toDouble()
-                                out += TokenHolding(ch.id, ch.nativeSymbol, ch.name, TradeAbi.ZERO, ch.nativeDecimals, wei.toString(), bal, spot[ch.id], true)
-                            }
-                            val tokens = (ChainRegistry.tokensForChain(ch.id) + customs.filter { it.chainId == ch.id })
-                                .distinctBy { it.address.lowercase(Locale.US) }
-                            if (tokens.isNotEmpty()) {
-                                val calls = tokens.map { it.address to TradeAbi.erc20BalanceOf(wallet.evmAddress) }
-                                val res = evmRpc.ethCallBatch(url, calls).getOrNull().orEmpty()
-                                tokens.forEachIndexed { idx, tk ->
-                                    val raw = TradeAbi.words(res.getOrNull(idx)).firstOrNull() ?: BigInteger.ZERO
-                                    if (raw.signum() > 0 || customs.any { it.address.equals(tk.address, true) && it.chainId == ch.id }) {
-                                        val bal = raw.toBigDecimal().divide(BigDecimal.TEN.pow(tk.decimals), MathContext.DECIMAL64).toDouble()
-                                        out += TokenHolding(ch.id, tk.symbol, tk.name, tk.address, tk.decimals, raw.toString(), bal, prices.priceForSymbol(ch.id, tk.symbol, spot), false)
+        val snapshot = _uiState.value
+        val wallet = snapshot.activeWallet ?: return
+        val enabledIds = snapshot.settings.enabledChainIds
+        val customs = snapshot.customTokens
+        _uiState.update { it.copy(balancesLoading = true, balanceErrors = emptyMap()) }
+        launchSafe {
+            val chains = ChainRegistry.CHAINS.filter { it.id in enabledIds }
+            if (offlineMode) {
+                val errs = chains.associate { ch -> ch.id to "Offline test mode: network is disabled" }
+                _uiState.update { it.copy(balances = emptyList(), balanceErrors = errs, balancesLoading = false) }
+                return@launchSafe
+            }
+            val spot = runCatching { prices.fetchNativePricesUsd() }.getOrDefault(emptyMap())
+            val errors = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val results = supervisorScope {
+                chains.map { ch ->
+                    async(crashHandler) {
+                        runCatching {
+                            val url = rpcUrlFor(ch)
+                            val out = mutableListOf<TokenHolding>()
+                            when (ch.family) {
+                                ChainFamily.EVM -> {
+                                    val wei = evmRpc.getBalance(url, wallet.evmAddress).getOrThrow()
+                                    val bal = wei.toBigDecimal().divide(BigDecimal.TEN.pow(ch.nativeDecimals), MathContext.DECIMAL64).toDouble()
+                                    out += TokenHolding(ch.id, ch.nativeSymbol, ch.name, TradeAbi.ZERO, ch.nativeDecimals, wei.toString(), bal, spot[ch.id], true)
+                                    val tokens = (ChainRegistry.tokensForChain(ch.id) + customs.filter { it.chainId == ch.id })
+                                        .distinctBy { it.address.lowercase(Locale.US) }
+                                    if (tokens.isNotEmpty()) {
+                                        val calls = tokens.map { it.address to TradeAbi.erc20BalanceOf(wallet.evmAddress) }
+                                        val res = evmRpc.ethCallBatch(url, calls).getOrNull().orEmpty()
+                                        tokens.forEachIndexed { idx, tk ->
+                                            val raw = TradeAbi.words(res.getOrNull(idx)).firstOrNull() ?: BigInteger.ZERO
+                                            if (raw.signum() > 0 || customs.any { it.address.equals(tk.address, true) && it.chainId == ch.id }) {
+                                                val bal = raw.toBigDecimal().divide(BigDecimal.TEN.pow(tk.decimals), MathContext.DECIMAL64).toDouble()
+                                                out += TokenHolding(ch.id, tk.symbol, tk.name, tk.address, tk.decimals, raw.toString(), bal, prices.priceForSymbol(ch.id, tk.symbol, spot), false)
+                                            }
+                                        }
                                     }
                                 }
+                                ChainFamily.SOLANA -> if (wallet.solanaAddress.isNotBlank()) {
+                                    val lam = solRpc.getBalanceLamports(url, wallet.solanaAddress).getOrThrow()
+                                    val bal = lam.toDouble() / 1e9
+                                    out += TokenHolding(ch.id, "SOL", "Solana", ch.wrappedNative, 9, lam.toString(), bal, spot["sol"], true)
+                                }
+                                ChainFamily.SUI -> if (wallet.suiAddress.isNotBlank()) {
+                                    val mist = suiGql.getSuiBalanceMist(url, wallet.suiAddress).getOrThrow()
+                                    val bal = mist.toBigDecimal().divide(BigDecimal.TEN.pow(9), MathContext.DECIMAL64).toDouble()
+                                    out += TokenHolding(ch.id, "SUI", "Sui", ch.wrappedNative, 9, mist.toString(), bal, spot["sui"], true)
+                                }
                             }
-                        }
-                        ChainFamily.SOLANA -> if (wallet.solanaAddress.isNotBlank()) {
-                            solRpc.getBalanceLamports(url, wallet.solanaAddress).getOrNull()?.let { lam ->
-                                val bal = lam.toDouble() / 1e9
-                                out += TokenHolding(ch.id, "SOL", "Solana", ch.wrappedNative, 9, lam.toString(), bal, spot["sol"], true)
-                            }
-                        }
-                        ChainFamily.SUI -> if (wallet.suiAddress.isNotBlank()) {
-                            suiGql.getSuiBalanceMist(url, wallet.suiAddress).getOrNull()?.let { mist ->
-                                val bal = mist.toBigDecimal().divide(BigDecimal.TEN.pow(9), MathContext.DECIMAL64).toDouble()
-                                out += TokenHolding(ch.id, "SUI", "Sui", ch.wrappedNative, 9, mist.toString(), bal, spot["sui"], true)
-                            }
+                            out
+                        }.getOrElse { err ->
+                            errors[ch.id] = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName ?: "Failed to load balances"
+                            emptyList()
                         }
                     }
-                    out
-                }
-            }.awaitAll().flatten()
-            _uiState.update { it.copy(nativePricesUsd = spot, balances = results, balancesLoading = false) }
+                }.awaitAll().flatten()
+            }
+            _uiState.update {
+                it.copy(nativePricesUsd = spot, balances = results, balanceErrors = errors.toMap(), balancesLoading = false)
+            }
         }
     }
 
@@ -426,11 +548,11 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val wallet = _uiState.value.activeWallet ?: return
         val bytecode = loadVerifiedExecutorBytecodeHex() ?: return
         val ch = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(ch)
+        val url = rpcUrlFor(ch)
         val initCode = FlashAbi.executorConstructorCalldata(bytecode, emptyList())
-        viewModelScope.launch {
-            val gas = evmRpc.estimateGas(url, wallet.evmAddress, "", initCode).getOrNull() ?: return@launch
-            val price = evmRpc.getGasPrice(url).getOrNull() ?: return@launch
+        launchSafe {
+            val gas = evmRpc.estimateGas(url, wallet.evmAddress, "", initCode).getOrNull() ?: return@launchSafe
+            val price = evmRpc.getGasPrice(url).getOrNull() ?: return@launchSafe
             val costEth = gas.multiply(price).toBigDecimal().divide(BigDecimal.TEN.pow(18), MathContext.DECIMAL64).toDouble()
             _uiState.update { it.copy(deployGasEstimateEth = String.format(Locale.US, "%.6f %s", costEth, ch.nativeSymbol)) }
         }
@@ -440,10 +562,10 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val exec = _uiState.value.executorFor(chainId) ?: return
         val chain = ChainRegistry.chainById(chainId)
         if (chain.family != ChainFamily.EVM) return
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         val targets = ChainRegistry.allowlistedTargetsForChain(chainId)
         _uiState.update { it.copy(allowlistCheckingChainId = chainId) }
-        viewModelScope.launch {
+        launchSafe {
             val calls = targets.map { exec to FlashAbi.executorAllowedTargets(it) }
             val res = evmRpc.ethCallBatch(url, calls).getOrNull().orEmpty()
             val statusMap = LinkedHashMap<String, Boolean>(targets.size)
@@ -465,9 +587,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val pk = vault.getPrivateKey(wallet.id) ?: return
         val exec = _uiState.value.executorFor(chainId) ?: return
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         _uiState.update { it.copy(walletBusy = true, walletActionMessage = "Allowlisting ${target.take(10)}…") }
-        viewModelScope.launch {
+        launchSafe {
             val data = FlashAbi.executorSetAllowedTarget(target, true)
             when (val res = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, exec, data)) {
                 is EvmTxResult.Sent -> {
@@ -485,10 +607,10 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val pk = vault.getPrivateKey(wallet.id) ?: return
         val exec = _uiState.value.executorFor(chainId) ?: return
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         val targets = ChainRegistry.allowlistedTargetsForChain(chainId)
         _uiState.update { it.copy(walletBusy = true, walletActionMessage = "Allowlisting ${targets.size} targets on ${chain.name}…") }
-        viewModelScope.launch {
+        launchSafe {
             val data = FlashAbi.executorSetAllowedTargets(targets, true)
             when (val res = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, exec, data)) {
                 is EvmTxResult.Sent -> {
@@ -503,82 +625,81 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deployFlashExecutor(chainId: String) {
         val wallet = _uiState.value.activeWallet ?: return
-        val pk = vault.getPrivateKey(wallet.id) ?: return
         val bytecode = loadVerifiedExecutorBytecodeHex()
         if (bytecode == null) {
             _uiState.update { it.copy(walletActionMessage = "Executor bytecode missing from this build") }
             return
         }
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         val targets = ChainRegistry.allowlistedTargetsForChain(chainId)
         val initCode = FlashAbi.executorConstructorCalldata(bytecode, targets)
+        if (offlineMode) {
+            _uiState.update { it.copy(walletActionMessage = "Offline test mode: network is disabled") }
+            return
+        }
         _uiState.update { it.copy(walletBusy = true, walletActionMessage = "Deploying FlashExecutor on ${chain.name}…") }
-        viewModelScope.launch {
-            when (val res = evmRpc.sendSignedDeployment(chain, url, pk, wallet.evmAddress, initCode)) {
-                is EvmTxResult.Sent -> {
-                    appendActivity(wallet.id, chainId, "Deploy FlashExecutor", "Deploy + post-deploy allowlist (${targets.size} targets)", TxStatus.PENDING, res.txHash, "${chain.explorerBaseUrl}/tx/${res.txHash}")
-                    // Poll real RPC receipt for contractAddress so we can immediately run setAllowedTargets follow-up tx.
-                    var deployed: String? = null
-                    for (attempt in 0 until 8) {
-                        val receipt = evmRpc.getTransactionReceipt(url, res.txHash).getOrNull()
-                        if (receipt?.contractAddress != null) {
-                            deployed = receipt.contractAddress
-                            break
-                        }
-                        if (attempt < 7) kotlinx.coroutines.delay(1500L)
-                    }
-                    if (deployed != null) {
-                        val updated = _uiState.value.executorsByChain + ("${wallet.id}_$chainId" to deployed)
-                        prefs.saveExecutors(updated)
-                        _uiState.update { it.copy(executorsByChain = updated, walletActionMessage = "Deployed ${deployed.take(12)}… Sending setAllowedTargets…") }
-                        // Mandatory Round 3 follow-up transaction to guarantee allowlist on-chain
-                        val allowData = FlashAbi.executorSetAllowedTargets(targets, true)
-                        when (val allowRes = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, deployed, allowData)) {
-                            is EvmTxResult.Sent -> {
-                                appendActivity(wallet.id, chainId, "Allow Targets", "Post-deploy setAllowedTargets(${targets.size})", TxStatus.PENDING, allowRes.txHash, "${chain.explorerBaseUrl}/tx/${allowRes.txHash}")
-                                _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Deployed & allowlist tx sent (${targets.size} targets).") }
+        launchSafe {
+            runCatching {
+                val pk = vault.getPrivateKey(wallet.id) ?: error("No EVM private key found for this wallet.")
+                when (val res = evmRpc.sendSignedDeployment(chain, url, pk, wallet.evmAddress, initCode)) {
+                    is EvmTxResult.Sent -> {
+                        appendActivity(wallet.id, chainId, "Deploy FlashExecutor", "Deploy with constructor allowlist (${targets.size} targets)", TxStatus.PENDING, res.txHash, "${chain.explorerBaseUrl}/tx/${res.txHash}")
+                        var deployed: String? = null
+                        for (attempt in 0 until 12) {
+                            val receipt = evmRpc.getTransactionReceipt(url, res.txHash).getOrNull()
+                            if (receipt?.contractAddress != null) {
+                                deployed = receipt.contractAddress
+                                break
                             }
-                            is EvmTxResult.Error -> {
-                                _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Deployed ${deployed.take(12)}…, allowlist tx failed: ${allowRes.message}. Tap Allow All.") }
-                            }
+                            if (attempt < 11) Thread.sleep(1500L)
                         }
-                        refreshAllowlistStatus(chainId)
-                    } else {
-                        _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Deploy sent (${res.txHash.take(12)}…). Poll Activity once mined, then tap Allow All.") }
+                        if (deployed != null) {
+                            val updated = _uiState.value.executorsByChain + ("${wallet.id}_$chainId" to deployed)
+                            prefs.saveExecutors(updated)
+                            _uiState.update { it.copy(executorsByChain = updated, walletBusy = false, walletActionMessage = "Deployed $deployed with ${targets.size} targets allowlisted in the constructor (one transaction).") }
+                            refreshAllowlistStatus(chainId)
+                        } else {
+                            _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Deploy tx sent (${res.txHash.take(12)}…). Allowlist is set in the constructor; check Allowlist once mined.") }
+                        }
                     }
+                    is EvmTxResult.Error -> _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Deploy failed: ${res.message}") }
                 }
-                is EvmTxResult.Error -> _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Deploy failed: ${res.message}") }
-            }
+            }.onFailure { err -> _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Deploy failed: ${err.message ?: "unknown error"}") } }
         }
     }
 
     // ---------- Discover (read-only) ----------
     fun scanArbitrageOpportunities() {
-        val enabledIds = _uiState.value.settings.enabledChainIds
-        val settings = _uiState.value.settings
+        val snapshot = _uiState.value
+        val enabledIds = snapshot.settings.enabledChainIds
+        val loanUsd = snapshot.settings.loanSizeUsd
         _uiState.update { it.copy(discoverScanning = true, discoverError = null) }
-        viewModelScope.launch {
-            val spot = prices.fetchNativePricesUsd()
-            val opps = mutableListOf<ArbitrageOpportunity>()
-            val errs = mutableListOf<String>()
-            ChainRegistry.CHAINS.filter { it.id in enabledIds && (it.family == ChainFamily.EVM || it.family == ChainFamily.SOLANA) }.forEach { ch ->
-                if (ch.family == ChainFamily.EVM && ch.kyberChainSlug.isNotBlank()) {
-                    val tokens = ChainRegistry.tokensForChain(ch.id)
-                    val wrapped = tokens.firstOrNull { !it.isStable } ?: return@forEach
-                    val stable = tokens.firstOrNull { it.isStable } ?: return@forEach
-                    val amountIn = BigInteger.TEN.pow(wrapped.decimals)
-                    val legA = aggregators.fetchParaSwapQuote(ch, wrapped.address, wrapped.decimals, stable.address, stable.decimals, amountIn)
-                    val mid = legA.getOrNull()
-                    if (mid != null) {
-                        val legB = aggregators.fetchParaSwapQuote(ch, stable.address, stable.decimals, wrapped.address, wrapped.decimals, mid.amountOutRaw)
-                        val back = legB.getOrNull()
-                        if (back != null) {
+        if (offlineMode) {
+            _uiState.update { it.copy(discoverScanning = false, discoverError = "Offline test mode: network is disabled", discoverLastRefreshMs = System.currentTimeMillis()) }
+            return
+        }
+        launchSafe {
+            runCatching {
+                val spot = runCatching { prices.fetchNativePricesUsd() }.getOrDefault(emptyMap())
+                val opps = mutableListOf<ArbitrageOpportunity>()
+                val errs = mutableListOf<String>()
+                ChainRegistry.CHAINS.filter { it.id in enabledIds && (it.family == ChainFamily.EVM || it.family == ChainFamily.SOLANA) }.forEach { ch ->
+                    runCatching {
+                        if (ch.family == ChainFamily.EVM && ch.kyberChainSlug.isNotBlank()) {
+                            val tokens = ChainRegistry.tokensForChain(ch.id)
+                            val wrapped = tokens.firstOrNull { !it.isStable } ?: return@runCatching
+                            val stable = tokens.firstOrNull { it.isStable } ?: return@runCatching
                             val tokenPrice = prices.priceForSymbol(ch.id, wrapped.symbol, spot) ?: 0.0
-                            val grossDiffUsd = (back.amountOutHuman - 1.0) * tokenPrice
+                            val conv = LoanSizing.usdToToken(loanUsd, tokenPrice, wrapped.decimals)
+                            val amountIn = conv?.rawAmount ?: BigInteger.TEN.pow(wrapped.decimals)
+                            val inHuman = conv?.tokenAmount ?: 1.0
+                            val mid = aggregators.fetchParaSwapQuote(ch, wrapped.address, wrapped.decimals, stable.address, stable.decimals, amountIn).getOrThrow()
+                            val back = aggregators.fetchParaSwapQuote(ch, stable.address, stable.decimals, wrapped.address, wrapped.decimals, mid.amountOutRaw).getOrThrow()
+                            val grossDiffUsd = (back.amountOutHuman - inHuman) * tokenPrice
                             val loanFeeBps = ChainRegistry.lendersForChain(ch.id).firstOrNull { it.verified }?.feeBps ?: 5
-                            val estLoanFeeUsd = tokenPrice * (loanFeeBps / 10_000.0)
-                            val gasPrice = evmRpc.getGasPrice(settings.rpcUrlFor(ch)).getOrNull() ?: BigInteger.ZERO
+                            val estLoanFeeUsd = inHuman * tokenPrice * (loanFeeBps / 10_000.0)
+                            val gasPrice = evmRpc.getGasPrice(rpcUrlFor(ch)).getOrDefault(BigInteger.ZERO)
                             val estGasEth = gasPrice.toBigDecimal().multiply(BigDecimal.valueOf(350_000L))
                                 .divide(BigDecimal.TEN.pow(18), MathContext.DECIMAL64).toDouble()
                             val estGasUsd = estGasEth * (spot[ch.id] ?: 0.0)
@@ -592,7 +713,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                 tokenOutAddress = stable.address,
                                 tokenOutSymbol = stable.symbol,
                                 tokenOutDecimals = stable.decimals,
-                                amountInHuman = "1.0",
+                                amountInHuman = String.format(Locale.US, "%.8f", inHuman).trimEnd('0').trimEnd('.'),
                                 routeABuy = "ParaSwap",
                                 routeBSell = "ParaSwap",
                                 routeAOutHuman = mid.amountOutHuman,
@@ -602,21 +723,16 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                 estGasUsd = estGasUsd,
                                 netProfitUsd = grossDiffUsd - estLoanFeeUsd - estGasUsd
                             )
-                        } else {
-                            errs += "${ch.name}: ${legB.exceptionOrNull()?.message}"
-                        }
-                    } else {
-                        errs += "${ch.name}: ${legA.exceptionOrNull()?.message}"
-                    }
-                } else if (ch.family == ChainFamily.SOLANA) {
-                    val solMint = "So11111111111111111111111111111111111111112"
-                    val usdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-                    val legA = aggregators.fetchJupiterQuote(solMint, usdcMint, BigInteger.TEN.pow(9), 6).getOrNull()
-                    if (legA != null) {
-                        val legB = aggregators.fetchJupiterQuote(usdcMint, solMint, legA.amountOutRaw, 9).getOrNull()
-                        if (legB != null) {
+                        } else if (ch.family == ChainFamily.SOLANA) {
+                            val solMint = "So11111111111111111111111111111111111111112"
+                            val usdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
                             val solPrice = spot["sol"] ?: 0.0
-                            val grossUsd = (legB.amountOutHuman - 1.0) * solPrice
+                            val conv = LoanSizing.usdToToken(loanUsd, solPrice, 9)
+                            val amountIn = conv?.rawAmount ?: BigInteger.TEN.pow(9)
+                            val inHuman = conv?.tokenAmount ?: 1.0
+                            val legA = aggregators.fetchJupiterQuote(solMint, usdcMint, amountIn, 6).getOrThrow()
+                            val legB = aggregators.fetchJupiterQuote(usdcMint, solMint, legA.amountOutRaw, 9).getOrThrow()
+                            val grossUsd = (legB.amountOutHuman - inHuman) * solPrice
                             val estGasUsd = 0.00001 * solPrice
                             opps += ArbitrageOpportunity(
                                 id = "sol_SOL_USDC",
@@ -628,7 +744,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                 tokenOutAddress = usdcMint,
                                 tokenOutSymbol = "USDC",
                                 tokenOutDecimals = 6,
-                                amountInHuman = "1.0",
+                                amountInHuman = String.format(Locale.US, "%.8f", inHuman).trimEnd('0').trimEnd('.'),
                                 routeABuy = "Jupiter v1",
                                 routeBSell = "Jupiter v1",
                                 routeAOutHuman = legA.amountOutHuman,
@@ -639,48 +755,108 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                 netProfitUsd = grossUsd - estGasUsd
                             )
                         }
-                    }
+                    }.onFailure { err -> errs += "${ch.name}: ${err.message}" }
                 }
-            }
-            _uiState.update {
-                it.copy(
-                    nativePricesUsd = spot,
-                    arbitrageOpps = opps.sortedByDescending { o -> o.netProfitUsd },
-                    discoverScanning = false,
-                    discoverError = errs.firstOrNull()?.takeIf { opps.isEmpty() }
-                )
+                _uiState.update {
+                    it.copy(
+                        nativePricesUsd = spot,
+                        arbitrageOpps = opps.sortedByDescending { o -> o.netProfitUsd },
+                        discoverScanning = false,
+                        discoverError = errs.firstOrNull()?.takeIf { opps.isEmpty() },
+                        discoverLastRefreshMs = System.currentTimeMillis()
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(discoverScanning = false, discoverError = err.message ?: "Scan failed", discoverLastRefreshMs = System.currentTimeMillis()) }
             }
         }
     }
 
     fun scanLiquidations() {
         val enabledIds = _uiState.value.settings.enabledChainIds
-        val settings = _uiState.value.settings
         _uiState.update { it.copy(liquidationsScanning = true, liquidationsError = null) }
-        viewModelScope.launch {
-            val found = mutableListOf<LiquidationOpportunity>()
-            val errs = mutableListOf<String>()
-            // 1. Live Morpho Blue GraphQL API (Ethereum + Base)
-            lendingApi.scanMorphoLiquidations(limit = 12).fold(
-                onSuccess = { list -> found += list.filter { it.chainId in enabledIds } },
-                onFailure = { errs += "Morpho: ${it.message}" }
-            )
-            // 2. Indexer-free Aave V3 / Spark Borrow event log scan (last 50,000 blocks)
-            ChainRegistry.CHAINS.filter { it.id in enabledIds && it.id in setOf("eth", "base", "arb") }.forEach { ch ->
-                val url = settings.rpcUrlFor(ch)
-                lendingApi.scanAaveBorrowersForLiquidations(ch, url).fold(
-                    onSuccess = { found += it },
-                    onFailure = { errs += "${ch.name} Aave logs: ${it.message}" }
+        if (offlineMode) {
+            _uiState.update { it.copy(liquidationsScanning = false, liquidationsError = "Offline test mode: network is disabled", liquidationsLastRefreshMs = System.currentTimeMillis()) }
+            return
+        }
+        launchSafe {
+            runCatching {
+                val found = mutableListOf<LiquidationOpportunity>()
+                val errs = mutableListOf<String>()
+                // 1. Live Morpho Blue GraphQL API (Ethereum + Base)
+                lendingApi.scanMorphoLiquidations(limit = 12).fold(
+                    onSuccess = { list -> found += list.filter { it.chainId in enabledIds } },
+                    onFailure = { errs += "Morpho: ${it.message}" }
                 )
-            }
-            _uiState.update {
-                it.copy(
-                    liquidationOpps = found.sortedByDescending { o -> o.estNetUsd },
-                    liquidationsScanning = false,
-                    liquidationsError = errs.firstOrNull()?.takeIf { found.isEmpty() }
-                )
+                // 2. Indexer-free Aave V3 / Spark Borrow event log scan (last 50,000 blocks)
+                ChainRegistry.CHAINS.filter { it.id in enabledIds && it.id in setOf("eth", "base", "arb") }.forEach { ch ->
+                    lendingApi.scanAaveBorrowersForLiquidations(ch, rpcUrlFor(ch)).fold(
+                        onSuccess = { found += it },
+                        onFailure = { errs += "${ch.name} Aave logs: ${it.message}" }
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        liquidationOpps = found.sortedByDescending { o -> o.estNetUsd },
+                        liquidationsScanning = false,
+                        liquidationsError = errs.firstOrNull()?.takeIf { found.isEmpty() },
+                        liquidationsLastRefreshMs = System.currentTimeMillis()
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(liquidationsScanning = false, liquidationsError = err.message ?: "Scan failed", liquidationsLastRefreshMs = System.currentTimeMillis()) }
             }
         }
+    }
+
+    /** Discover deal card: one tap builds the deal at the Settings loan size, simulates, then sends if it passes. */
+    fun flashDeal(dealId: String) {
+        val state = _uiState.value
+        val opp = state.arbitrageOpps.firstOrNull { it.id == dealId }
+        if (opp != null) {
+            markDeal(dealId, DealExecResult(DealStatus.RUNNING, "Building at Settings loan size…"))
+            val chain = ChainRegistry.chainById(opp.chainId)
+            val lenderId = ChainRegistry.lendersForChain(opp.chainId).firstOrNull { it.verified }?.id.orEmpty()
+            val tokens = ChainRegistry.tokensForChain(opp.chainId)
+            val wrapped = tokens.firstOrNull { it.address.equals(opp.tokenInAddress, true) } ?: tokens.firstOrNull { !it.isStable }
+            val loanUsd = state.settings.loanSizeUsd
+            val price = wrapped?.let { prices.priceForSymbol(opp.chainId, it.symbol, state.nativePricesUsd) } ?: 0.0
+            val amountHuman = wrapped?.let { LoanSizing.usdToToken(loanUsd, price, it.decimals)?.tokenAmount }?.let { String.format(Locale.US, "%.8f", it).trimEnd('0').trimEnd('.') } ?: opp.amountInHuman
+            simulateFlashLoan(chain, lenderId, FlashStrategy.ARBITRAGE, opp.tokenInSymbol, opp.tokenOutSymbol, amountHuman, autoExecute = true, dealId = dealId)
+            return
+        }
+        val liq = state.liquidationOpps.firstOrNull { it.id == dealId } ?: return
+        markDeal(dealId, DealExecResult(DealStatus.RUNNING, "Building liquidation at Settings loan size…"))
+        val chain = ChainRegistry.chainById(liq.chainId)
+        val lenderId = ChainRegistry.lendersForChain(liq.chainId).firstOrNull { it.verified }?.id.orEmpty()
+        val debtHuman = runCatching {
+            val raw = if (liq.debtRaw.isNotBlank()) BigInteger(liq.debtRaw) else BigInteger.ZERO
+            if (raw.signum() > 0) {
+                raw.toBigDecimal().divide(BigDecimal.TEN.pow(liq.debtDecimals), MathContext.DECIMAL64).toDouble()
+            } else 0.0
+        }.getOrDefault(0.0)
+        val amountHuman = if (debtHuman > 0.0) {
+            String.format(Locale.US, "%.8f", debtHuman).trimEnd('0').trimEnd('.')
+        } else {
+            val price = prices.priceForSymbol(liq.chainId, liq.debtSymbol, state.nativePricesUsd) ?: 0.0
+            LoanSizing.usdToToken(state.settings.loanSizeUsd, price, liq.debtDecimals)?.tokenAmount?.let { String.format(Locale.US, "%.8f", it).trimEnd('0').trimEnd('.') } ?: ""
+        }
+        if (amountHuman.isBlank()) {
+            markDeal(dealId, DealExecResult(DealStatus.FAILED, "No live price for ${liq.debtSymbol}; cannot size the loan."))
+            return
+        }
+        simulateFlashLoan(
+            chain = chain,
+            lenderId = lenderId,
+            strategy = FlashStrategy.LIQUIDATION,
+            tokenInSymbol = liq.debtSymbol,
+            tokenOutSymbol = liq.collateralSymbol,
+            amountHuman = amountHuman,
+            borrowerAddress = liq.borrower,
+            poolOverride = liq.poolAddress,
+            autoExecute = true,
+            dealId = dealId
+        )
     }
 
     // ---------- Flash Real eth_call Simulation (All 9 Distinct Strategy Builders) & Execution ----------
@@ -692,7 +868,10 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         tokenOutSymbol: String,
         amountHuman: String,
         borrowerAddress: String = "",
-        customSteps: List<com.nabil.ponslauncher.data.CustomFlashStep> = emptyList()
+        customSteps: List<com.nabil.ponslauncher.data.CustomFlashStep> = emptyList(),
+        poolOverride: String? = null,
+        autoExecute: Boolean = false,
+        dealId: String? = null
     ) {
         val amount = amountHuman.toDoubleOrNull()?.takeIf { it > 0.0 }
         if (amount == null) {
@@ -706,6 +885,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
         FlashStrategyBuilder.chainSupportNote(strategy, chain.id)?.let { note ->
             _uiState.update { it.copy(flashSimulation = FlashSimulationResult(false, revertReason = note)) }
+            if (dealId != null) markDeal(dealId, DealExecResult(DealStatus.FAILED, note))
+            return
+        }
+        if (offlineMode) {
+            val msg = "Offline test mode: network is disabled"
+            _uiState.update { it.copy(flashSimulating = false, flashSimulation = FlashSimulationResult(false, assetSymbol = tokenInSymbol, revertReason = msg)) }
+            if (dealId != null) markDeal(dealId, DealExecResult(DealStatus.FAILED, msg))
             return
         }
         val tokens = ChainRegistry.tokensForChain(chain.id)
@@ -719,16 +905,37 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val activeOut = tOut ?: TokenSpec(chain.id, tokenOutSymbol, tokenOutSymbol, TradeAbi.ZERO, 18)
 
         _uiState.update { it.copy(flashSimulating = true, flashSimulation = null) }
-        viewModelScope.launch {
-            val spot = prices.fetchNativePricesUsd()
-            val amountRaw = BigDecimal.valueOf(amount).multiply(BigDecimal.TEN.pow(activeIn.decimals)).toBigInteger()
-            val feeBps = lender.feeBps ?: 0
-            val loanFeeToken = amount * (feeBps / 10_000.0)
-            val priceIn = prices.priceForSymbol(chain.id, activeIn.symbol, spot) ?: 0.0
-            val loanFeeUsd = loanFeeToken * priceIn
+        launchSafe {
+            val spot = runCatching { prices.fetchNativePricesUsd() }.getOrDefault(emptyMap())
             val executorAddr = _uiState.value.executorFor(chain.id)
             val wallet = _uiState.value.activeWallet
-            val url = _uiState.value.settings.rpcUrlFor(chain)
+            val url = rpcUrlFor(chain)
+            val requestedRaw = BigDecimal.valueOf(amount).multiply(BigDecimal.TEN.pow(activeIn.decimals)).toBigInteger()
+            // Cap the loan by the lender's real available liquidity on chain.
+            val availableRaw = runCatching { readAvailableLiquidityRaw(url, lender, activeIn) }.getOrNull()
+            val cap = availableRaw?.let { LoanSizing.capByLiquidity(requestedRaw, amount, it, activeIn.decimals) }
+            val amountRaw = if (cap != null && cap.capped) cap.amountRaw else requestedRaw
+            val effectiveHuman = if (cap != null && cap.capped) cap.amountHuman else amount
+            val liquidityNote = if (cap != null && cap.capped) {
+                if (cap.amountRaw.signum() <= 0) "No available liquidity from ${lender.name} for ${activeIn.symbol}."
+                else "Loan capped from $amount to ${String.format(Locale.US, "%.6f", cap.amountHuman)} ${activeIn.symbol} (lender has ${String.format(Locale.US, "%.6f", cap.availableHuman)} available)."
+            } else null
+            if (cap != null && cap.capped && cap.amountRaw.signum() <= 0) {
+                val res = FlashSimulationResult(
+                    isSuccess = false,
+                    assetSymbol = activeIn.symbol,
+                    routeSummary = "${strategy.label}: ${lender.name}",
+                    revertReason = liquidityNote,
+                    profitRecipient = wallet?.evmAddress.orEmpty()
+                )
+                _uiState.update { it.copy(flashSimulating = false, flashSimulation = res) }
+                if (dealId != null) markDeal(dealId, DealExecResult(DealStatus.FAILED, liquidityNote ?: "No liquidity"))
+                return@launchSafe
+            }
+            val feeBps = lender.feeBps ?: 0
+            val loanFeeToken = effectiveHuman * (feeBps / 10_000.0)
+            val priceIn = prices.priceForSymbol(chain.id, activeIn.symbol, spot) ?: 0.0
+            val loanFeeUsd = loanFeeToken * priceIn
 
             if (executorAddr.isNullOrBlank() || wallet == null) {
                 _uiState.update {
@@ -740,11 +947,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                             loanFeeToken = loanFeeToken,
                             loanFeeUsd = loanFeeUsd,
                             routeSummary = "${strategy.label}: ${lender.name}",
-                            revertReason = "Deploy FlashExecutor in Wallet first to run on-chain eth_call simulation."
+                            revertReason = "Deploy FlashExecutor in Wallet first to run on-chain eth_call simulation.",
+                            profitRecipient = wallet?.evmAddress.orEmpty()
                         )
                     )
                 }
-                return@launch
+                if (dealId != null) markDeal(dealId, DealExecResult(DealStatus.FAILED, "Deploy FlashExecutor in Wallet first."))
+                return@launchSafe
             }
 
             // Robinhood Chain (4663) Uniswap v4 PoolManager unlock callback simulation path
@@ -759,26 +968,32 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val bn = evmRpc.getBlockNumber(url).getOrDefault(0L)
                 val callRes = evmRpc.ethCall(url, executorAddr, runData, from = wallet.evmAddress)
-                _uiState.update {
-                    it.copy(
-                        flashSimulating = false,
-                        flashSimulation = FlashSimulationResult(
-                            isSuccess = callRes.isSuccess,
-                            assetSymbol = activeIn.symbol,
-                            routeSummary = "Robinhood v4 PoolManager unlock · block #$bn",
-                            simulatedOnChain = true,
-                            simulatedBlock = bn,
-                            executorAddress = executorAddr,
-                            calldataHex = if (callRes.isSuccess) runData else "",
-                            revertReason = callRes.exceptionOrNull()?.message
-                        )
-                    )
+                val rhResult = FlashSimulationResult(
+                    isSuccess = callRes.isSuccess,
+                    assetSymbol = activeIn.symbol,
+                    routeSummary = "Robinhood v4 PoolManager unlock · block #$bn",
+                    simulatedOnChain = true,
+                    simulatedBlock = bn,
+                    executorAddress = executorAddr,
+                    calldataHex = if (callRes.isSuccess) runData else "",
+                    revertReason = callRes.exceptionOrNull()?.message,
+                    profitRecipient = wallet.evmAddress,
+                    liquidityNote = liquidityNote
+                )
+                _uiState.update { it.copy(flashSimulating = false, flashSimulation = rhResult) }
+                if (dealId != null) {
+                    if (!rhResult.isSuccess) {
+                        markDeal(dealId, DealExecResult(DealStatus.FAILED, rhResult.revertReason ?: "Simulation failed"))
+                    } else if (autoExecute) {
+                        markDeal(dealId, performExecution(chain, url, wallet, rhResult, switchToActivity = false))
+                    }
                 }
-                return@launch
+                return@launchSafe
             }
 
             val slippageBps = (_uiState.value.settings.defaultSlippagePct * 100.0).toInt().coerceIn(5, 2500)
-            val aavePool = ChainRegistry.aavePoolsForChain(chain.id).firstOrNull()?.address.orEmpty()
+            val aavePool = poolOverride?.takeIf { EvmCrypto.isValidAddress(it) }
+                ?: ChainRegistry.aavePoolsForChain(chain.id).firstOrNull()?.address.orEmpty()
 
             val build: StrategyBuildResult = when (strategy) {
                 FlashStrategy.ARBITRAGE -> {
@@ -839,12 +1054,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     } else if (txSwap == null || qSwap == null) {
                         StrategyBuildResult.Unavailable("Collateral swap route quote unavailable.")
                     } else {
-                        val allowance = TradeAbi.words(evmRpc.ethCall(url, aToken, TradeAbi.erc20Allowance(wallet.evmAddress, executorAddr)).getOrNull()).firstOrNull() ?: BigInteger.ZERO
-                        if (allowance < amountRaw) {
-                            StrategyBuildResult.Unavailable("Approve a${activeIn.symbol} to FlashExecutor in Positions tab first.")
-                        } else {
-                            FlashStrategyBuilder.buildCollateralSwapForExecutor(aavePool, aToken, executorAddr, activeIn.address, activeOut.address, amountRaw, txSwap, qSwap.amountOutRaw, wallet.evmAddress, activeIn.symbol, activeOut.symbol)
-                        }
+                        FlashStrategyBuilder.buildCollateralSwapForExecutor(aavePool, aToken, executorAddr, activeIn.address, activeOut.address, amountRaw, txSwap, qSwap.amountOutRaw, wallet.evmAddress, activeIn.symbol, activeOut.symbol)
                     }
                 }
                 FlashStrategy.DEBT_SWAP -> {
@@ -857,12 +1067,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     } else if (txSwap == null || qSwap == null) {
                         StrategyBuildResult.Unavailable("Debt swap route quote unavailable.")
                     } else {
-                        val delAllow = TradeAbi.words(evmRpc.ethCall(url, vDebt, FlashAbi.aaveBorrowAllowance(wallet.evmAddress, executorAddr)).getOrNull()).firstOrNull() ?: BigInteger.ZERO
-                        if (delAllow < amountRaw) {
-                            StrategyBuildResult.Unavailable("Approve ${activeOut.symbol} credit delegation to FlashExecutor in Positions tab first.")
-                        } else {
-                            FlashStrategyBuilder.buildDebtSwap(aavePool, activeIn.address, activeOut.address, qSwap.amountOutRaw, amountRaw, txSwap, wallet.evmAddress, activeIn.symbol, activeOut.symbol)
-                        }
+                        FlashStrategyBuilder.buildDebtSwap(aavePool, activeIn.address, activeOut.address, qSwap.amountOutRaw, amountRaw, txSwap, wallet.evmAddress, activeIn.symbol, activeOut.symbol)
                     }
                 }
                 FlashStrategy.REFINANCE -> {
@@ -943,14 +1148,32 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                             loanFeeToken = loanFeeToken,
                             loanFeeUsd = loanFeeUsd,
                             routeSummary = "${strategy.label}: ${lender.name}",
-                            revertReason = build.reason
+                            revertReason = build.reason,
+                            profitRecipient = wallet.evmAddress,
+                            liquidityNote = liquidityNote
                         )
                     )
                 }
-                return@launch
+                if (dealId != null) markDeal(dealId, DealExecResult(DealStatus.FAILED, build.reason))
+                return@launchSafe
             }
 
             val ready = build as StrategyBuildResult.Ready
+
+            // Approvals the signer must grant to FlashExecutor; the same Execute tap sends them first.
+            val requiredApprovals: List<FlashApproval> = runCatching {
+                when (strategy) {
+                    FlashStrategy.COLLATERAL_SWAP -> {
+                        val aToken = FlashAbi.decodeAaveReserveData(evmRpc.ethCall(url, aavePool, FlashAbi.aaveGetReserveData(activeIn.address)).getOrNull())?.aTokenAddress.orEmpty()
+                        if (EvmCrypto.isValidAddress(aToken)) listOf(FlashApproval(FlashBackend.APPROVAL_ERC20, aToken, activeIn.address, executorAddr, amountRaw, "a${activeIn.symbol} for FlashExecutor")) else emptyList()
+                    }
+                    FlashStrategy.DEBT_SWAP -> {
+                        val vDebt = FlashAbi.decodeAaveReserveData(evmRpc.ethCall(url, aavePool, FlashAbi.aaveGetReserveData(activeOut.address)).getOrNull())?.variableDebtTokenAddress.orEmpty()
+                        if (EvmCrypto.isValidAddress(vDebt)) listOf(FlashApproval(FlashBackend.APPROVAL_DELEGATION, vDebt, activeOut.address, executorAddr, amountRaw, "${activeOut.symbol} credit delegation")) else emptyList()
+                    }
+                    else -> emptyList()
+                }
+            }.getOrDefault(emptyList())
 
             // Pre-flight on-chain allowedTargets check for every step target!
             val targetCalls = ready.steps.map { it.target }.distinct()
@@ -968,11 +1191,14 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                             routeSummary = "${strategy.label}: ${ready.routeLabel}",
                             unallowlistedTarget = blockedTarget,
                             stepDescriptions = ready.stepDescriptions,
-                            revertReason = "Router not allowlisted: $blockedTarget. Open Wallet to allowlist it with one tap."
+                            revertReason = "Router not allowlisted: $blockedTarget. Open Wallet to allowlist it with one tap.",
+                            profitRecipient = wallet.evmAddress,
+                            liquidityNote = liquidityNote
                         )
                     )
                 }
-                return@launch
+                if (dealId != null) markDeal(dealId, DealExecResult(DealStatus.FAILED, "Router not allowlisted: $blockedTarget"))
+                return@launchSafe
             }
 
             val lenderKind = when {
@@ -1015,9 +1241,18 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                             executorAddress = executorAddr,
                             calldataHex = runCalldata,
                             gasLimit = gasEst,
-                            stepDescriptions = ready.stepDescriptions
+                            stepDescriptions = ready.stepDescriptions,
+                            profitRecipient = wallet.evmAddress,
+                            liquidityNote = liquidityNote,
+                            approvals = requiredApprovals
                         )
                     )
+                }
+                if (autoExecute && dealId != null) {
+                    val simNow = _uiState.value.flashSimulation
+                    if (simNow != null) {
+                        markDeal(dealId, performExecution(chain, url, wallet, simNow, switchToActivity = false))
+                    }
                 }
             } else {
                 val reason = callRes.exceptionOrNull()?.message ?: "eth_call reverted"
@@ -1034,43 +1269,153 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                             simulatedBlock = blockNum,
                             executorAddress = executorAddr,
                             stepDescriptions = ready.stepDescriptions,
-                            revertReason = reason
+                            revertReason = reason,
+                            profitRecipient = wallet.evmAddress,
+                            liquidityNote = liquidityNote,
+                            approvals = requiredApprovals
                         )
                     )
                 }
+                if (dealId != null) markDeal(dealId, DealExecResult(DealStatus.FAILED, reason))
             }
+        }
+    }
+
+    private fun markDeal(dealId: String, result: DealExecResult) {
+        _uiState.update { it.copy(dealResults = it.dealResults + (dealId to result)) }
+    }
+
+    /** Reads the lender's real available liquidity of [asset] on chain. */
+    private suspend fun readAvailableLiquidityRaw(url: String, lender: FlashLenderSpec, asset: TokenSpec): BigInteger? {
+        val holder = if (lender.isAaveFork) {
+            val aToken = FlashAbi.decodeAaveReserveData(
+                evmRpc.ethCall(url, lender.address, FlashAbi.aaveGetReserveData(asset.address)).getOrNull()
+            )?.aTokenAddress.orEmpty()
+            if (EvmCrypto.isValidAddress(aToken) && !aToken.equals(TradeAbi.ZERO, true)) aToken else lender.address
+        } else {
+            lender.address
+        }
+        return TradeAbi.words(evmRpc.ethCall(url, asset.address, TradeAbi.erc20BalanceOf(holder)).getOrNull()).firstOrNull()
+    }
+
+    /** Polls a real receipt until it is mined or the attempts run out. Runs on the IO dispatcher. */
+    private suspend fun awaitReceiptOk(url: String, txHash: String, attempts: Int = 24): Boolean? {
+        for (attempt in 0 until attempts) {
+            val receipt = evmRpc.getTransactionReceipt(url, txHash).getOrNull()
+            if (receipt != null) return receipt.statusOk
+            if (attempt < attempts - 1) Thread.sleep(1500L)
+        }
+        return null
+    }
+
+    /** Sends one approval transaction and waits for its receipt. Returns null on success, else the real error. */
+    private suspend fun sendApprovalAndAwait(
+        chain: ChainSpec,
+        url: String,
+        pk: String,
+        from: String,
+        walletId: String,
+        approval: FlashApproval
+    ): String? {
+        val expiry = (System.currentTimeMillis() / 1000L) + 1800L
+        val data = FlashBackend.approvalData(approval, expiry)
+        return when (val tx = evmRpc.sendSignedTransaction(chain, url, pk, from, approval.target, data)) {
+            is EvmTxResult.Sent -> {
+                appendActivity(walletId, chain.id, "Approve ${approval.label}", "Approval tx sent before the main transaction", TxStatus.PENDING, tx.txHash, "${chain.explorerBaseUrl}/tx/${tx.txHash}")
+                when (awaitReceiptOk(url, tx.txHash)) {
+                    true -> null
+                    false -> "Approval ${approval.label} reverted (tx ${tx.txHash.take(10)}…). Main transaction was not sent."
+                    null -> "Approval ${approval.label} is not confirmed yet (tx ${tx.txHash.take(10)}…). Main transaction was not sent."
+                }
+            }
+            is EvmTxResult.Error -> "Approval ${approval.label} failed: ${tx.message}"
+        }
+    }
+
+    /**
+     * One-tap execution shared by Flash and Discover: re-simulates if the block moved, sends any
+     * required approvals and waits for each receipt, then sends the main transaction.
+     */
+    private suspend fun performExecution(
+        chain: ChainSpec,
+        url: String,
+        wallet: MultiChainWallet,
+        sim: FlashSimulationResult,
+        switchToActivity: Boolean
+    ): DealExecResult {
+        if (!sim.simulatedOnChain || !sim.isSuccess || sim.executorAddress.isBlank() || sim.calldataHex.isBlank()) {
+            return DealExecResult(DealStatus.FAILED, sim.revertReason ?: "Nothing to execute yet.")
+        }
+        return try {
+            val pk = vault.getPrivateKey(wallet.id)
+                ?: return DealExecResult(DealStatus.FAILED, "No EVM private key found for this wallet.")
+            var activeSim = sim
+            val currentBlock = evmRpc.getBlockNumber(url).getOrDefault(0L)
+            if (FlashBackend.isStale(sim.simulatedBlock, currentBlock)) {
+                val fresh = evmRpc.ethCall(url, sim.executorAddress, sim.calldataHex, from = wallet.evmAddress)
+                val freshBlock = evmRpc.getBlockNumber(url).getOrDefault(currentBlock)
+                if (!fresh.isSuccess) {
+                    val reason = FlashAbi.decodeExecutorRevert(fresh.exceptionOrNull()?.message, "Re-simulation failed")
+                    val failed = sim.copy(isSuccess = false, simulatedBlock = freshBlock, revertReason = "Block moved (#${sim.simulatedBlock} → #$freshBlock). Re-simulation failed: $reason. Nothing was sent.")
+                    _uiState.update { it.copy(flashSimulation = failed) }
+                    return DealExecResult(DealStatus.FAILED, failed.revertReason ?: "Re-simulation failed")
+                }
+                activeSim = sim.copy(simulatedBlock = freshBlock)
+                _uiState.update { it.copy(flashSimulation = activeSim) }
+            }
+            val approvals = FlashBackend.planApprovals(activeSim.approvals) { BigInteger.ZERO }
+            val seq = FlashBackend.runApprovalThenMain(
+                approvals = approvals,
+                sendApproval = { ap -> sendApprovalAndAwait(chain, url, pk, wallet.evmAddress, wallet.id, ap) },
+                sendMain = {
+                    evmRpc.sendSignedTransaction(
+                        chain, url, pk, wallet.evmAddress, activeSim.executorAddress, activeSim.calldataHex,
+                        BigInteger.ZERO, activeSim.gasLimit.takeIf { it.signum() > 0 }
+                    )
+                }
+            )
+            seq.failedApproval?.let { failed ->
+                val errMsg = "Approval ${failed.label} did not confirm. Main transaction was not sent."
+                return DealExecResult(DealStatus.FAILED, errMsg)
+            }
+            when (val tx = seq.mainResult) {
+                is EvmTxResult.Sent -> {
+                    appendActivity(wallet.id, chain.id, "Flash Loan", activeSim.routeSummary, TxStatus.PENDING, tx.txHash, "${chain.explorerBaseUrl}/tx/${tx.txHash}")
+                    if (switchToActivity) {
+                        _uiState.update { it.copy(walletActionMessage = "Flash tx sent: ${tx.txHash.take(14)}…", selectedTab = AppTab.ACTIVITY) }
+                    }
+                    DealExecResult(DealStatus.SENT, "Sent: ${tx.txHash.take(14)}…", tx.txHash, "${chain.explorerBaseUrl}/tx/${tx.txHash}")
+                }
+                is EvmTxResult.Error -> {
+                    val msg = FlashAbi.decodeExecutorRevert(tx.message, tx.message)
+                    _uiState.update { it.copy(flashSimulation = activeSim.copy(isSuccess = false, revertReason = msg)) }
+                    DealExecResult(DealStatus.FAILED, msg)
+                }
+                null -> DealExecResult(DealStatus.FAILED, "Nothing was sent.")
+            }
+        } catch (t: Throwable) {
+            DealExecResult(DealStatus.FAILED, t.message ?: "Execution failed")
         }
     }
 
     fun executeSimulatedFlash(chainId: String) {
         val sim = _uiState.value.flashSimulation ?: return
         val wallet = _uiState.value.activeWallet ?: return
-        val pk = vault.getPrivateKey(wallet.id) ?: return
-        if (!sim.simulatedOnChain || !sim.isSuccess || sim.executorAddress.isBlank() || sim.calldataHex.isBlank()) {
+        if (_uiState.value.flashExecuting) return
+        if (!sim.simulatedOnChain || !sim.isSuccess || sim.executorAddress.isBlank() || sim.calldataHex.isBlank()) return
+        if (offlineMode) {
+            _uiState.update { it.copy(flashSimulation = sim.copy(isSuccess = false, revertReason = "Offline test mode: network is disabled")) }
             return
         }
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         _uiState.update { it.copy(flashExecuting = true) }
-        viewModelScope.launch {
-            val currentBlock = evmRpc.getBlockNumber(url).getOrDefault(sim.simulatedBlock)
-            if (sim.simulatedBlock > 0L && (currentBlock - sim.simulatedBlock) > 2L) {
-                _uiState.update {
-                    it.copy(
-                        flashExecuting = false,
-                        flashSimulation = sim.copy(isSuccess = false, revertReason = "State moved >2 blocks (#${sim.simulatedBlock} → #$currentBlock). Tap Simulate again.")
-                    )
-                }
-                return@launch
-            }
-            when (val tx = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, sim.executorAddress, sim.calldataHex, BigInteger.ZERO, sim.gasLimit.takeIf { it.signum() > 0 })) {
-                is EvmTxResult.Sent -> {
-                    appendActivity(wallet.id, chainId, "Flash Loan", sim.routeSummary, TxStatus.PENDING, tx.txHash, "${chain.explorerBaseUrl}/tx/${tx.txHash}")
-                    _uiState.update { it.copy(flashExecuting = false, walletActionMessage = "Flash tx sent: ${tx.txHash.take(14)}…", selectedTab = AppTab.ACTIVITY) }
-                }
-                is EvmTxResult.Error -> {
-                    _uiState.update { it.copy(flashExecuting = false, flashSimulation = sim.copy(isSuccess = false, revertReason = tx.message)) }
-                }
+        launchSafe {
+            val outcome = performExecution(chain, url, wallet, sim, switchToActivity = true)
+            if (outcome.status == DealStatus.FAILED) {
+                _uiState.update { it.copy(flashExecuting = false, flashSimulation = sim.copy(isSuccess = false, revertReason = outcome.message)) }
+            } else {
+                _uiState.update { it.copy(flashExecuting = false) }
             }
         }
     }
@@ -1080,11 +1425,15 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val wallet = _uiState.value.activeWallet ?: return
         val settings = _uiState.value.settings
         _uiState.update { it.copy(positionsLoading = true, positionsStatus = null) }
-        viewModelScope.launch {
+        if (offlineMode) {
+            _uiState.update { it.copy(positions = emptyList(), positionsLoading = false, positionsStatus = "Offline test mode: network is disabled") }
+            return
+        }
+        launchSafe {
             val found = mutableListOf<LendingPosition>()
             // 1. Aave V3 / Spark on-chain reads
             ChainRegistry.CHAINS.filter { it.id in settings.enabledChainIds && it.family == ChainFamily.EVM }.forEach { ch ->
-                val url = settings.rpcUrlFor(ch)
+                val url = rpcUrlFor(ch)
                 val pools = ChainRegistry.aavePoolsForChain(ch.id)
                 if (pools.isEmpty()) return@forEach
                 val calls = pools.map { it.address to FlashAbi.aaveGetUserAccountData(wallet.evmAddress) }
@@ -1130,13 +1479,17 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         _uiState.update { it.copy(positionsStatus = "Sending aToken approve…") }
-        viewModelScope.launch {
+        if (offlineMode) {
+            _uiState.update { it.copy(positionsStatus = "Offline test mode: network is disabled") }
+            return
+        }
+        launchSafe {
             val resData = FlashAbi.decodeAaveReserveData(evmRpc.ethCall(url, poolAddress, FlashAbi.aaveGetReserveData(assetAddress)).getOrNull())
             val aToken = resData?.aTokenAddress ?: run {
                 _uiState.update { it.copy(positionsStatus = "Could not resolve aToken address.") }
-                return@launch
+                return@launchSafe
             }
             val max = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE)
             when (val tx = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, aToken, TradeAbi.erc20Approve(exec, max))) {
@@ -1157,13 +1510,17 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         _uiState.update { it.copy(positionsStatus = "Sending approveDelegation…") }
-        viewModelScope.launch {
+        if (offlineMode) {
+            _uiState.update { it.copy(positionsStatus = "Offline test mode: network is disabled") }
+            return
+        }
+        launchSafe {
             val resData = FlashAbi.decodeAaveReserveData(evmRpc.ethCall(url, poolAddress, FlashAbi.aaveGetReserveData(assetAddress)).getOrNull())
             val vDebt = resData?.variableDebtTokenAddress ?: run {
                 _uiState.update { it.copy(positionsStatus = "Could not resolve variableDebtToken address.") }
-                return@launch
+                return@launchSafe
             }
             val max = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE)
             when (val tx = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, vDebt, FlashAbi.aaveApproveDelegation(exec, max))) {
@@ -1180,12 +1537,28 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val wallet = _uiState.value.activeWallet ?: return
         val pk = vault.getPrivateKey(wallet.id) ?: return
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         val amountRaw = amountHuman.toBigDecimalOrNull()?.multiply(BigDecimal.TEN.pow(decimals))?.toBigInteger() ?: return
         _uiState.update { it.copy(positionsStatus = "Sending $action…") }
-        viewModelScope.launch {
+        if (offlineMode) {
+            _uiState.update { it.copy(positionsStatus = "Offline test mode: network is disabled") }
+            return
+        }
+        launchSafe {
             if (action == "Supply" || action == "Repay") {
-                evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, assetAddress, TradeAbi.erc20Approve(poolAddress, amountRaw))
+                when (val ap = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, assetAddress, TradeAbi.erc20Approve(poolAddress, amountRaw))) {
+                    is EvmTxResult.Sent -> {
+                        appendActivity(wallet.id, chainId, "Approve token", "approve($poolAddress) before $action", TxStatus.PENDING, ap.txHash, "${chain.explorerBaseUrl}/tx/${ap.txHash}")
+                        if (awaitReceiptOk(url, ap.txHash) != true) {
+                            _uiState.update { it.copy(positionsStatus = "Approve did not confirm; $action was not sent.") }
+                            return@launchSafe
+                        }
+                    }
+                    is EvmTxResult.Error -> {
+                        _uiState.update { it.copy(positionsStatus = "Approve failed: ${ap.message}") }
+                        return@launchSafe
+                    }
+                }
             }
             val data = when (action) {
                 "Supply" -> FlashAbi.aaveSupply(assetAddress, amountRaw, wallet.evmAddress)
@@ -1212,14 +1585,18 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val chain = ChainRegistry.chainById(chainId)
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
         val amtBd = amountHuman.toBigDecimalOrNull()
         if (amtBd == null || amtBd.signum() <= 0) {
             _uiState.update { it.copy(walletActionMessage = "Enter a valid positive amount.") }
             return
         }
+        if (offlineMode) {
+            _uiState.update { it.copy(walletActionMessage = "Offline test mode: network is disabled") }
+            return
+        }
         _uiState.update { it.copy(walletBusy = true, walletActionMessage = null) }
-        viewModelScope.launch {
+        launchSafe {
             val isNative = tokenAddressOrBlank.isBlank() || tokenAddressOrBlank.equals(TradeAbi.ZERO, true)
             val result = if (isNative) {
                 val wei = amtBd.multiply(BigDecimal.TEN.pow(chain.nativeDecimals)).toBigInteger()
@@ -1254,11 +1631,11 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
         val raw = amt.multiply(BigDecimal.TEN.pow(tIn.decimals)).toBigInteger()
         _uiState.update { it.copy(walletBusy = true, walletSwapQuote = null, walletActionMessage = null) }
-        viewModelScope.launch {
+        launchSafe {
             val res = when {
                 chain.family == ChainFamily.SOLANA -> aggregators.fetchJupiterQuote(tIn.address, tOut.address, raw, tOut.decimals)
                 chain.id == "rh" -> runCatching {
-                    val url = _uiState.value.settings.rpcUrlFor(chain)
+                    val url = rpcUrlFor(chain)
                     val route = swapEngine.findHooklessV4Route(url, tIn.address, tOut.address, raw, 100) { it.take(6) }
                     SwapQuoteResult(
                         provider = "Uniswap v4 (${route.routeLabel})",
@@ -1293,9 +1670,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
         val lamports = amtBd.multiply(BigDecimal.TEN.pow(9)).toLong()
         val chain = ChainRegistry.chainById("sol")
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
+        if (offlineMode) {
+            _uiState.update { it.copy(walletActionMessage = "Offline test mode: network is disabled") }
+            return
+        }
         _uiState.update { it.copy(walletBusy = true, walletActionMessage = "Simulating Solana transfer…") }
-        viewModelScope.launch {
+        launchSafe {
             runCatching {
                 val acc = SolanaSigner.deriveFromMnemonic(seedPhrase.split(Regex("\\s+")).filter { it.isNotBlank() })
                 val blockhash = solRpc.getLatestBlockhash(url).getOrThrow()
@@ -1327,14 +1708,18 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val amt = amountHuman.toBigDecimalOrNull()
         if (tIn == null || tOut == null || amt == null || amt.signum() <= 0) return
         val raw = amt.multiply(BigDecimal.TEN.pow(tIn.decimals)).toBigInteger()
-        val url = _uiState.value.settings.rpcUrlFor(chain)
+        val url = rpcUrlFor(chain)
+        if (offlineMode) {
+            _uiState.update { it.copy(walletActionMessage = "Offline test mode: network is disabled") }
+            return
+        }
         _uiState.update { it.copy(walletBusy = true, walletActionMessage = "Building & simulating swap…") }
-        viewModelScope.launch {
+        launchSafe {
             if (chain.family == ChainFamily.SOLANA) {
                 val seedPhrase = vault.getSeedPhrase(wallet.id)
                 if (seedPhrase.isNullOrBlank()) {
                     _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Solana swaps require a seed-phrase wallet.") }
-                    return@launch
+                    return@launchSafe
                 }
                 runCatching {
                     val acc = SolanaSigner.deriveFromMnemonic(seedPhrase.split(Regex("\\s+")).filter { it.isNotBlank() })
@@ -1355,11 +1740,11 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Jupiter swap failed: ${e.message}") }
                     }
                 )
-                return@launch
+                return@launchSafe
             }
             val pk = vault.getPrivateKey(wallet.id) ?: run {
                 _uiState.update { it.copy(walletBusy = false, walletActionMessage = "No EVM private key found.") }
-                return@launch
+                return@launchSafe
             }
             val result: EvmTxResult = when {
                 chain.id == "rh" -> runCatching {
@@ -1372,7 +1757,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     if (!tIn.address.equals(TradeAbi.ZERO, true)) {
                         val allowance = TradeAbi.words(evmRpc.ethCall(url, tIn.address, TradeAbi.erc20Allowance(wallet.evmAddress, tx.approvalSpender)).getOrNull()).firstOrNull() ?: BigInteger.ZERO
                         if (allowance < raw) {
-                            evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, tIn.address, TradeAbi.erc20Approve(tx.approvalSpender, raw))
+                            when (val ap = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, tIn.address, TradeAbi.erc20Approve(tx.approvalSpender, raw))) {
+                                is EvmTxResult.Sent -> {
+                                    appendActivity(wallet.id, chainId, "Approve ${tIn.symbol}", "approve(${tx.approvalSpender}) before swap", TxStatus.PENDING, ap.txHash, "${chain.explorerBaseUrl}/tx/${ap.txHash}")
+                                    if (awaitReceiptOk(url, ap.txHash) != true) error("Approve did not confirm; swap was not sent.")
+                                }
+                                is EvmTxResult.Error -> error("Approve failed: ${ap.message}")
+                            }
                         }
                     }
                     evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, tx.toRouter, tx.dataHex, tx.valueWei)
@@ -1393,12 +1784,12 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Activity & Receipt Polling ----------
     fun refreshPendingReceipts() {
         val pending = _uiState.value.activity.filter { it.status == TxStatus.PENDING }
-        if (pending.isEmpty()) return
-        viewModelScope.launch {
+        if (pending.isEmpty() || offlineMode) return
+        launchSafe {
             val updated = _uiState.value.activity.map { rec ->
                 if (rec.status != TxStatus.PENDING) return@map rec
                 val ch = ChainRegistry.chainById(rec.chainId)
-                val url = _uiState.value.settings.rpcUrlFor(ch)
+                val url = rpcUrlFor(ch)
                 when (ch.family) {
                     ChainFamily.EVM -> {
                         val r = evmRpc.getTransactionReceipt(url, rec.txHash).getOrNull() ?: return@map rec

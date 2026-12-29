@@ -7,7 +7,7 @@ import java.util.UUID
 
 /**
  * Derives EVM, Solana, and Sui accounts from a single BIP-39 mnemonic seed.
- * Uses SecureRandom (never kotlin.random or java.util.Random).
+ * Uses SecureRandom only (never a non-secure PRNG).
  */
 object MultiChainKeys {
     fun generateMnemonic12(): List<String> {

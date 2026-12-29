@@ -45,6 +45,8 @@ interface IUniV4PoolManager {
 /// @notice Non-upgradeable, owner-only atomic flash loan executor with allowlisted targets,
 ///         per-step approval reset, initiator & caller verification, reentrancy guard,
 ///         and strict minProfit enforcement. No delegatecall, no selfdestruct, no proxy.
+///         The account that deploys the contract is the owner, and the owner is the signer:
+///         every profit and every leftover balance is swept to the owner at the end of run().
 contract FlashExecutor {
     enum LenderKind {
         AAVE_V3,
@@ -85,6 +87,7 @@ contract FlashExecutor {
         _;
     }
 
+    /// @param initialAllowedTargets targets allowlisted atomically in the constructor (one deploy tx).
     constructor(address[] memory initialAllowedTargets) {
         owner = msg.sender;
         for (uint256 i = 0; i < initialAllowedTargets.length; i++) {
@@ -106,6 +109,7 @@ contract FlashExecutor {
     }
 
     /// @notice Executes an atomic flash loan via Aave V3/Spark, Balancer V2, Morpho Blue, or Uniswap v4 PoolManager.
+    ///         At the end, the whole asset balance held by this contract (profit and leftovers) is swept to the owner.
     function run(
         address lender,
         LenderKind kind,
@@ -145,8 +149,9 @@ contract FlashExecutor {
         profit = afterBal > beforeBal ? afterBal - beforeBal : 0;
         if (profit < minProfit) revert InsufficientProfit(profit, minProfit);
 
-        if (profit > 0) {
-            _safeTransfer(asset, owner, profit);
+        // Sweep everything (profit and any leftover balance) to the owner = the signer.
+        if (afterBal > 0) {
+            _safeTransfer(asset, owner, afterBal);
         }
         emit FlashExecuted(lender, kind, asset, amount, profit);
     }
@@ -215,6 +220,7 @@ contract FlashExecutor {
 
     /// @notice Withdraws native ETH to `to` (owner only).
     function withdraw(address payable to, uint256 amount) external onlyOwner {
+        if (to == address(0)) revert TransferFailed();
         (bool ok, ) = to.call{value: amount}("");
         if (!ok) revert TransferFailed();
     }

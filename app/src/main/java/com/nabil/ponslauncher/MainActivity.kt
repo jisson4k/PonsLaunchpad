@@ -5,10 +5,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigationevent.NavigationEventDispatcher
+import androidx.navigationevent.NavigationEventDispatcherOwner
 import com.nabil.ponslauncher.ui.navigation.PonsFlashApp
 import com.nabil.ponslauncher.ui.state.FlashViewModel
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), NavigationEventDispatcherOwner {
+    private val eventDispatcher = NavigationEventDispatcher()
+    override val navigationEventDispatcher: NavigationEventDispatcher get() = eventDispatcher
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -16,5 +21,10 @@ class MainActivity : ComponentActivity() {
             val vm: FlashViewModel = viewModel()
             PonsFlashApp(viewModel = vm)
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        eventDispatcher.dispose()
     }
 }

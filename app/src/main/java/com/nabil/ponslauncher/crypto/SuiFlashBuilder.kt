@@ -92,4 +92,45 @@ object SuiFlashBuilder {
         function = "repay_flash_loan",
         typeArgs = listOf(coinType)
     )
+
+    // ---- Signer-is-beneficiary PTB plan ----
+    // Every coin that leaves the flash (profit of the output coin, and every leftover coin of the
+    // borrowed/strategy coin types) is transferred to the signer with sui::transfer::public_transfer.
+    // The signer also owns the gas: gasOwner == signer, and no command accepts another recipient.
+    sealed interface PtbCommand {
+        data class MoveCall(val spec: MoveCallSpec, val summary: String) : PtbCommand
+        data class TransferToSigner(val coinType: String, val recipient: String, val purpose: String) : PtbCommand
+    }
+
+    data class PtbPlan(
+        val signer: String,
+        val gasOwner: String,
+        val commands: List<PtbCommand>
+    )
+
+    fun publicTransferSpec(coinType: String) = MoveCallSpec(
+        packageId = "0x2",
+        module = "transfer",
+        function = "public_transfer",
+        typeArgs = listOf(coinType)
+    )
+
+    fun buildSignerBeneficiaryPlan(
+        signer: String,
+        borrow: MoveCallSpec,
+        repay: MoveCallSpec,
+        outputCoinTypes: List<String>,
+        leftoverCoinTypes: List<String>
+    ): PtbPlan {
+        require(signer.isNotBlank()) { "Signer required" }
+        val commands = ArrayList<PtbCommand>()
+        commands += PtbCommand.MoveCall(borrow, "borrow")
+        commands += PtbCommand.MoveCall(repay, "repay")
+        (outputCoinTypes + leftoverCoinTypes).distinct().forEach { coinType ->
+            val purpose = if (coinType in outputCoinTypes) "profit" else "leftover"
+            commands += PtbCommand.TransferToSigner(coinType, signer, purpose)
+        }
+        commands += PtbCommand.MoveCall(publicTransferSpec(outputCoinTypes.firstOrNull() ?: "0x2::sui::SUI"), "transfer to signer")
+        return PtbPlan(signer = signer, gasOwner = signer, commands = commands)
+    }
 }

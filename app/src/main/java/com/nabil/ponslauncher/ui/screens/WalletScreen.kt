@@ -128,7 +128,7 @@ fun WalletScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         }
                         TextButton(
                             text = "Import Seed Phrase or EVM Private Key",
-                            onClick = { showCreateImport = true }
+                            onClick = { nicknameText = ""; importText = ""; showCreateImport = true }
                         )
                     }
                 }
@@ -143,7 +143,7 @@ fun WalletScreen(state: FlashUiState, viewModel: FlashViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(wallet.nickname, style = MiuixTheme.textStyles.headline2)
-                            TextButton(text = "+ Wallet", onClick = { showCreateImport = true })
+                            TextButton(text = "+ Wallet", onClick = { nicknameText = ""; importText = ""; showCreateImport = true })
                         }
                         AddressRow("EVM", wallet.evmAddress,
                             onCopy = { clipboard.setText(AnnotatedString(wallet.evmAddress)) },
@@ -248,6 +248,19 @@ fun WalletScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 }
             }
 
+            if (state.balanceErrors.isNotEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("wallet_balance_errors")) {
+                            Text("Balance errors (other chains keep loading):", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                            state.balanceErrors.forEach { (cid, err) ->
+                                Text("${ChainRegistry.chainById(cid).name}: $err", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
             item { SmallTitle(text = "FlashExecutor Deployment") }
             item {
                 val existing = state.executorFor(deployChainId)
@@ -344,21 +357,27 @@ fun WalletScreen(state: FlashUiState, viewModel: FlashViewModel) {
     if (showCreateImport) {
         OverlayDialog(show = true, title = "Create or Import Wallet", onDismissRequest = { showCreateImport = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
-                TextField(value = nicknameText, onValueChange = { nicknameText = it }, label = "Nickname", modifier = Modifier.fillMaxWidth())
-                TextField(value = importText, onValueChange = { importText = it }, label = "12/24-word seed OR 64-hex EVM key", modifier = Modifier.fillMaxWidth())
+                TextField(value = nicknameText, onValueChange = { nicknameText = it }, label = "Nickname", modifier = Modifier.fillMaxWidth().testTag("wallet_nickname_input"))
+                TextField(value = importText, onValueChange = { importText = it }, label = "12/24-word seed OR 64-hex EVM key", modifier = Modifier.fillMaxWidth().testTag("wallet_import_input"))
                 Text("Private-key import derives EVM only. Seed phrase derives EVM, Solana, and Sui.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        viewModel.createNewWallet(nicknameText)
-                        showCreateImport = false
-                    }) { Text("Create New", color = MiuixTheme.colorScheme.onPrimary) }
-                    Button(onClick = {
-                        val trimmed = importText.trim()
-                        if (trimmed.contains(" ")) viewModel.importSeedWallet(trimmed, nicknameText)
-                        else viewModel.importPrivateKeyWallet(trimmed, nicknameText)
-                        importText = ""
-                        showCreateImport = false
-                    }) { Text("Import", color = MiuixTheme.colorScheme.onPrimary) }
+                    Button(
+                        onClick = {
+                            viewModel.createNewWallet(nicknameText)
+                            showCreateImport = false
+                        },
+                        modifier = Modifier.testTag("wallet_create_new_button")
+                    ) { Text("Create New", color = MiuixTheme.colorScheme.onPrimary) }
+                    Button(
+                        onClick = {
+                            val trimmed = importText.trim()
+                            if (trimmed.contains(" ")) viewModel.importSeedWallet(trimmed, nicknameText)
+                            else viewModel.importPrivateKeyWallet(trimmed, nicknameText)
+                            importText = ""
+                            showCreateImport = false
+                        },
+                        modifier = Modifier.testTag("wallet_import_submit")
+                    ) { Text("Import", color = MiuixTheme.colorScheme.onPrimary) }
                 }
             }
         }
@@ -395,6 +414,11 @@ fun WalletScreen(state: FlashUiState, viewModel: FlashViewModel) {
         OverlayDialog(show = true, title = "Send (EVM / SOL)", onDismissRequest = { showSendDialog = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                 TextField(value = sendChainId, onValueChange = { sendChainId = it.lowercase() }, label = "Chain id (eth/base/arb/opt/poly/bnb/avax/rh/sol)", modifier = Modifier.fillMaxWidth())
+                Text(
+                    "SPL token send (with recipient token-account creation) and Sui send (SUI or any coin) are not enabled yet: end-to-end mainnet verification is still pending. This build sends native SOL and EVM assets only.",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
                 if (sendChainId != "sol") {
                     TextField(value = sendTokenAddr, onValueChange = { sendTokenAddr = it }, label = "ERC-20 address (blank = native)", modifier = Modifier.fillMaxWidth())
                 }

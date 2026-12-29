@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nabil.ponslauncher.R
@@ -19,6 +21,7 @@ import com.nabil.ponslauncher.ui.screens.SettingsScreen
 import com.nabil.ponslauncher.ui.screens.WalletScreen
 import com.nabil.ponslauncher.ui.state.FlashViewModel
 import com.nabil.ponslauncher.ui.theme.PonsFlashTheme
+import com.nabil.ponslauncher.util.CrashReporter
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.NavigationBar
@@ -38,6 +41,10 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 @Composable
 fun PonsFlashApp(viewModel: FlashViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(state.selectedTab, state.settingsOpen) {
+        CrashReporter.currentScreen = if (state.settingsOpen) "Settings" else state.selectedTab.name
+    }
 
     if (state.settingsOpen) {
         BackHandler { viewModel.setSettingsOpen(false) }
@@ -92,7 +99,8 @@ fun PonsFlashApp(viewModel: FlashViewModel) {
                                 selected = state.selectedTab == tab,
                                 onClick = { viewModel.selectTab(tab) },
                                 icon = icon.toImageVector(),
-                                label = tab.label
+                                label = tab.label,
+                                modifier = Modifier.testTag("tab_${tab.name.lowercase()}")
                             )
                         }
                     }

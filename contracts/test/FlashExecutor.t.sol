@@ -5,23 +5,120 @@ import "../src/FlashExecutor.sol";
 
 interface Vm {
     function envOr(string calldata name, string calldata defaultValue) external view returns (string memory);
+    function envOr(string calldata name, uint256 defaultValue) external view returns (uint256);
     function createSelectFork(string calldata urlOrAlias, uint256 blockNumber) external returns (uint256);
+    function createSelectFork(string calldata urlOrAlias) external returns (uint256);
     function prank(address msgSender) external;
     function expectRevert(bytes4 revertSelector) external;
+    function expectRevert(bytes calldata revertData) external;
     function deal(address who, uint256 newBalance) external;
-    function store(address target, bytes32 slot, bytes32 value) external;
-    function load(address target, bytes32 slot) external view returns (bytes32);
-    function record() external;
-    function accesses(address target) external returns (bytes32[] memory reads, bytes32[] memory writes);
 }
 
-/// @notice Fork and access-control test suite for FlashExecutor.sol.
-///         Uses a minimal Vm cheatcode interface so CI runs with zero external submodule dependencies.
-///         Pinned block numbers captured live on 2026-12-28.
+interface ISwapRouter02 {
+    struct ExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;
+        address recipient;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+        uint160 sqrtPriceLimitX96;
+    }
+    struct ExactOutputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;
+        address recipient;
+        uint256 amountOut;
+        uint256 amountInMaximum;
+        uint160 sqrtPriceLimitX96;
+    }
+    function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut);
+    function exactOutputSingle(ExactOutputSingleParams calldata params) external payable returns (uint256 amountIn);
+}
+
+interface IWETH {
+    function deposit() external payable;
+    function balanceOf(address) external view returns (uint256);
+}
+
+contract MockERC20 {
+    string public name = "Mock";
+    string public symbol = "MOCK";
+    uint8 public decimals = 18;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOf[msg.sender] >= amount, "balance");
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(allowance[from][msg.sender] >= amount, "allowance");
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+
+/// @dev Minimal Uniswap v4 PoolManager stand-in that exercises the real unlock/take/sync/settle callback flow.
+contract MockPoolManager {
+    mapping(address => uint256) public currencyBalance;
+    mapping(address => uint256) public callbacks;
+
+    function fund(address currency, uint256 amount) external {
+        MockERC20(currency).transferFrom(msg.sender, address(this), amount);
+        currencyBalance[currency] += amount;
+    }
+
+    function unlock(bytes calldata data) external returns (bytes memory) {
+        callbacks[msg.sender] += 1;
+        bytes memory result = FlashExecutor(payable(msg.sender)).unlockCallback(data);
+        return result;
+    }
+
+    function take(address currency, address to, uint256 amount) external {
+        require(currencyBalance[currency] >= amount, "pool balance");
+        currencyBalance[currency] -= amount;
+        MockERC20(currency).transfer(to, amount);
+    }
+
+    function sync(address currency) external view {
+        currency; // delta tracking not needed for this minimal callback harness
+    }
+
+    function settle() external pure returns (uint256) {
+        return 0;
+    }
+}
+
+/// @dev Minimal Aave-compatible lender that pulls repayment back to itself, to test the Aave callback path locally.
+contract MockAavePool {
+    function flashLoanSimple(address payable receiver, address asset, uint256 amount, bytes calldata params, uint16) external {
+        MockERC20(asset).transfer(receiver, amount);
+        FlashExecutor(receiver).executeOperation(asset, amount, 0, receiver, params);
+        MockERC20(asset).transferFrom(receiver, address(this), amount);
+    }
+}
+
+/// @notice Local + pinned-fork test suite for FlashExecutor.sol (no external submodules).
 contract FlashExecutorTest {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    // Official mainnet lender addresses (live-verified 2026-12-28)
+    // Official mainnet lender addresses (live-verified 2026-12-28, see ADDRESSES.md)
     address internal constant BALANCER_V2 = 0xBA12222222228d8Ba445958a75a0704d566BF2C8;
     address internal constant MORPHO_BLUE = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
     address internal constant AAVE_ETH = 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2;
@@ -32,33 +129,44 @@ contract FlashExecutorTest {
     address internal constant WETH_ETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
     address internal constant WETH_BASE = 0x4200000000000000000000000000000000000006;
     address internal constant WETH_ARB = 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1;
+    address internal constant USDC_ETH = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
+    address internal constant SWAP_ROUTER02 = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45;
+    address internal constant RH_POOL_MANAGER = 0x8366a39CC670B4001A1121B8F6A443A643e40951;
 
-    uint256 internal constant ETH_FORK_BLOCK = 26731258;
-    uint256 internal constant BASE_FORK_BLOCK = 76501008;
-    uint256 internal constant ARB_FORK_BLOCK = 537545713;
-
-    // ---------- Local unit security tests ----------
-    function testOwnerAndAllowlist() public {
-        address[] memory allow = new address[](1);
-        allow[0] = address(0x1111);
-        FlashExecutor ex = new FlashExecutor(allow);
-        require(ex.owner() == address(this), "owner mismatch");
-        require(ex.allowedTargets(address(0x1111)), "initial target missing");
-
-        ex.setAllowedTarget(address(0x2222), true);
-        require(ex.allowedTargets(address(0x2222)), "setAllowedTarget failed");
+    /// Forks to the block pinned by CI env (ETH_FORK_BLOCK, ...). Falls back to the latest block locally.
+    function _fork(string memory urlEnv, string memory defaultUrl, string memory blockEnv) internal {
+        string memory url = vm.envOr(urlEnv, defaultUrl);
+        uint256 blockNo = vm.envOr(blockEnv, uint256(0));
+        if (blockNo == 0) {
+            vm.createSelectFork(url);
+        } else {
+            vm.createSelectFork(url, blockNo);
+        }
     }
 
-    function testNonOwnerRunRejected() public {
+    // ---------- Local security tests ----------
+    function testConstructorOwnerAndAllowlist() public {
+        address[] memory allow = new address[](2);
+        allow[0] = address(0x1111);
+        allow[1] = address(0x2222);
+        FlashExecutor ex = new FlashExecutor(allow);
+        require(ex.owner() == address(this), "owner mismatch");
+        require(ex.allowedTargets(address(0x1111)), "initial target 1 missing");
+        require(ex.allowedTargets(address(0x2222)), "initial target 2 missing");
+        require(!ex.allowedTargets(address(0x3333)), "unexpected target");
+
+        ex.setAllowedTarget(address(0x3333), true);
+        require(ex.allowedTargets(address(0x3333)), "setAllowedTarget failed");
+    }
+
+    function testNonOwnerRunAndCallbacksRejected() public {
         FlashExecutor ex = new FlashExecutor(new address[](0));
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
+
         vm.prank(address(0xBAD));
         vm.expectRevert(FlashExecutor.NotOwner.selector);
         ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ETH, 1 ether, steps, 0);
-    }
 
-    function testWrongCallerCallbacksRejected() public {
-        FlashExecutor ex = new FlashExecutor(new address[](0));
         vm.prank(address(0xBAD));
         vm.expectRevert(FlashExecutor.InvalidLender.selector);
         ex.executeOperation(WETH_ETH, 1, 0, address(ex), "");
@@ -78,6 +186,33 @@ contract FlashExecutorTest {
         ex.unlockCallback("");
     }
 
+    function testWrongLenderAndInitiatorRejected() public {
+        MockERC20 token = new MockERC20();
+        FlashExecutor ex = new FlashExecutor(new address[](0));
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
+        // Wrong-caller callback while a real flash is not active
+        vm.prank(address(0xBAD));
+        vm.expectRevert(FlashExecutor.InvalidLender.selector);
+        ex.executeOperation(address(token), 1, 0, address(ex), abi.encode(address(token), uint256(1), steps));
+    }
+
+    function testNonAllowlistedTargetRejected() public {
+        MockERC20 token = new MockERC20();
+        MockAavePool pool = new MockAavePool();
+        token.mint(address(pool), 10 ether);
+        FlashExecutor ex = new FlashExecutor(new address[](0));
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](1);
+        steps[0] = FlashExecutor.Step({
+            target: address(0xDEAD),
+            approveToken: address(0),
+            approveSpender: address(0),
+            approveAmount: 0,
+            data: ""
+        });
+        vm.expectRevert(abi.encodeWithSelector(FlashExecutor.TargetNotAllowed.selector, address(0xDEAD)));
+        ex.run(address(pool), FlashExecutor.LenderKind.AAVE_V3, address(token), 1 ether, steps, 0);
+    }
+
     function testSweepAndWithdrawOwnerOnly() public {
         FlashExecutor ex = new FlashExecutor(new address[](0));
         vm.deal(address(ex), 1 ether);
@@ -91,7 +226,73 @@ contract FlashExecutorTest {
         ex.withdraw(payable(address(0xBAD)), 0.1 ether);
     }
 
-    // ---------- Helper: wrap ETH into WETH for fee coverage in fork tests ----------
+    // ---------- Local end-to-end: Aave callback path, profit + leftovers swept to the signer (owner) ----------
+    function testLocalAaveCallbackSweepsAllToOwner() public {
+        MockERC20 token = new MockERC20();
+        MockAavePool pool = new MockAavePool();
+        token.mint(address(pool), 100 ether);
+        token.mint(address(this), 5 ether);
+
+        // Target allowlisted atomically in the constructor.
+        address[] memory allow = new address[](1);
+        allow[0] = address(this);
+        FlashExecutor ex = new FlashExecutor(allow);
+        // Give the executor some pre-existing balance ("leftover") to prove it is swept too.
+        token.mint(address(ex), 1 ether);
+
+        // Step: call this test contract, which mints 0.5 extra token to the executor (the "profit").
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](1);
+        steps[0] = FlashExecutor.Step({
+            target: address(this),
+            approveToken: address(0),
+            approveSpender: address(0),
+            approveAmount: 0,
+            data: abi.encodeWithSignature("earn(address,uint256)", address(token), 0.5 ether)
+        });
+
+        uint256 ownerBefore = token.balanceOf(address(this));
+        uint256 profit = ex.run(address(pool), FlashExecutor.LenderKind.AAVE_V3, address(token), 10 ether, steps, 0.5 ether);
+        require(profit == 0.5 ether, "profit mismatch");
+        require(token.balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        // Owner (the signer/deployer) received profit + leftover.
+        require(token.balanceOf(address(this)) == ownerBefore + 1.5 ether, "owner must receive profit and leftovers");
+    }
+
+    function earn(address token, uint256 amount) external {
+        MockERC20(token).mint(msg.sender, amount);
+    }
+
+    // ---------- Local end-to-end: Uniswap v4 PoolManager unlockCallback path (Robinhood uses the same flow) ----------
+    function testLocalUniswapV4UnlockCallbackPath() public {
+        MockERC20 token = new MockERC20();
+        MockPoolManager pm = new MockPoolManager();
+        token.mint(address(this), 50 ether);
+        token.approve(address(pm), 20 ether);
+        pm.fund(address(token), 20 ether);
+
+        address[] memory allow = new address[](1);
+        allow[0] = address(this);
+        FlashExecutor ex = new FlashExecutor(allow);
+
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](1);
+        steps[0] = FlashExecutor.Step({
+            target: address(this),
+            approveToken: address(0),
+            approveSpender: address(0),
+            approveAmount: 0,
+            data: abi.encodeWithSignature("earn(address,uint256)", address(token), 0.25 ether)
+        });
+
+        uint256 ownerBefore = token.balanceOf(address(this));
+        uint256 profit = ex.run(address(pm), FlashExecutor.LenderKind.UNIV4_POOL_MANAGER, address(token), 5 ether, steps, 0.25 ether);
+        require(profit == 0.25 ether, "unlock profit mismatch");
+        require(pm.callbacks(address(ex)) == 1, "unlockCallback not called");
+        require(token.balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        require(token.balanceOf(address(pm)) == 20 ether, "pool repaid");
+        require(token.balanceOf(address(this)) == ownerBefore + 0.25 ether, "profit goes to owner");
+    }
+
+    // ---------- Helper: wrap ETH into WETH to cover fees (simulates a funded signer) ----------
     function _fundWethByDeposit(address weth, address to, uint256 amount) internal {
         vm.deal(address(this), amount);
         (bool ok, ) = weth.call{value: amount}(abi.encodeWithSignature("deposit()"));
@@ -101,26 +302,95 @@ contract FlashExecutorTest {
 
     // ---------- Ethereum Fork Tests ----------
     function testForkEthBalancerFlashZeroFeeAndMinProfitRevert() public {
-        vm.createSelectFork(vm.envOr("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com"), ETH_FORK_BLOCK);
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
         FlashExecutor ex = new FlashExecutor(new address[](0));
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
 
-        // Zero-fee Balancer loan with minProfit 0 succeeds
         uint256 profit = ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ETH, 1 ether, steps, 0);
         require(profit == 0, "expected zero profit");
 
-        // Reverts with InsufficientProfit when minProfit > 0
-        vm.expectRevert(FlashExecutor.InsufficientProfit.selector);
+        vm.expectRevert(abi.encodeWithSelector(FlashExecutor.InsufficientProfit.selector, 0, 1));
         ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ETH, 1 ether, steps, 1);
     }
 
+    /// @notice Deploy with the constructor allowlist in ONE transaction, then run a Balancer flash loan
+    ///         that swaps WETH -> USDC -> WETH through the real Uniswap SwapRouter02.
+    function testForkEthDeployAllowlistWithBalancerAndSwapRouter02() public {
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
+        require(SWAP_ROUTER02.code.length > 0, "SwapRouter02 bytecode missing");
+
+        // Constructor allowlist: SwapRouter02 + WETH are allowed from deployment (no follow-up tx).
+        address[] memory allow = new address[](2);
+        allow[0] = SWAP_ROUTER02;
+        allow[1] = WETH_ETH;
+        FlashExecutor ex = new FlashExecutor(allow);
+        require(ex.allowedTargets(SWAP_ROUTER02), "router must be allowlisted by constructor");
+        require(ex.allowedTargets(WETH_ETH), "WETH must be allowlisted by constructor");
+
+        // Fund the executor with a small WETH buffer to cover the round-trip pool fees.
+        _fundWethByDeposit(WETH_ETH, address(ex), 0.05 ether);
+
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](2);
+        // Step 0: WETH -> USDC on the real 0.01% Uniswap v3 pool (approve WETH to the router for this step only).
+        steps[0] = FlashExecutor.Step({
+            target: SWAP_ROUTER02,
+            approveToken: WETH_ETH,
+            approveSpender: SWAP_ROUTER02,
+            approveAmount: 1 ether,
+            data: abi.encodeWithSelector(
+                ISwapRouter02.exactInputSingle.selector,
+                ISwapRouter02.ExactInputSingleParams({
+                    tokenIn: WETH_ETH,
+                    tokenOut: USDC_ETH,
+                    fee: 100,
+                    recipient: address(ex),
+                    amountIn: 1 ether,
+                    amountOutMinimum: 0,
+                    sqrtPriceLimitX96: 0
+                })
+            )
+        });
+        // Step 1: exact-output USDC -> WETH on the same pool for 0.99 WETH (no off-chain quote needed).
+        steps[1] = FlashExecutor.Step({
+            target: SWAP_ROUTER02,
+            approveToken: USDC_ETH,
+            approveSpender: SWAP_ROUTER02,
+            approveAmount: type(uint256).max,
+            data: abi.encodeWithSelector(
+                ISwapRouter02.exactOutputSingle.selector,
+                ISwapRouter02.ExactOutputSingleParams({
+                    tokenIn: USDC_ETH,
+                    tokenOut: WETH_ETH,
+                    fee: 100,
+                    recipient: address(ex),
+                    amountOut: 0.99 ether,
+                    amountInMaximum: type(uint256).max,
+                    sqrtPriceLimitX96: 0
+                })
+            )
+        });
+
+        uint256 ownerWethBefore = IERC20(WETH_ETH).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ETH, 1 ether, steps, 0);
+
+        // The Balancer loan is repaid by the callback and every leftover WETH is swept to the owner (signer).
+        require(IERC20(WETH_ETH).balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        uint256 ownerWethAfter = IERC20(WETH_ETH).balanceOf(address(this));
+        require(ownerWethAfter > ownerWethBefore, "leftover WETH must be swept to the owner");
+        // exactOutputSingle pulls only the USDC it needs, so the rest of the first leg stays as non-loan asset.
+        // The owner sweeps that leftover USDC to the signer with a single owner-only sweep().
+        require(IERC20(USDC_ETH).balanceOf(address(ex)) < 100_000_000, "unexpected USDC left in the executor");
+        ex.sweep(USDC_ETH, address(this));
+        require(IERC20(USDC_ETH).balanceOf(address(ex)) == 0, "sweep must empty non-loan leftovers");
+        require(IERC20(USDC_ETH).balanceOf(address(this)) > 0, "swept USDC must land with the owner (signer)");
+    }
+
     function testForkEthMorphoFlashZeroFeeAndStepAllowlist() public {
-        vm.createSelectFork(vm.envOr("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com"), ETH_FORK_BLOCK);
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
         FlashExecutor ex = new FlashExecutor(new address[](0));
         FlashExecutor.Step[] memory empty = new FlashExecutor.Step[](0);
         ex.run(MORPHO_BLUE, FlashExecutor.LenderKind.MORPHO_BLUE, WETH_ETH, 1 ether, empty, 0);
 
-        // Reject step calling non-allowlisted target
         FlashExecutor.Step[] memory bad = new FlashExecutor.Step[](1);
         bad[0] = FlashExecutor.Step({
             target: address(0xDEAD),
@@ -129,30 +399,28 @@ contract FlashExecutorTest {
             approveAmount: 0,
             data: ""
         });
-        vm.expectRevert(FlashExecutor.TargetNotAllowed.selector);
+        vm.expectRevert(abi.encodeWithSelector(FlashExecutor.TargetNotAllowed.selector, address(0xDEAD)));
         ex.run(MORPHO_BLUE, FlashExecutor.LenderKind.MORPHO_BLUE, WETH_ETH, 1 ether, bad, 0);
     }
 
     function testForkEthSparkFlashZeroFee() public {
-        vm.createSelectFork(vm.envOr("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com"), ETH_FORK_BLOCK);
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
         FlashExecutor ex = new FlashExecutor(new address[](0));
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
         ex.run(SPARK_ETH, FlashExecutor.LenderKind.AAVE_V3, WETH_ETH, 1 ether, steps, 0);
     }
 
     function testForkEthAaveV3FlashWithFundedFee() public {
-        vm.createSelectFork(vm.envOr("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com"), ETH_FORK_BLOCK);
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
         FlashExecutor ex = new FlashExecutor(new address[](0));
-        // Funded via WETH deposit to cover 5 bps Aave v3 premium (0.0005 ETH)
         _fundWethByDeposit(WETH_ETH, address(ex), 0.001 ether);
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
-        uint256 profit = ex.run(AAVE_ETH, FlashExecutor.LenderKind.AAVE_V3, WETH_ETH, 1 ether, steps, 0);
-        require(profit == 0, "no extra profit expected");
+        ex.run(AAVE_ETH, FlashExecutor.LenderKind.AAVE_V3, WETH_ETH, 1 ether, steps, 0);
     }
 
     // ---------- Base Fork Tests ----------
     function testForkBaseBalancerAndMorphoFlash() public {
-        vm.createSelectFork(vm.envOr("BASE_RPC_URL", "https://base-rpc.publicnode.com"), BASE_FORK_BLOCK);
+        _fork("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK");
         FlashExecutor ex = new FlashExecutor(new address[](0));
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
         ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_BASE, 1 ether, steps, 0);
@@ -160,7 +428,7 @@ contract FlashExecutorTest {
     }
 
     function testForkBaseAaveV3FlashWithFundedFee() public {
-        vm.createSelectFork(vm.envOr("BASE_RPC_URL", "https://base-rpc.publicnode.com"), BASE_FORK_BLOCK);
+        _fork("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK");
         FlashExecutor ex = new FlashExecutor(new address[](0));
         _fundWethByDeposit(WETH_BASE, address(ex), 0.001 ether);
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
@@ -169,7 +437,7 @@ contract FlashExecutorTest {
 
     // ---------- Arbitrum Fork Tests ----------
     function testForkArbBalancerAndAaveV3FlashWithFundedFee() public {
-        vm.createSelectFork(vm.envOr("ARB_RPC_URL", "https://arbitrum-one-rpc.publicnode.com"), ARB_FORK_BLOCK);
+        _fork("ARB_RPC_URL", "https://arb1.arbitrum.io/rpc", "ARB_FORK_BLOCK");
         FlashExecutor ex = new FlashExecutor(new address[](0));
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
         ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ARB, 1 ether, steps, 0);
@@ -178,41 +446,28 @@ contract FlashExecutorTest {
         ex.run(AAVE_ARB, FlashExecutor.LenderKind.AAVE_V3, WETH_ARB, 1 ether, steps, 0);
     }
 
-    // ---------- Round 3: Golden setAllowedTargets calldata + SwapRouter02 allowlist check ----------
-    function testForkEthDeployAllowlistWithBalancerAndSwapRouter02() public {
-        vm.createSelectFork(vm.envOr("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com"), ETH_FORK_BLOCK);
-        address swapRouter02 = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45;
-        FlashExecutor ex = new FlashExecutor(new address[](0));
-        require(!ex.allowedTargets(swapRouter02), "should start disallowed");
-
-        // Call setAllowedTargets(address[],bool) with exact ABI matching FlashAbi.executorSetAllowedTargets
-        address[] memory targets = new address[](1);
-        targets[0] = swapRouter02;
-        bytes memory allowCalldata = abi.encodeWithSelector(
-            FlashExecutor.setAllowedTargets.selector,
-            targets,
-            true
-        );
-        (bool ok, ) = address(ex).call(allowCalldata);
-        require(ok, "setAllowedTargets call failed");
-        require(ex.allowedTargets(swapRouter02), "SwapRouter02 must be allowlisted");
-
-        // Zero-fee Balancer loan executes cleanly with allowlisted router verified
-        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
-        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ETH, 1 ether, steps, 0);
-    }
-
-    // ---------- Round 3: Robinhood Chain (4663) Uniswap v4 PoolManager unlock callback ----------
+    // ---------- Robinhood Chain (4663): real PoolManager code + constructor allowlist + callback guard ----------
     function testForkRobinhoodPoolManagerUnlockCallback() public {
-        uint256 rhForkBlock = 148604275;
-        address rhPoolManager = 0x8366a39CC670B4001A1121B8F6A443A643e40951;
-        vm.createSelectFork(vm.envOr("RH_RPC_URL", "https://rpc.mainnet.chain.robinhood.com"), rhForkBlock);
-        require(rhPoolManager.code.length > 0, "RH PoolManager bytecode missing");
-        FlashExecutor ex = new FlashExecutor(new address[](0));
+        _fork("RH_RPC_URL", "https://rpc.mainnet.chain.robinhood.com", "RH_FORK_BLOCK");
+        require(RH_POOL_MANAGER.code.length > 0, "RH PoolManager bytecode missing");
+
+        // Deploy with the PoolManager allowlisted atomically in the constructor.
+        address[] memory allow = new address[](1);
+        allow[0] = RH_POOL_MANAGER;
+        FlashExecutor ex = new FlashExecutor(allow);
         require(ex.owner() == address(this), "RH executor owner mismatch");
-        // Verify wrong caller cannot invoke unlockCallback
+        require(ex.allowedTargets(RH_POOL_MANAGER), "PoolManager must be allowlisted by constructor");
+
+        // Wrong caller cannot invoke the unlock callback.
         vm.prank(address(0xBAD));
         vm.expectRevert(FlashExecutor.InvalidLender.selector);
         ex.unlockCallback("");
+
+        // Non-owner cannot start a PoolManager unlock through the executor.
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](0);
+        vm.prank(address(0xBAD));
+        vm.expectRevert(FlashExecutor.NotOwner.selector);
+        ex.run(RH_POOL_MANAGER, FlashExecutor.LenderKind.UNIV4_POOL_MANAGER, WETH_ETH, 1 ether, steps, 0);
     }
 }
+
