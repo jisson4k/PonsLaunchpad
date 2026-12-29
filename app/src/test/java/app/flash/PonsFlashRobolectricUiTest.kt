@@ -134,8 +134,10 @@ class PonsFlashRobolectricUiTest {
     private fun openImportDialog() {
         openTab("Wallet")
         composeRule.waitUntil(8000) { hasTag("wallet_open_import") }
-        composeRule.onNodeWithTag("wallet_open_import", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("wallet_open_import", useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
+        composeRule.waitUntil(8000) { hasTag("wallet_create_new_button") || hasTag("wallet_import_input") }
     }
 
     @Test
@@ -207,12 +209,15 @@ class PonsFlashRobolectricUiTest {
     fun creatingManyWalletsNeverCrashes() {
         createWallet()
         openImportDialog()
-        composeRule.onNodeWithTag("wallet_create_new_button").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitUntil(8000) { hasTag("wallet_create_new_button") }
+        composeRule.onNodeWithTag("wallet_create_new_button", useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
         closeSeedDialogIfOpen()
         assertAlive("wallet_screen")
         openImportDialog()
-        composeRule.onNodeWithTag("wallet_create_new_button").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.onNodeWithTag("wallet_create_new_button", useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
         closeSeedDialogIfOpen()
         composeRule.waitForIdle()
