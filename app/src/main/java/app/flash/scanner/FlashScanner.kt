@@ -48,9 +48,12 @@ data class ScannerDeps(
  */
 class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
     private val sem = Semaphore(deps.concurrency.coerceAtLeast(1))
-    // KyberSwap's public endpoint answers HTTP 429 when hit in bursts: pace those calls to one every 300 ms.
+    // KyberSwap's public endpoint answers HTTP 429 when hit in bursts: pace those calls to one every 250 ms,
+    // and open a 90 s circuit breaker after two consecutive 429s so one rate-limited venue never slows the scan.
     private val kyberLock = Mutex()
     private var kyberNextAtMs = 0L
+    @Volatile private var kyber429Streak = 0
+    @Volatile private var kyberBlockedUntilMs = 0L
     private val quotesRequested = AtomicInteger(0)
     private val quotesFailed = AtomicInteger(0)
     private val sourceFailures = ConcurrentHashMap<String, String>()
@@ -285,23 +288,23 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
             val (res, err) = when (src.id) {
                 "paraswap" -> quote { deps.aggregators.fetchParaSwapQuote(chain, from, fromDec, to, toDec, amt) }
                 "kyber" -> run {
-                    var attempt = 0
-                    var out: Pair<SwapQuoteResult?, String?>
-                    while (true) {
-                        val r = kyberLock.withLock {
+                    if (System.currentTimeMillis() < kyberBlockedUntilMs) {
+                        null to "KyberSwap circuit open (HTTP 429 backoff)"
+                    } else {
+                        kyberLock.withLock {
                             val waitMs = kyberNextAtMs - System.currentTimeMillis()
                             if (waitMs > 0) delay(waitMs)
-                            kyberNextAtMs = System.currentTimeMillis() + 300
-                            quote { deps.aggregators.fetchKyberQuote(chain, from, to, amt, toDec) }
+                            kyberNextAtMs = System.currentTimeMillis() + 250
+                            val r = quote { deps.aggregators.fetchKyberQuote(chain, from, to, amt, toDec) }
+                            if (r.first == null && r.second?.contains("429") == true) {
+                                kyber429Streak++
+                                if (kyber429Streak >= 2) kyberBlockedUntilMs = System.currentTimeMillis() + 90_000
+                            } else if (r.first != null) {
+                                kyber429Streak = 0
+                            }
+                            r
                         }
-                        if (r.first != null || r.second?.contains("429") != true || attempt >= 2) {
-                            out = r
-                            break
-                        }
-                        attempt++
-                        delay(1500L * attempt)
                     }
-                    out
                 }
                 "1inch" -> quote { deps.aggregators.fetchOneInchQuote(chain, from, to, amt, toDec) }
                 "0x" -> quote { deps.aggregators.fetchZeroExPrice(chain, from, to, amt, toDec) }

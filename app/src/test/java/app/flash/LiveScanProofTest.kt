@@ -44,7 +44,8 @@ class LiveScanProofTest {
     fun liveScanProof() = runBlocking {
         assumeTrue("Set LIVE_SCAN=1 to run the live scan proof", System.getenv("LIVE_SCAN") == "1")
         val seconds = System.getenv("LIVE_SCAN_SECONDS")?.toLongOrNull()?.coerceIn(10L, 3600L) ?: 600L
-        val outDir = File(System.getenv("LIVE_SCAN_OUT") ?: "build/scan-proof").apply { mkdirs() }
+        val rawOut = System.getenv("LIVE_SCAN_OUT") ?: "build/scan-proof"
+        val outDir = (if (File(rawOut).isAbsolute) File(rawOut) else File(repoRoot(), rawOut)).apply { mkdirs() }
         val windowMs = seconds * 1000L
         val start = System.currentTimeMillis()
         val end = start + windowMs
@@ -71,7 +72,7 @@ class LiveScanProofTest {
                 prices = prices,
                 rpcUrlFor = rpcUrlFor,
                 apiKeys = apiKeys,
-                concurrency = 6
+                concurrency = 10
             )
         )
         val baseline = BaselineScanner(aggregators, evmRpc, solRpc, prices, rpcUrlFor)
@@ -130,6 +131,10 @@ class LiveScanProofTest {
                     baselineCycles += cyc
                     cyc.opps.filter { it.isGreen }.forEach { baselineGreens["${it.chainId}_${it.pair}"] = it }
                     println("BASELINE cycle=$cycle durationMs=${cyc.durationMs} opps=${cyc.opps.size} greens=${cyc.opps.count { it.isGreen }} errors=${cyc.errors.size}")
+                    // Pace the baseline (one full cycle about every 8 s) so its public-API traffic does not
+                    // rate-limit the shared hosts for the scanner; back off much longer after quote errors.
+                    val pause = if (cyc.errors.size >= 3) 30_000L else 8_000L
+                    if (System.currentTimeMillis() + pause < end) kotlinx.coroutines.delay(pause)
                 }
             }
             scanJob.await()
@@ -265,5 +270,15 @@ class LiveScanProofTest {
         appendLine("## Notes and errors (last cycle)")
         scanCycles.lastOrNull()?.errors?.forEach { appendLine("- ERROR: $it") }
         scanCycles.lastOrNull()?.notes?.forEach { appendLine("- NOTE: $it") }
+    }
+
+    /** Repo root (the folder with settings.gradle.kts); Gradle runs tests with the module dir as user.dir. */
+    private fun repoRoot(): File {
+        var dir: File? = File("").absoluteFile
+        while (dir != null) {
+            if (File(dir, "settings.gradle.kts").isFile) return dir
+            dir = dir.parentFile
+        }
+        return File("").absoluteFile
     }
 }

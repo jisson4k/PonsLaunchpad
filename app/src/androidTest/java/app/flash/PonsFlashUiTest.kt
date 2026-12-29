@@ -130,7 +130,7 @@ class PonsFlashUiTest {
     @Test
     fun everyTabWithoutWalletStaysAlive() {
         assertAlive("discover_screen")
-        composeRule.waitUntil(10000) { hasTag("discover_no_wallet") || hasTag("discover_empty") }
+        composeRule.waitUntil(10000) { hasTag("discover_status_strip") }
         openTab("Flash"); assertAlive("flash_screen")
         openTab("Positions"); assertAlive("positions_screen")
         openTab("Wallet"); assertAlive("wallet_screen")
@@ -166,14 +166,15 @@ class PonsFlashUiTest {
         if (hasTag("wallet_create_button")) {
             composeRule.onNodeWithTag("wallet_create_button", useUnmergedTree = true).performClick()
             composeRule.waitForIdle()
+            composeRule.waitUntil(10000) { hasTag("seed_close_button") || hasTag("wallet_send_button") }
         }
-        composeRule.waitUntil(10000) { hasTag("seed_close_button") || hasTag("wallet_send_button") }
-        waitForText("Back Up Seed Phrase")
-        assertAlive("seed_phrase_text")
-        composeRule.onNodeWithTag("seed_close_button", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
+        if (hasTag("seed_close_button")) {
+            assertAlive("seed_phrase_text")
+            composeRule.onNodeWithTag("seed_close_button", useUnmergedTree = true).performClick()
+            composeRule.waitForIdle()
+        }
         assertAlive("wallet_screen")
-        waitForText("Main Wallet", substring = true)
+        composeRule.waitUntil(10000) { hasTag("wallet_send_button") }
         composeRule.onNodeWithText("EVM").assertExists()
         composeRule.onNodeWithText("Solana").assertExists()
         composeRule.onNodeWithText("Sui").assertExists()

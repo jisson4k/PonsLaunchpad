@@ -154,7 +154,12 @@ private fun WalletsPage(state: FlashUiState, viewModel: FlashViewModel) {
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                             )
                         }
-                        TextButton(text = "Open", onClick = { viewModel.setSettingsPage(SettingsPage.WALLET_DETAIL, w.id) }, modifier = Modifier.testTag("wallet_open_${w.id}"))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (w.id != state.activeWallet?.id) {
+                                TextButton(text = "Make active", onClick = { viewModel.switchWallet(w.id) }, modifier = Modifier.testTag("wallet_make_active"))
+                            }
+                            TextButton(text = "Open", onClick = { viewModel.setSettingsPage(SettingsPage.WALLET_DETAIL, w.id) }, modifier = Modifier.testTag("wallet_open_${w.id}"))
+                        }
                     }
                 }
             }

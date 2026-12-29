@@ -552,7 +552,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.wallets.none { it.id == walletId }) return
         launchSafe {
             prefs.saveWallets(_uiState.value.wallets, walletId)
-            _uiState.update { it.copy(activeWalletId = walletId, revealedSeedWords = null) }
+            val name = _uiState.value.wallets.firstOrNull { it.id == walletId }?.nickname.orEmpty()
+            _uiState.update { it.copy(activeWalletId = walletId, revealedSeedWords = null, walletEditMessage = "Active wallet is now $name") }
             refreshBalances()
             refreshPositions()
         }

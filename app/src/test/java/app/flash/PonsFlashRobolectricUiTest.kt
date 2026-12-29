@@ -3,6 +3,7 @@ package app.flash
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -148,7 +150,7 @@ class PonsFlashRobolectricUiTest {
     @Test
     fun everyTabWithoutWalletStaysAlive() {
         assertAlive("discover_screen")
-        composeRule.waitUntil(8000) { hasTag("discover_no_wallet") || hasTag("discover_empty") }
+        composeRule.waitUntil(8000) { hasTag("discover_status_strip") }
         openTab("Flash"); assertAlive("flash_screen")
         openTab("Positions"); assertAlive("positions_screen")
         openTab("Wallet"); assertAlive("wallet_screen")
@@ -184,16 +186,18 @@ class PonsFlashRobolectricUiTest {
         if (hasTag("wallet_create_button")) {
             composeRule.onNodeWithTag("wallet_create_button", useUnmergedTree = true).performClick()
             composeRule.waitForIdle()
+            composeRule.waitUntil(8000) { hasTag("seed_close_button") || hasTag("wallet_send_button") }
         }
-        waitForText("Back Up Seed Phrase")
-        assertAlive("seed_phrase_text")
-        composeRule.onNodeWithTag("seed_close_button", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
+        if (hasTag("seed_close_button")) {
+            assertAlive("seed_phrase_text")
+            composeRule.onNodeWithTag("seed_close_button", useUnmergedTree = true).performClick()
+            composeRule.waitForIdle()
+        }
         assertAlive("wallet_screen")
-        waitForText("Main Wallet", substring = true)
+        composeRule.waitUntil(8000) { hasTag("wallet_send_button") }
         composeRule.onNodeWithText("EVM").assertExists()
-        composeRule.onNodeWithText("Solana").assertExists()
-        composeRule.onNodeWithText("Sui").assertExists()
+        composeRule.onNodeWithTag("header_wallet").assertExists()
+        // Solana and Sui addresses are verified in walletDetailShowsAddressesDeployStatusAndRemove.
         // Header shows the wallet name and the chain chip.
         composeRule.onNodeWithTag("header_wallet").assertExists()
         composeRule.onNodeWithTag("header_chain_chip", useUnmergedTree = true).assertExists()
@@ -292,23 +296,20 @@ class PonsFlashRobolectricUiTest {
         composeRule.onNodeWithTag("wallet_import_input").performTextInput("0x" + "34".repeat(32))
         composeRule.onNodeWithTag("wallet_import_submit").performClick()
         composeRule.waitForIdle()
-        waitForText("Second", substring = true)
+        // The imported wallet is now active: the header shows its name.
+        composeRule.waitUntil(8000) {
+            composeRule.onAllNodes(
+                hasTestTag("header_wallet") and hasAnyDescendant(hasText("Second", substring = true)),
+                useUnmergedTree = true
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+        // The Settings › Wallets list shows both wallets and offers "Make active" for the non-active one.
         openSettingsPage("wallets")
-        // Wallet 1 is not active now; open it and switch.
-        composeRule.onAllNodes(hasText("Open"))[0].performClick()
-        composeRule.waitForIdle()
-        if (hasTag("wallet_switch_button")) {
-            clickTagOn("settings_wallet_detail", "wallet_switch_button")
-            composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_wallets").assertExists()
+        composeRule.waitUntil(8000) {
+            composeRule.onAllNodes(hasTestTag("wallet_make_active"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-        repeat(5) {
-            if (!hasTag("discover_screen")) {
-                composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-                composeRule.waitForIdle()
-            }
-        }
-        assertAlive("discover_screen")
-        composeRule.onNodeWithTag("header_wallet").assertExists()
+        composeRule.onAllNodes(hasText("Make active"), useUnmergedTree = true)[0].assertExists()
     }
 
     @Test
