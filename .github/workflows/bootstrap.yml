@@ -29,12 +29,14 @@ jobs:
           curl -fsSL --retry 5 --retry-delay 3 "$BUNDLE_URL" -o /tmp/pons.bundle.enc
           echo "$BUNDLE_SHA256  /tmp/pons.bundle.enc" | sha256sum -c -
           openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:"$BUNDLE_PASS" -in /tmp/pons.bundle.enc -out /tmp/pons.bundle
+          git fetch origin
           git fetch /tmp/pons.bundle 'refs/heads/pons-flash:refs/remotes/bundle/pons-flash'
           git checkout -B pons-flash refs/remotes/bundle/pons-flash
           # This job's GITHUB_TOKEN has no workflows permission: keep the currently published workflow files.
           git checkout origin/pons-flash -- .github/workflows/ci.yml .github/workflows/bootstrap.yml
+          git reset origin/pons-flash
           git add -A
-          git status --short | head -60
+          git status --short | head -70
           git -c user.name="Pons Flash Bot" -c user.email="ponsflash@local" commit -m "Round 4: fix crashes, finish features, strip junk, R8, tests and CI"
           git log --oneline -3
           git push origin pons-flash
