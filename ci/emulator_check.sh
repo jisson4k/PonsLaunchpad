@@ -165,23 +165,21 @@ walk_dropdown() {
   echo "Dropdown '$title': picked $count item(s)"
 }
 
-# pick_dropdown_first_row <title> <shot-prefix>: re-selects the first (current) item of a dropdown, e.g. to go
-# back to Ethereum after walking the chain list, so the lender dropdown is enabled again.
+# pick_dropdown_first_row <title> <shot-prefix>: re-selects the first item of a dropdown (e.g. Ethereum in the chain
+# list after walking the chains) so the next dropdown has selectable items.
 pick_dropdown_first_row() {
   local title="$1" prefix="$2"
   tap_label "$title" "${prefix}_reset_open" || return 0
   local rows
   rows=$($UI rows "$OUT/${prefix}_reset_open.png" 2>/dev/null)
-  local x y1 y2
+  local x first
   x=$(echo "$rows" | sed -n '1p' | cut -d' ' -f1)
-  y1=$(echo "$rows" | sed -n '1p' | cut -d' ' -f2)
-  y2=$(echo "$rows" | sed -n '2p' | cut -d' ' -f2)
-  if [ -z "${x:-}" ] || [ -z "${y1:-}" ] || [ -z "${y2:-}" ]; then
+  first=$(echo "$rows" | sed -n '1p' | cut -d' ' -f2)
+  if [ -z "${x:-}" ] || [ -z "${first:-}" ]; then
     echo "RESET DROPDOWN: no rows for '$title'"
     fail=1
     return 0
   fi
-  local first=$((2 * y1 - y2))
   adb shell input tap "$x" "$first" </dev/null
   sleep 3
   shot "${prefix}_reset_first"
@@ -222,8 +220,6 @@ walk_dropdown "Chain" "20_dropdown_chain"
 pick_dropdown_first_row "Chain" "20_dropdown_chain"
 walk_dropdown "Strategy" "21_dropdown_strategy"
 walk_dropdown "Flash Lender" "22_dropdown_lender"
-pick_dropdown_first_row "Chain" "20_dropdown_chain_again"
-walk_dropdown "Flash Lender" "22_dropdown_lender_eth"
 pull_refresh "23_flash_pull_refresh"
 
 # --- Phase 5: Settings with wallet ---

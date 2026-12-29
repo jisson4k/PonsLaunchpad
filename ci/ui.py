@@ -170,7 +170,8 @@ def cmd_rows(path):
     lo, hi = x0 + 70, max(x0 + 71, x1 - 40)
     bands = []
     for y in range(y0, y1 + 1):
-        dark = [x for x in range(lo, hi) if g[y * w + x] < 110]
+        # < 150 catches both normal (dark) rows and the currently selected row, which is drawn in blue (luma ~120).
+        dark = [x for x in range(lo, hi) if g[y * w + x] < 150]
         if len(dark) > 12 and dark[-1] - dark[0] > 40:
             if bands and y - bands[-1][1] <= 10:
                 bands[-1][1] = y
