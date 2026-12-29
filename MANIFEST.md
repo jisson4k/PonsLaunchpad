@@ -1,6 +1,6 @@
-# Pons Flash — Project Manifest (Round 4)
+# Pons Flash — Project Manifest (Round 5)
 
-Generated: `2026-12-29T07:47:48Z`  
+Generated: `2026-12-29T07:53:58Z`  
 Excludes build outputs (`build/`), `.gradle/`, `.aistudio/`, binary images/jars/keystores, `MANIFEST.md`, and `BUILD_STAMP.txt`.
 
 **Files:** 82 | **Total lines:** 13419
@@ -10,7 +10,7 @@ Excludes build outputs (`build/`), `.gradle/`, `.aistudio/`, binary images/jars/
 | `.github/workflows/ci.yml` | 232 |
 | `.gitignore` | 21 |
 | `ADDRESSES.md` | 89 |
-| `CHANGELOG.md` | 32 |
+| `CHANGELOG.md` | 31 |
 | `HANDOFF.md` | 32 |
 | `README.md` | 22 |
 | `TEST_REPORT.md` | 72 |
