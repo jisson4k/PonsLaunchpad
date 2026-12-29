@@ -1,6 +1,8 @@
 package app.flash.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -220,8 +222,13 @@ private fun WalletDetailPage(state: FlashUiState, viewModel: FlashViewModel) {
         return
     }
     var nameText by remember(wallet.id, wallet.nickname) { mutableStateOf(wallet.nickname) }
-    PageColumn("settings_wallet_detail") {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // A plain scrollable column (not a lazy list): every address row, deploy line and button is always composed,
+    // so accessibility services and UI tests see all of them without scrolling first.
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("settings_wallet_detail").padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        run {
             MessageLine(state)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextField(value = nameText, onValueChange = { nameText = it }, label = "Wallet name", modifier = Modifier.weight(1f).testTag("wallet_name_input"))

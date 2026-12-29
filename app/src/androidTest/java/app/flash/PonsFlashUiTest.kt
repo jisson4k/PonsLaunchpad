@@ -259,7 +259,9 @@ class PonsFlashUiTest {
         assertAlive("settings_wallet_detail")
         composeRule.waitUntil(10000) { hasTag("wallet_addr_evm") }
         assertAlive("wallet_addr_evm")
+        composeRule.waitUntil(10000) { hasTag("wallet_addr_sol") }
         assertAlive("wallet_addr_sol")
+        composeRule.waitUntil(10000) { hasTag("wallet_addr_sui") }
         assertAlive("wallet_addr_sui")
         waitForText("No contract needed", substring = true)
         waitForText("Not deployed", substring = true)
