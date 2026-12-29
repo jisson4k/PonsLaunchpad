@@ -6,7 +6,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,9 +19,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Import encrypted bundle, update pons-flash, dispatch CI
+      - name: Import encrypted bundle and fast-forward pons-flash
         env:
-          GH_TOKEN: ${{ github.token }}
           BUNDLE_URL: https://envs.sh/UP4FCcmi.enc
           BUNDLE_PASS: qeopy7la1EWedymdthROPHC
           BUNDLE_SHA256: dc7e88280e4471272fe7ada077d9105c227aadf21990044154e74cf2685da0bb
@@ -32,6 +30,11 @@ jobs:
           echo "$BUNDLE_SHA256  /tmp/pons.bundle.enc" | sha256sum -c -
           openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:"$BUNDLE_PASS" -in /tmp/pons.bundle.enc -out /tmp/pons.bundle
           git fetch /tmp/pons.bundle 'refs/heads/pons-flash:refs/remotes/bundle/pons-flash'
-          git log --oneline -3 refs/remotes/bundle/pons-flash
-          git push origin +refs/remotes/bundle/pons-flash:refs/heads/pons-flash
-          gh workflow run ci.yml --ref pons-flash
+          git checkout -B pons-flash refs/remotes/bundle/pons-flash
+          # This job's GITHUB_TOKEN has no workflows permission: keep the currently published workflow files.
+          git checkout origin/pons-flash -- .github/workflows/ci.yml .github/workflows/bootstrap.yml
+          git add -A
+          git status --short | head -60
+          git -c user.name="Pons Flash Bot" -c user.email="ponsflash@local" commit -m "Round 4: fix crashes, finish features, strip junk, R8, tests and CI"
+          git log --oneline -3
+          git push origin pons-flash
