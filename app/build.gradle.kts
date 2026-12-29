@@ -33,8 +33,10 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = true
-      isShrinkResources = true
+      // -PpreR8 builds the same release code without R8 to measure the size baseline (see ci.yml).
+      val preR8 = providers.gradleProperty("preR8").isPresent
+      isMinifyEnabled = !preR8
+      isShrinkResources = !preR8
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       if (System.getenv("KEYSTORE_PATH") != null) {
         signingConfig = signingConfigs.getByName("release")
