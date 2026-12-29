@@ -35,4 +35,4 @@
 -keepclassmembers enum * { *; }
 
 # Compose runtime keeps what it needs; keep our ViewModel constructors/signatures.
--keep class com.nabil.ponslauncher.** { *; }
+-keep class app.flash.** { *; }

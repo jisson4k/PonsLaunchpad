@@ -3,7 +3,7 @@
 # Fresh install -> every tab + Settings before and after creating a wallet -> every dropdown opened and
 # every item picked -> pull to refresh -> screenshots + UI dumps -> fail on FATAL EXCEPTION, ANR or a missing tab.
 set -u
-PKG=com.nabil.ponsflash
+PKG=app.flash
 OUT=device-out
 mkdir -p "$OUT"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -36,8 +36,8 @@ adb logcat -c
 adb shell svc power stayon true >/dev/null 2>&1 || true
 adb uninstall "$PKG" >/dev/null 2>&1 || true
 adb install -r "$APK" || { echo "INSTALL FAILED: $APK"; exit 1; }
-# The activity class lives in the namespace package (com.nabil.ponslauncher.MainActivity),
-# while the app id is com.nabil.ponsflash, so ask the package manager for the real launcher component.
+# The activity class lives in the namespace package (app.flash.MainActivity),
+# while the app id is app.flash, so ask the package manager for the real launcher component.
 COMPONENT=""
 for i in $(seq 1 20); do
   COMPONENT=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | grep "$PKG/" | tail -1)
@@ -45,7 +45,7 @@ for i in $(seq 1 20); do
   sleep 2
 done
 if [ -z "$COMPONENT" ]; then
-  COMPONENT="$PKG/com.nabil.ponslauncher.MainActivity"
+  COMPONENT="$PKG/app.flash.IconNavy"
 fi
 echo "Launcher component: $COMPONENT" | tee -a "$OUT/launch.log"
 adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
@@ -200,7 +200,7 @@ sleep 2
 tap_label "Wallet" "07_wallet_before_create" || true
 tap_label "Create Wallet" "08_wallet_after_create" || true
 dump_ui "08_check"
-if grep -qi "Back Up Seed Phrase" "$OUT/ui_08_check.xml"; then
+if grep -qiE "Seed phrase backup|Back Up Seed Phrase" "$OUT/ui_08_check.xml"; then
   tap_label "Close" "09_wallet_seed_closed" || true
 fi
 shot "09_wallet_with_addresses"
@@ -222,10 +222,52 @@ walk_dropdown "Strategy" "21_dropdown_strategy"
 walk_dropdown "Flash Lender" "22_dropdown_lender"
 pull_refresh "23_flash_pull_refresh"
 
-# --- Phase 5: Settings with wallet ---
+# --- Phase 5: Settings with wallet: every category card, wallet detail, icon switch ---
+back_to_tabs() {
+  local i
+  for i in 1 2 3 4 5; do
+    dump_ui "back_probe"
+    if grep -qE 'text="Activity"' "$OUT/ui_back_probe.xml" 2>/dev/null; then
+      return 0
+    fi
+    adb shell input keyevent KEYCODE_BACK
+    sleep 2
+  done
+  check_alive "back_to_tabs" || true
+}
+
 tap_label "Settings" "30_wallet_settings" || true
+tap_label "Chains" "30a_settings_chains" || true
+back_to_tabs
+tap_label "Settings" "30b_settings_reopen" || true
+tap_label "Lenders and DEX sources" "30c_settings_lenders" || true
+back_to_tabs
+tap_label "Settings" "30d_settings_reopen" || true
+tap_label "API keys" "30e_settings_api_keys" || true
+back_to_tabs
+tap_label "Settings" "30f_settings_reopen" || true
+tap_label "Contracts and Deploy" "30g_settings_contracts" || true
+back_to_tabs
+tap_label "Settings" "30h_settings_reopen" || true
+tap_label "App icon" "30i_settings_app_icon" || true
+tap_label "Silver" "30j_app_icon_silver" || true
 adb shell input keyevent KEYCODE_BACK
 sleep 2
+check_alive "app_icon_switch" || true
+back_to_tabs
+tap_label "Settings" "30k_settings_reopen" || true
+tap_label "Appearance" "30l_settings_appearance" || true
+back_to_tabs
+tap_label "Settings" "30m_settings_reopen" || true
+tap_label "Diagnostics" "30n_settings_diagnostics" || true
+back_to_tabs
+tap_label "Settings" "30o_settings_reopen" || true
+tap_label "Wallets" "30p_settings_wallets" || true
+tap_label "Open" "30q_wallet_detail" || true
+back_to_tabs
+tap_label "Settings" "30r_settings_reopen" || true
+tap_label "About" "30s_settings_about" || true
+back_to_tabs
 
 # --- Result checks ---
 adb logcat -d > "$OUT/logcat.txt"

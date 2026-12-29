@@ -70,6 +70,16 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Gradle dependencies and Robolectric android-all jars
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            app/build/robolectric-jars
+          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-robolectric-${{ runner.os }}-
       - uses: actions/download-artifact@v4
         with:
           name: flash-executor
@@ -135,34 +145,34 @@ jobs:
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon -PpreR8 assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon -PpreR8 assembleRelease
           mkdir -p out
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
-          cp "$APK" out/PonsFlash-v2.0.0-nor8.apk
-          ls -l out/PonsFlash-v2.0.0-nor8.apk
+          cp "$APK" out/Flash-v1.1.0-nor8.apk
+          ls -l out/Flash-v1.1.0-nor8.apk
       - name: Assemble signed release APK (R8 on)
         run: |
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
       - name: Verify signature, report APK sizes and rename APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/PonsFlash-v2.0.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.1.0-debug.apk
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
           BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
-          cp "$APK" out/PonsFlash-v2.0.0.apk
+          cp "$APK" out/Flash-v1.1.0.apk
           ls -l out/*.apk
-          { echo "debug APK bytes: $(wc -c < out/PonsFlash-v2.0.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/PonsFlash-v2.0.0.apk)"; echo "unminified release bytes: $(wc -c < out/PonsFlash-v2.0.0-nor8.apk)"; } | tee apk-sizes.txt
+          { echo "debug APK bytes: $(wc -c < out/Flash-v1.1.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.1.0.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.1.0-nor8.apk)"; } | tee apk-sizes.txt
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk
-          path: out/PonsFlash-v2.0.0-debug.apk
+          path: out/Flash-v1.1.0-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-apk
           path: |
-            out/PonsFlash-v2.0.0.apk
-            out/PonsFlash-v2.0.0-nor8.apk
+            out/Flash-v1.1.0.apk
+            out/Flash-v1.1.0-nor8.apk
             apk-sizes.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -178,6 +188,54 @@ jobs:
             app/build/reports/lint-results-debug.xml
             app/build/reports/lint-results-debug.txt
 
+  live-scan:
+    name: Live scan proof (10 min, live endpoints, vs round-4 baseline)
+    needs: contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Gradle dependencies and Robolectric android-all jars
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            app/build/robolectric-jars
+          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-robolectric-${{ runner.os }}-
+      - name: Run real scanner for 10 minutes against live endpoints (never fails on a quiet market)
+        continue-on-error: true
+        env:
+          LIVE_SCAN: "1"
+          LIVE_SCAN_SECONDS: "600"
+          LIVE_SCAN_OUT: scan-proof
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.LiveScanProofTest' || echo "live scan gradle step returned non-zero (see artifacts)"
+      - name: Publish scan proof summary
+        if: always()
+        run: |
+          if [ -f scan-proof/summary.md ]; then
+            cat scan-proof/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No scan-proof/summary.md produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scan-proof
+          path: |
+            scan-proof/
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/
+
   emulator:
     name: Emulator check (signed release APK) + Compose UI tests (API 30)
     needs: build
@@ -190,6 +248,16 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Gradle dependencies and Robolectric android-all jars
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            app/build/robolectric-jars
+          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-robolectric-${{ runner.os }}-
       - uses: actions/download-artifact@v4
         with:
           name: release-apk
@@ -214,7 +282,7 @@ jobs:
             app/build/reports/androidTests/
 
   release:
-    name: GitHub Release flash-v1.0.0 (pons-flash, [release] commit or manual)
+    name: GitHub Release flash-v1.1.0 (pons-flash, [release] commit or manual)
     if: github.ref == 'refs/heads/pons-flash' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
     needs: [build, emulator]
     runs-on: ubuntu-latest
@@ -223,13 +291,13 @@ jobs:
         with:
           name: release-apk
           path: release-apk
-      - name: Create test release flash-v1.0.0 (prerelease, not Latest)
+      - name: Create test release flash-v1.1.0 (prerelease, not Latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -R release-apk
-          cp "$(find release-apk -name PonsFlash-v2.0.0.apk | head -1)" Flash-v1.0.0.apk
-          gh release create flash-v1.0.0 Flash-v1.0.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          cp "$(find release-apk -name Flash-v1.1.0.apk | head -1)" Flash-v1.1.0.apk
+          gh release create flash-v1.1.0 Flash-v1.1.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "Flash v1.0.0 (test build)" \
-            --notes "Flash v1.0.0 test build from branch pons-flash (package com.nabil.ponsflash, versionName 2.0.0, versionCode 5). Contracts fork-tested, unit-tested, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+            --title "Flash v1.1.0" \
+            --notes "Flash v1.1.0 test build from branch pons-flash (package app.flash, versionName 1.1.0, versionCode 6). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."

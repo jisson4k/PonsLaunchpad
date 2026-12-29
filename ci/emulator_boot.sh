@@ -58,7 +58,7 @@ bash ci/emulator_check.sh > device-out/emulator_check.log 2>&1
 walk=$?
 tail -40 device-out/emulator_check.log
 echo "emulator_check exit=$walk" | tee -a device-out/boot.txt
-adb uninstall com.nabil.ponsflash >/dev/null 2>&1 || true
+adb uninstall app.flash >/dev/null 2>&1 || true
 ./gradlew --no-daemon connectedDebugAndroidTest > device-out/connected_test.log 2>&1
 tests=$?
 echo "connectedDebugAndroidTest exit=$tests" | tee -a device-out/boot.txt
