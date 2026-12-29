@@ -54,6 +54,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
     private var kyberNextAtMs = 0L
     @Volatile private var kyber429Streak = 0
     @Volatile private var kyberBlockedUntilMs = 0L
+    // ParaSwap's public endpoint also answers HTTP 429 when its burst allowance is spent: pace those calls
+    // to one every 120 ms and open a 60 s circuit breaker after three consecutive 429s.
+    private val paraswapLock = Mutex()
+    private var paraswapNextAtMs = 0L
+    @Volatile private var paraswap429Streak = 0
+    @Volatile private var paraswapBlockedUntilMs = 0L
     private val quotesRequested = AtomicInteger(0)
     private val quotesFailed = AtomicInteger(0)
     private val sourceFailures = ConcurrentHashMap<String, String>()
@@ -286,7 +292,25 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
 
         suspend fun q(src: EvmQuoteSource, from: String, fromDec: Int, to: String, toDec: Int, amt: BigInteger): SwapQuoteResult? {
             val (res, err) = when (src.id) {
-                "paraswap" -> quote { deps.aggregators.fetchParaSwapQuote(chain, from, fromDec, to, toDec, amt) }
+                "paraswap" -> run {
+                    if (System.currentTimeMillis() < paraswapBlockedUntilMs) {
+                        null to "ParaSwap circuit open (HTTP 429 backoff)"
+                    } else {
+                        paraswapLock.withLock {
+                            val waitMs = paraswapNextAtMs - System.currentTimeMillis()
+                            if (waitMs > 0) delay(waitMs)
+                            paraswapNextAtMs = System.currentTimeMillis() + 120
+                            val r = quote { deps.aggregators.fetchParaSwapQuote(chain, from, fromDec, to, toDec, amt) }
+                            if (r.first == null && r.second?.contains("429") == true) {
+                                paraswap429Streak++
+                                if (paraswap429Streak >= 3) paraswapBlockedUntilMs = System.currentTimeMillis() + 60_000
+                            } else if (r.first != null) {
+                                paraswap429Streak = 0
+                            }
+                            r
+                        }
+                    }
+                }
                 "kyber" -> run {
                     if (System.currentTimeMillis() < kyberBlockedUntilMs) {
                         null to "KyberSwap circuit open (HTTP 429 backoff)"

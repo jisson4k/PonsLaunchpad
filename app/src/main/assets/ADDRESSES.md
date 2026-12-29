@@ -1,4 +1,4 @@
-# Pons Flash — Live-Verified Addresses (Round 4, 2026-12-28)
+# Flash — Live-Verified Addresses (Round 5, 2026-12-29)
 
 Every enabled address below was queried directly against the live RPC or GraphQL endpoint. Unverified or unavailable items remain disabled with the exact reason.
 
@@ -40,6 +40,23 @@ Locally, with no env set, the tests fork at the latest block. All 16 Foundry tes
 | Robinhood (4663) | StateView | `0xF3334192D15450CdD385c8B70e03f9A6bD9E673b` | 3,531 B | Verified live |
 | Robinhood (4663) | Permit2 | `0x000000000022D473030F116dDEE9F6B43aC78BA3` | 9,152 B | Verified live |
 
+## Round 5 — Live Scanner Endpoints (queried live on 2026-12-29)
+
+No new on-chain contract address was added in Round 5; the contract set is the Round 4 set above (re-verified by the 16 Foundry tests in this round's CI run). The scanner calls only these quote and fee endpoints, and the live-scan proof (`LiveScanProofTest`, CI job "Live scan proof") exercises them against the live hosts for 10 minutes:
+
+| Purpose | Endpoint | Auth | Verified live 2026-12-29 |
+|---|---|---|---|
+| EVM round-trip quotes | `GET https://api.paraswap.io/prices/?srcToken=…&destToken=…&amount=…&srcDecimals=…&destDecimals=…&side=SELL&network=<chainId>` | none | Yes — net-positive WETH/USDC round trips on Ethereum and Base (see TEST_REPORT.md); HTTP 429 only under burst load, retried and paced in the baseline |
+| EVM cross-venue quotes | `GET https://aggregator-api.kyberswap.com/<chain>/api/v1/routes?tokenIn=…&tokenOut=…&amountIn=…` | none | Yes — quotes returned; after two consecutive HTTP 429 the scanner opens a 90 s circuit breaker and marks the venue "KyberSwap circuit open (HTTP 429 backoff)" |
+| 1inch quotes | `GET https://api.1inch.com/swap/v6.1/<chainId>/quote?src=…&dst=…&amount=…` | `Authorization: Bearer <1inch key>` | Only with a user key; without a key the venue is skipped (not called anonymously) |
+| 0x quotes | `GET https://api.0x.org/swap/allowance-holder/price?chainId=…&sellToken=…&buyToken=…&sellAmount=…` | `0x-api-key` + `0x-version: v2` | Only with a user key; skipped without a key |
+| Solana round-trip quotes | `GET https://lite-api.jup.ag/swap/v1/quote?inputMint=…&outputMint=…&amount=…&slippageBps=…` (with a Jupiter key: `https://api.jup.ag/swap/v1/quote` + `x-api-key`) | none / Jupiter key | Yes — SOL/USDC quoted in the proof window |
+| EVM gas | `eth_gasPrice` on each enabled chain's RPC | none | Yes |
+| Solana priority fee | `getRecentPrioritizationFees` on `https://api.mainnet-beta.solana.com` | none | Yes |
+| Lending liquidity cap | `balanceOf(aToken)` / `balanceOf(pool)` via `eth_call` | none | Yes — Aave V3 and Spark use the aToken balance (the pool contract itself holds no tokens) |
+
+Round-4 baseline for the benchmark is the round-4 scanner logic ported verbatim into `app/src/test/java/app/flash/scanner/BaselineScanner.kt` (test-only; it never ships in the APK).
+
 ## Round 3 Live APIs, Event Topics & Instruction Encoders (2026-12-28)
 
 ### Lending & Liquidation Discovery
@@ -80,10 +97,10 @@ Locally, with no env set, the tests fork at the latest block. All 16 Foundry tes
 |---|---|
 | Euler V2 (Ethereum) | Dynamic per-vault factory; no single canonical pool address verified. |
 | Navi Lending (Sui) | Sui GraphQL returned `null` for `0xd899cf7d2b5db716bd2cf55599fb0d5ee38a3061e7b6bb6eebf73fa5bc4c815`. |
-| Pons v3 buy/sell on Robinhood Chain (getLaunchedToken / hook quote) | Port of `crypto/TradeEngine.kt` and the Trade screen from `main` was not completed in this round. The Holdings `Trade` action stays visible and reports `Trading not supported for <SYM> yet (Pons v3 buy/sell is not enabled in this build).` |
+| Pons v3 buy/sell on Robinhood Chain (getLaunchedToken / hook quote) | Port of `crypto/TradeEngine.kt` and the Trade screen from `main` was not completed in the round-5 time budget. The Holdings `Trade` action stays visible and reports `Trading not supported for <SYM> yet (Pons v3 buy/sell is not enabled in this build).` |
 | SPL token send with ATA creation | Token-account creation + transfer transaction is not verified end-to-end on mainnet. The Send dialog states this and only enables native SOL and EVM assets. |
-| Sui send (SUI / any coin) and Sui swap PTBs | Sui PTB BCS signing is not verified end-to-end. The Send dialog states this; the swap engine returns `Sui swap PTB execution is not enabled yet`. |
-| Solana Kamino/MarginFi & Sui DeepBook/Scallop live flash tx broadcast | Verified Anchor discriminators, Move specs, BCS encoders and signer-beneficiary plans are implemented and unit-tested, but full live transaction assembly (reserve accounts, address lookup tables, Sui gas coin objects) is not wired yet. |
-| Odos aggregator | Returned HTTP 530 during earlier live endpoint verification; omitted from active calls. |
-| API key "wired" flags | Helius (Solana RPC), Alchemy (EVM RPC), QuickNode URL and Custom RPC are used by the RPC resolver. Jupiter, 1inch, 0x, Odos and Birdeye keys are stored encrypted (masked, backup-excluded) but the quote clients still call public endpoints until those providers' authenticated endpoints are verified. |
+| Sui send (SUI / any coin), Sui swap PTBs and the Sui scan | Not verified end-to-end in the round-5 time budget; no verified public Sui DEX quote endpoint is wired. The Send dialog states this; the swap engine returns `Sui swap PTB execution is not enabled yet`; Discover shows "Sui scan is off" with the reason. |
+| Solana Kamino/MarginFi & Sui DeepBook/Scallop live flash tx broadcast | Verified Anchor discriminators, Move specs, BCS encoders and signer-beneficiary plans are implemented and unit-tested, but full live transaction assembly (reserve accounts, address lookup tables, Sui gas coin objects) is not wired yet (round-5 time budget). |
+| Odos aggregator | Hosted API shut down on 30 July 2026 (HTTP 530 in earlier verification); the key entry is stored only and is never called. |
+| API key "wired" flags | Wired: Jupiter and 1inch and 0x (quote clients send the key when set), Helius (Solana RPC), Alchemy (EVM RPC), QuickNode URL and Custom RPC (RPC resolver). Stored only, never called: Odos (hosted API shut down 30 July 2026), Birdeye (no quote endpoint wired). Each row shows its mode (keyed / public endpoint / stored only). |
 | Solana direct Jupiter execution | Implemented (quote → swap tx → sign → simulate → send) through the public Jupiter lite API, gated on a seed-phrase wallet; not exercised in the offline emulator run. |

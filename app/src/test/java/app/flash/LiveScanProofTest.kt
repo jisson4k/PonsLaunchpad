@@ -115,6 +115,10 @@ class LiveScanProofTest {
                             (res.deals.maxByOrNull { it.best.netProfitUsd }?.let { "${it.chainName} ${it.pairLabel} ${ScanSizes.format(it.best.sizeUsd)} net ${fmt(it.best.netProfitUsd)} via ${it.best.routeLabel}" } ?: "none") +
                             if (res.errors.isNotEmpty()) " errors=${res.errors.joinToString(" | ")}" else ""
                     )
+                    // Keep the proof loop at most one cycle every 12 s (the app's default refresh period),
+                    // so the public quote hosts are not hammered when a cycle finishes in under a second.
+                    val pause = (12_000L - res.durationMs).coerceAtLeast(0L)
+                    if (System.currentTimeMillis() + pause < end) kotlinx.coroutines.delay(pause)
                 }
             }
             val baselineJob = async(Dispatchers.IO) {
@@ -133,7 +137,7 @@ class LiveScanProofTest {
                     println("BASELINE cycle=$cycle durationMs=${cyc.durationMs} opps=${cyc.opps.size} greens=${cyc.opps.count { it.isGreen }} errors=${cyc.errors.size}")
                     // Pace the baseline (one full cycle about every 8 s) so its public-API traffic does not
                     // rate-limit the shared hosts for the scanner; back off much longer after quote errors.
-                    val pause = if (cyc.errors.size >= 3) 30_000L else 8_000L
+                    val pause = if (cyc.errors.size >= 3) 45_000L else 12_000L
                     if (System.currentTimeMillis() + pause < end) kotlinx.coroutines.delay(pause)
                 }
             }
