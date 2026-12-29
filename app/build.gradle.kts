@@ -114,3 +114,18 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
 }
+
+// Robolectric downloads its Android runtime jar (android-all-instrumented) itself at test time, outside Gradle.
+// Fetch it through Gradle instead, so it is cached, retried and available offline (prevents Maven Central 429s in CI).
+val robolectricRuntime by configurations.creating
+dependencies { robolectricRuntime("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") }
+val robolectricJarsDir = layout.buildDirectory.dir("robolectric-jars")
+val prepareRobolectricJars by tasks.registering(Copy::class) {
+  from(robolectricRuntime)
+  into(robolectricJarsDir)
+}
+tasks.withType<Test>().configureEach {
+  dependsOn(prepareRobolectricJars)
+  systemProperty("robolectric.offline", "true")
+  systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
+}
