@@ -271,6 +271,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Free disk space for the emulator data partition
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/sources /usr/local/lib/android/sdk/extras /usr/local/lib/android/sdk/cmake /usr/share/dotnet /usr/lib/google-cloud-sdk /opt/hostedtoolcache/CodeQL /opt/google/chrome /usr/local/share/chromium || true
+          df -h /
       - name: Boot emulator, check the signed release APK, then debug APK + instrumented tests
         run: bash ci/emulator_boot.sh
       - uses: actions/upload-artifact@v4

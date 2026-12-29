@@ -27,6 +27,19 @@ if [ ! -d "$SDK/system-images/android-30/google_apis/x86_64" ] || [ ! -x "$SDK/e
 fi
 (echo no | avdmanager create avd -n ci30 -k "system-images;android-30;google_apis;x86_64" -d pixel_6 --force) > device-out/avd.log 2>&1 || true
 cat device-out/avd.log
+# A 2 GB data partition is plenty for two APKs and keeps the emulator from demanding ~7 GB of free runner disk.
+CFG="$ANDROID_AVD_HOME/ci30.avd/config.ini"
+if [ -f "$CFG" ]; then
+  if grep -q '^disk.dataPartition.size=' "$CFG"; then
+    sed -i -E 's/^disk.dataPartition.size=.*/disk.dataPartition.size=2048M/' "$CFG"
+  else
+    echo 'disk.dataPartition.size=2048M' >> "$CFG"
+  fi
+fi
+echo "== data partition config ==" >> device-out/diag.txt
+grep -n 'dataPartition' "$CFG" >> device-out/diag.txt 2>&1 || true
+echo "== disk free ==" >> device-out/diag.txt
+df -h / "$HOME" >> device-out/diag.txt 2>&1 || true
 {
   echo "== avd home =="; ls -la "$ANDROID_AVD_HOME" || true
   echo "== find ci30 =="; find "$HOME" -maxdepth 5 -name 'ci30*' 2>/dev/null | head
