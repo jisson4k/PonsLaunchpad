@@ -8,8 +8,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: bootstrap-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   import-bundle:
