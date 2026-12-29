@@ -296,13 +296,13 @@ jobs:
         with:
           name: release-apk
           path: release-apk
-      - name: Create test release flash-v1.1.0 (prerelease, not Latest)
+      - name: Create official release flash-v1.1.0 (not Latest, Pons Launcher stays Latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -R release-apk
           cp "$(find release-apk -name Flash-v1.1.0.apk | head -1)" Flash-v1.1.0.apk
           gh release create flash-v1.1.0 Flash-v1.1.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false \
+            --latest=false \
             --title "Flash v1.1.0" \
-            --notes "Flash v1.1.0 test build from branch pons-flash (package app.flash, versionName 1.1.0, versionCode 6). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+            --notes "Flash v1.1.0 official release from branch pons-flash (package app.flash, versionName 1.1.0, versionCode 6). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
