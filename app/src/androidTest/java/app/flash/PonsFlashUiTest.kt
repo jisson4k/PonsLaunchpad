@@ -23,6 +23,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 
 /**
@@ -32,16 +34,27 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PonsFlashUiTest {
 
-    @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
+
+    // Clear stored wallets, keys and API keys BEFORE the activity starts. @Before runs after the
+    // activity is launched, so clearing there left the previous test's wallets in memory
+    // (e.g. an EVM-only imported key as the active wallet), which made later tests state-dependent.
+    private val freshInstall = object : ExternalResource() {
+        override fun before() {
+            FlashViewModel.offlineMode = true
+            val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+            ctx.getSharedPreferences("pons_flash_prefs_v2", Context.MODE_PRIVATE).edit().clear().commit()
+            ctx.getSharedPreferences("pons_key_vault_v1", Context.MODE_PRIVATE).edit().clear().commit()
+            ctx.getSharedPreferences("pons_flash_api_keys", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    @get:Rule
+    val rules: RuleChain = RuleChain.outerRule(freshInstall).around(composeRule)
 
     @Before
     fun setUp() {
         FlashViewModel.offlineMode = true
-        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        ctx.getSharedPreferences("pons_flash_prefs_v2", Context.MODE_PRIVATE).edit().clear().commit()
-        ctx.getSharedPreferences("pons_key_vault_v1", Context.MODE_PRIVATE).edit().clear().commit()
-        ctx.getSharedPreferences("pons_flash_api_keys", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @After
