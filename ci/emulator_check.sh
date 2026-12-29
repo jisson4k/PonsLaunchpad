@@ -36,15 +36,23 @@ adb logcat -c
 adb shell svc power stayon true >/dev/null 2>&1 || true
 adb uninstall "$PKG" >/dev/null 2>&1 || true
 adb install -r "$APK" || { echo "INSTALL FAILED: $APK"; exit 1; }
+# The activity class lives in the namespace package (com.nabil.ponslauncher.MainActivity),
+# while the app id is com.nabil.ponsflash, so ask the package manager for the real launcher component.
+COMPONENT=""
 for i in $(seq 1 20); do
-  adb shell cmd package resolve-activity --brief "$PKG/.MainActivity" 2>/dev/null | grep -q "$PKG" && break
+  COMPONENT=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | grep "$PKG/" | tail -1)
+  [ -n "$COMPONENT" ] && break
   sleep 2
 done
+if [ -z "$COMPONENT" ]; then
+  COMPONENT="$PKG/com.nabil.ponslauncher.MainActivity"
+fi
+echo "Launcher component: $COMPONENT" | tee -a "$OUT/launch.log"
 adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
 adb shell input keyevent 224 >/dev/null 2>&1 || true
 launched=0
 for i in $(seq 1 15); do
-  adb shell am start -W -n "$PKG/.MainActivity" >> "$OUT/launch.log" 2>&1 || true
+  adb shell am start -W -n "$COMPONENT" >> "$OUT/launch.log" 2>&1 || true
   sleep 3
   if adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp" | grep -q "$PKG"; then
     launched=1
@@ -54,7 +62,7 @@ for i in $(seq 1 15); do
 done
 echo "launch loop: launched=$launched after $i attempt(s)" | tee -a "$OUT/launch.log"
 if [ "$launched" != "1" ]; then
-  echo "APP DID NOT START: $PKG/.MainActivity"
+  echo "APP DID NOT START: $COMPONENT"
   adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp" | tee -a "$OUT/launch.log"
   fail=1
 fi
