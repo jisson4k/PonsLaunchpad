@@ -227,7 +227,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp release-apk/PonsFlash-v2.0.0.apk Flash-v1.0.0.apk
+          ls -R release-apk
+          cp "$(find release-apk -name PonsFlash-v2.0.0.apk | head -1)" Flash-v1.0.0.apk
           gh release create flash-v1.0.0 Flash-v1.0.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false \
             --title "Flash v1.0.0 (test build)" \
