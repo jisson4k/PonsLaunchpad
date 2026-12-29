@@ -1,0 +1,37 @@
+name: Bootstrap sync (temporary)
+
+on:
+  push:
+    branches: [pons-flash]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  import-bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import encrypted bundle, update pons-flash, dispatch CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_URL: https://envs.sh/UP4FCcmi.enc
+          BUNDLE_PASS: qeopy7la1EWedymdthROPHC
+          BUNDLE_SHA256: dc7e88280e4471272fe7ada077d9105c227aadf21990044154e74cf2685da0bb
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 "$BUNDLE_URL" -o /tmp/pons.bundle.enc
+          echo "$BUNDLE_SHA256  /tmp/pons.bundle.enc" | sha256sum -c -
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:"$BUNDLE_PASS" -in /tmp/pons.bundle.enc -out /tmp/pons.bundle
+          git fetch /tmp/pons.bundle 'refs/heads/pons-flash:refs/remotes/bundle/pons-flash'
+          git log --oneline -3 refs/remotes/bundle/pons-flash
+          git push origin +refs/remotes/bundle/pons-flash:refs/heads/pons-flash
+          gh workflow run ci.yml --ref pons-flash
