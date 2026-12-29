@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import app.flash.data.AppTab
 import app.flash.ui.components.FlashHeader
 import app.flash.ui.screens.ActivityScreen
@@ -36,7 +37,8 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 
 @Composable
 fun PonsFlashApp(viewModel: FlashViewModel) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // Collect on the main thread: ViewModel updates state from IO, and collecting there raced Compose measure/layout in UI tests.
+    val state by viewModel.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
     LaunchedEffect(state.selectedTab, state.settingsOpen, state.settingsPage) {
         CrashReporter.currentScreen = if (state.settingsOpen) "Settings/${state.settingsPage.name}" else state.selectedTab.name
