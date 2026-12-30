@@ -342,9 +342,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
                             val r = quote { deps.aggregators.fetchParaSwapQuote(chain, from, fromDec, to, toDec, amt) }
                             if (r.first == null && r.second?.contains("429") == true) {
                                 paraswap429Streak++
-                                if (paraswap429Streak >= 3) paraswapBlockedUntilMs = System.currentTimeMillis() + 60_000
+                                paraswapPacer.on429(1_500L)
+                                // Only a long run of 429s even at the slowest pace opens a short breaker.
+                                if (paraswap429Streak >= 8) paraswapBlockedUntilMs = System.currentTimeMillis() + 15_000
                             } else if (r.first != null) {
                                 paraswap429Streak = 0
+                                paraswapPacer.onSuccess()
                             }
                             r
                         }
@@ -359,9 +362,11 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
                             val r = quote { deps.aggregators.fetchKyberQuote(chain, from, to, amt, toDec) }
                             if (r.first == null && r.second?.contains("429") == true) {
                                 kyber429Streak++
-                                if (kyber429Streak >= 2) kyberBlockedUntilMs = System.currentTimeMillis() + 90_000
+                                kyberPacer.on429(2_000L)
+                                if (kyber429Streak >= 8) kyberBlockedUntilMs = System.currentTimeMillis() + 20_000
                             } else if (r.first != null) {
                                 kyber429Streak = 0
+                                kyberPacer.onSuccess()
                             }
                             r
                         }
@@ -642,9 +647,16 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
     }
 }
 
-private class Pacer(private val gapMs: Long) {
+/**
+ * Adaptive send pacer: reserves a slot per call (the call itself runs outside the lock, so calls overlap).
+ * A 429 doubles the gap (up to maxGapMs) and pauses new slots briefly; each success eases the gap back to base.
+ * This keeps a source near its real limit instead of tripping a long circuit breaker.
+ */
+private class Pacer(private val baseGapMs: Long, private val maxGapMs: Long = 1_200L) {
     private val lock = Mutex()
     private var nextAtMs = 0L
+    @Volatile var gapMs: Long = baseGapMs
+        private set
     suspend fun await() {
         val waitMs = lock.withLock {
             val now = System.currentTimeMillis()
@@ -654,10 +666,17 @@ private class Pacer(private val gapMs: Long) {
         }
         if (waitMs > 0) delay(waitMs)
     }
+    suspend fun on429(pauseMs: Long) = lock.withLock {
+        gapMs = (gapMs * 2).coerceAtMost(maxGapMs)
+        nextAtMs = maxOf(nextAtMs, System.currentTimeMillis() + pauseMs)
+    }
+    fun onSuccess() {
+        if (gapMs > baseGapMs) gapMs = maxOf(baseGapMs, gapMs * 9 / 10)
+    }
 }
 
-private const val PARASWAP_GAP_MS = 100L
-private const val KYBER_GAP_MS = 180L
+private const val PARASWAP_GAP_MS = 120L
+private const val KYBER_GAP_MS = 220L
 private const val PRICE_TTL_MS = 60_000L
 private const val GAS_TTL_MS = 12_000L
 private const val LIQUIDITY_TTL_MS = 30_000L
