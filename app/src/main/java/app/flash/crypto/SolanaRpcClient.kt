@@ -21,6 +21,7 @@ data class SolanaSignatureStatus(
 class SolanaRpcClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
         .build()
 ) {

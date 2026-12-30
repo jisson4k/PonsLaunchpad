@@ -114,25 +114,26 @@ class ScannerLogicTest {
     }
 
     @Test
-    fun overridesWinOverGlobalDefaultsPerField() {
-        val global = FlashSettings(loanSizeUsd = 100.0, minProfitUsd = 1.0, autoRefreshSec = 12, scanDepth = 3)
-        val effGlobal = ChainConfigResolver.effective(global, "base")
-        assertEquals(100.0, effGlobal.loanSizeUsd, 0.0)
-        assertEquals(1.0, effGlobal.minNetUsd, 0.0)
-        // The scanner ladder ignores the loan size setting.
-        assertEquals(ScanSizes.DEFAULT_USD, effGlobal.sizesUsd)
+    fun tradeModeAutoUsesLadderAndManualIsFlashWide() {
+        val auto = FlashSettings(loanSizeUsd = 25_000.0, minProfitUsd = 0.5, defaultSlippagePct = 0.2, tradeManual = false)
+        val effAuto = ChainConfigResolver.effective(auto, "base")
+        assertEquals(ScanSizes.DEFAULT_USD, effAuto.sizesUsd)
+        assertEquals(ChainConfigResolver.AUTO_MIN_NET_USD, effAuto.minNetUsd, 0.0)
+        assertEquals(ChainConfigResolver.AUTO_SLIPPAGE_PCT, effAuto.slippagePct, 0.0)
 
-        val withOverride = ChainConfigResolver.withOverride(global, "base", ChainOverride(minNetUsd = 5.0, scanDepth = 2))
-        val effBase = ChainConfigResolver.effective(withOverride, "base")
-        val effEth = ChainConfigResolver.effective(withOverride, "eth")
-        assertEquals(5.0, effBase.minNetUsd, 0.0)   // override wins
-        assertEquals(2, effBase.scanDepth)
-        assertEquals(100.0, effBase.loanSizeUsd, 0.0) // untouched field falls back to global
-        assertEquals(1.0, effEth.minNetUsd, 0.0)      // other chains keep the global default
-        assertFalse(ChainConfigResolver.isAllGlobal(ChainOverride(minNetUsd = 5.0)))
-        assertTrue(ChainConfigResolver.isAllGlobal(ChainOverride()))
-        val disabled = ChainConfigResolver.effective(withOverride, "base").copy(enabled = false)
-        assertFalse(disabled.enabled)
+        val manual = auto.copy(tradeManual = true)
+        for (id in listOf("eth", "base", "arb")) {
+            val eff = ChainConfigResolver.effective(manual, id)
+            assertEquals(listOf(25_000.0), eff.sizesUsd)
+            assertEquals(0.5, eff.minNetUsd, 0.0)
+            assertEquals(0.2, eff.slippagePct, 0.0)
+        }
+        // Chain on/off still comes from the Discover toggles.
+        val off = ChainConfigResolver.withOverride(manual, "base", ChainOverride(enabled = false))
+        assertFalse(ChainConfigResolver.effective(off, "base").enabled)
+        assertTrue(ChainConfigResolver.effective(off, "eth").enabled)
+        // Majors only by default.
+        assertEquals(setOf("eth", "base", "arb"), FlashSettings().enabledChainIds)
     }
 
     @Test

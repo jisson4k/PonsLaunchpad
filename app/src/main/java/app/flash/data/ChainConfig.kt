@@ -65,21 +65,26 @@ data class EffectiveChainConfig(
 )
 
 object ChainConfigResolver {
+    /** Auto mode: the scanner's ladder, 0.5% slippage and a $2 net floor. */
+    const val AUTO_SLIPPAGE_PCT = 0.5
+    const val AUTO_MIN_NET_USD = 2.0
+
     fun effective(settings: FlashSettings, chainId: String): EffectiveChainConfig {
         val o = settings.chainOverrides[chainId] ?: ChainOverride()
-        val loan = (o.loanSizeUsd ?: settings.loanSizeUsd).takeIf { it.isFinite() && it > 0.0 } ?: 100.0
+        val loan = settings.loanSizeUsd.takeIf { it.isFinite() && it > 0.0 } ?: 10_000.0
+        val manual = settings.tradeManual
         return EffectiveChainConfig(
             chainId = chainId,
             enabled = o.enabled ?: (chainId in settings.enabledChainIds),
             loanSizeUsd = loan,
-            minNetUsd = (o.minNetUsd ?: settings.minProfitUsd).coerceAtLeast(0.0),
-            slippagePct = (o.slippagePct ?: settings.defaultSlippagePct).coerceIn(0.05, 25.0),
+            minNetUsd = if (manual) settings.minProfitUsd.coerceAtLeast(0.0) else AUTO_MIN_NET_USD,
+            slippagePct = if (manual) settings.defaultSlippagePct.coerceIn(0.01, 25.0) else AUTO_SLIPPAGE_PCT,
             maxGasGwei = o.maxGasGwei,
-            autoRefreshSec = (o.autoRefreshSec ?: settings.autoRefreshSec).coerceIn(5, 600),
-            scanDepth = (o.scanDepth ?: settings.scanDepth).coerceIn(1, 12),
+            autoRefreshSec = settings.autoRefreshSec.coerceIn(5, 600),
+            scanDepth = settings.scanDepth.coerceIn(1, 12),
             lendersAllowed = o.lendersAllowed,
             dexSourcesAllowed = o.dexSourcesAllowed,
-            sizesUsd = ScanSizes.DEFAULT_USD
+            sizesUsd = if (manual) listOf(loan) else ScanSizes.DEFAULT_USD
         )
     }
 

@@ -38,10 +38,8 @@ object FlashStrategyBuilder {
         labelIn: String,
         labelOut: String
     ): StrategyBuildResult {
-        if (legA.provider.equals(legB.provider, ignoreCase = true)) {
-            return StrategyBuildResult.Unavailable(
-                "Arbitrage requires two distinct venues (got ${legA.provider} for both legs)."
-            )
+        if (amountIn.signum() <= 0 || amountOutMid.signum() <= 0) {
+            return StrategyBuildResult.Unavailable("Arbitrage legs need positive amounts.")
         }
         val steps = listOf(
             FlashAbi.ExecutorStep(legA.toRouter, tokenIn, legA.approvalSpender, amountIn, legA.dataHex),

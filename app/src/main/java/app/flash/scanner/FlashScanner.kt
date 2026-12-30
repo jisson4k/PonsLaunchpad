@@ -295,11 +295,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
                 }.awaitAll()
             }.flatten()
             // Phase 1: a wide ladder ($10k, $100k, $1M, capped by the lender's live liquidity).
-            val first = sizedFor(ScanSizes.DEFAULT_USD)
+            // Manual mode: exactly the owner's loan size, nothing else.
+            val first = sizedFor(cfg.sizesUsd)
             val phase1 = scanSizes(first)
             emit(phase1)
-            // Phase 2: only for pairs with a positive gross spread, fill in the sizes between ($3k, $30k, $300k, $3M).
-            if (phase1.none { it.grossDiffUsd > 0.0 }) return phase1
+            // Phase 2 (Auto only): for pairs with a positive gross spread, fill in the sizes between ($3k, $30k, $300k, $3M).
+            if (cfg.sizesUsd != ScanSizes.DEFAULT_USD || phase1.none { it.grossDiffUsd > 0.0 }) return phase1
             val done = first.map { it.second }.toSet()
             val phase2 = scanSizes(sizedFor(ScanSizes.REFINE_USD).filter { it.second !in done })
             emit(phase2)

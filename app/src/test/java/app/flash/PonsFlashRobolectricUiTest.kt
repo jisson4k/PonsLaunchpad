@@ -141,11 +141,12 @@ class PonsFlashRobolectricUiTest {
     }
 
     @Test
-    fun freshInstallShowsHeaderFiveTabsAndGear() {
+    fun freshInstallShowsHeaderThreeTabsAndGear() {
         assertAlive("flash_header")
         assertAlive("header_mark")
         assertAlive("settings_gear")
-        for (tab in listOf("discover", "flash", "positions", "wallet", "activity")) assertAlive("tab_$tab")
+        for (tab in listOf("discover", "wallet", "activity")) assertAlive("tab_$tab")
+        assertTrue(!hasTag("tab_flash") && !hasTag("tab_positions"))
         assertTrue(composeRule.onAllNodesWithText("Flash").fetchSemanticsNodes().isNotEmpty())
     }
 
@@ -153,8 +154,6 @@ class PonsFlashRobolectricUiTest {
     fun everyTabWithoutWalletStaysAlive() {
         assertAlive("discover_screen")
         composeRule.waitUntil(8000) { hasTag("discover_status_strip") }
-        openTab("Flash"); assertAlive("flash_screen")
-        openTab("Positions"); assertAlive("positions_screen")
         openTab("Wallet"); assertAlive("wallet_screen")
         openTab("Activity"); assertAlive("activity_screen")
     }
@@ -164,7 +163,6 @@ class PonsFlashRobolectricUiTest {
         val pages = listOf(
             "wallets" to "settings_wallets",
             "contracts" to "settings_contracts",
-            "chains" to "settings_chains",
             "lenders" to "settings_lenders",
             "api_keys" to "settings_api_keys",
             "app_icon" to "settings_app_icon",
@@ -318,52 +316,6 @@ class PonsFlashRobolectricUiTest {
     }
 
     @Test
-    fun flashScreenShowsLoanSizeAndButtonsAndDeployReason() {
-        createWallet()
-        openTab("Flash")
-        assertAlive("flash_screen")
-        scrollTo("flash_screen", "flash_loan_size_line")
-        assertAlive("flash_loan_size_line")
-        clickTagOn("flash_screen", "flash_simulate_button")
-        composeRule.waitForIdle()
-        waitForText("Deploy FlashExecutor in Settings", substring = true)
-        scrollTo("flash_screen", "flash_execute_button")
-        assertAlive("flash_execute_button")
-    }
-
-    @Test
-    fun flashDropdownsSurviveEveryChainAndStrategyPick() {
-        createWallet()
-        openTab("Flash")
-        // Open the chain dropdown repeatedly; whether MIUIX renders a popup in Robolectric or not, the screen must stay alive.
-        repeat(3) {
-            composeRule.onNodeWithTag("flash_chain_dropdown", useUnmergedTree = true).performClick()
-            composeRule.waitForIdle()
-            val matches = composeRule.onAllNodesWithText("Base", substring = false)
-            val nodes = matches.fetchSemanticsNodes()
-            if (nodes.isNotEmpty()) {
-                matches[nodes.size - 1].performClick()
-                composeRule.waitForIdle()
-            }
-            assertAlive("flash_screen")
-        }
-        composeRule.onNodeWithTag("flash_strategy_dropdown", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
-        assertAlive("flash_screen")
-        composeRule.onNodeWithTag("flash_lender_dropdown", useUnmergedTree = true).assertExists()
-    }
-
-    @Test
-    fun flashTabHasNoScanOrDeployButton() {
-        createWallet()
-        openTab("Flash")
-        assertTrue(!hasTag("discover_scan_button"))
-        assertTrue(!hasTag("deploy_all_button"))
-        val deployButtons = composeRule.onAllNodesWithText("Deploy on all supported chains", substring = true).fetchSemanticsNodes()
-        assertTrue("Flash tab must not contain a Deploy button", deployButtons.isEmpty())
-    }
-
-    @Test
     fun deployExistsOnlyInSettings() {
         createWallet()
         assertTrue(!hasTag("wallet_deploy_executor_button"))
@@ -382,42 +334,25 @@ class PonsFlashRobolectricUiTest {
     }
 
     @Test
-    fun loanSizePresetsAndCustomWorkThroughAppearanceAndChains() {
-        openSettingsPage("appearance")
-        assertAlive("settings_appearance")
-        clickTagOn("settings_appearance", "loan_preset_1000")
-        waitForText("Current loan size: $1,000")
-        openSettingsPage("chains")
-        assertAlive("settings_chains")
-        clickTagOn("settings_chains", "chain_global_loan")
-        // Invalid global input is rejected with a message and the old value stays.
-        composeRule.onNodeWithTag("chain_global_loan").performTextClearance()
-        composeRule.onNodeWithTag("chain_global_loan").performTextInput("-5")
-        clickTagOn("settings_chains", "chain_global_save")
-        waitForText("Enter a positive loan size", substring = true)
-        // Valid global defaults are saved.
-        scrollTo("settings_chains", "chain_global_loan")
-        composeRule.onNodeWithTag("chain_global_loan").performTextClearance()
-        composeRule.onNodeWithTag("chain_global_loan").performTextInput("250")
-        clickTagOn("settings_chains", "chain_global_save")
-        waitForText("Global defaults saved", substring = true)
-        waitForText("loan $250", substring = true)
-    }
-
-    @Test
-    fun chainOverrideChangesEffectiveValueAndResets() {
-        openSettingsPage("chains")
-        scrollTo("settings_chains", "chain_row_base")
-        composeRule.onNodeWithTag("chain_row_base", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
-        assertAlive("chain_editor_base")
-        // Save with all fields global -> same as global.
-        clickTagOn("settings_chains", "chain_override_save")
-        waitForText("override saved", substring = true)
-        // Reset to global.
-        clickTagOn("settings_chains", "chain_override_reset")
-        waitForText("uses the global defaults", substring = true)
-        assertAlive("chain_effective_base")
+    fun tradeMenuSwitchesAutoAndManualFlashWide() {
+        openTab("Discover")
+        composeRule.waitUntil(8000) { hasTag("trade_mode_menu") }
+        waitForText("Auto ▾", substring = true)
+        clickTagOn("discover_list", "trade_mode_menu")
+        assertAlive("trade_mode_card")
+        clickTagOn("discover_list", "trade_mode_manual")
+        composeRule.onNodeWithTag("trade_loan_input").performTextClearance()
+        composeRule.onNodeWithTag("trade_loan_input").performTextInput("-5")
+        clickTagOn("discover_list", "trade_mode_save")
+        waitForText("Enter a loan size above", substring = true)
+        composeRule.onNodeWithTag("trade_loan_input").performTextClearance()
+        composeRule.onNodeWithTag("trade_loan_input").performTextInput("250000")
+        clickTagOn("discover_list", "trade_mode_save")
+        waitForText("Manual · $250,000", substring = true)
+        clickTagOn("discover_list", "trade_mode_menu")
+        clickTagOn("discover_list", "trade_mode_auto")
+        clickTagOn("discover_list", "trade_mode_save")
+        waitForText("Auto ▾", substring = true)
     }
 
     @Test
@@ -471,12 +406,10 @@ class PonsFlashRobolectricUiTest {
         composeRule.waitForIdle()
         scrollTo("discover_list", "discover_errors")
         waitForText("Offline test mode", substring = true)
-        scrollTo("discover_list", "sui_section")
-        waitForText("Sui scan is off", substring = true)
     }
 
     @Test
-    fun headerStrategyChipCyclesAndOpensLiquidations() {
+    fun headerStrategyChipCyclesArbFilters() {
         openTab("Discover")
         composeRule.waitUntil(8000) { hasTag("header_strategy_chip") }
         waitForText("All arbs", substring = true)
@@ -484,8 +417,6 @@ class PonsFlashRobolectricUiTest {
         waitForText("Round trip", substring = true)
         composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).performClick()
         waitForText("Cross-venue", substring = true)
-        composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).performClick()
-        waitForText("Liquidations", substring = true)
         composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).performClick()
         waitForText("All arbs", substring = true)
         assertAlive("discover_screen")
@@ -535,20 +466,15 @@ class PonsFlashRobolectricUiTest {
     fun aboutShowsVersionAndAddresses() {
         openSettingsPage("about")
         assertAlive("settings_about")
-        waitForText("Flash 1.1.2 (versionCode 8)")
+        waitForText("Flash 1.1.3 (versionCode 9)")
         clickTagOn("settings_about", "settings_addresses_button")
         composeRule.waitForIdle()
         assertAlive("settings_about")
     }
 
     @Test
-    fun positionsShowsLiquidationListAndActivityShowsEmptyState() {
+    fun activityShowsEmptyState() {
         createWallet()
-        openTab("Positions")
-        assertAlive("positions_screen")
-        waitForText("Liquidations", substring = true)
-        clickTagOn("positions_screen", "positions_refresh_button")
-        composeRule.waitForIdle()
         openTab("Activity")
         assertAlive("activity_screen")
         assertAlive("activity_empty")
@@ -562,7 +488,7 @@ class PonsFlashRobolectricUiTest {
     @Test
     fun rotationKeepsEveryTabAlive() {
         createWallet()
-        for (tab in listOf("Discover", "Flash", "Positions", "Wallet", "Activity")) {
+        for (tab in listOf("Discover", "Wallet", "Activity")) {
             openTab(tab)
             composeRule.activityRule.scenario.recreate()
             composeRule.waitForIdle()

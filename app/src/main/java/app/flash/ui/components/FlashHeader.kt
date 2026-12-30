@@ -51,7 +51,7 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
         SettingsPage.WALLETS -> "Wallets"
         SettingsPage.WALLET_DETAIL -> "Wallet"
         SettingsPage.CONTRACTS -> "Contracts & Deploy"
-        SettingsPage.CHAINS -> "Chains"
+        SettingsPage.CHAINS -> "Settings"
         SettingsPage.LENDERS -> "Lenders & DEX sources"
         SettingsPage.API_KEYS -> "API keys"
         SettingsPage.APP_ICON -> "App icon"

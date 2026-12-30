@@ -26,6 +26,7 @@ import app.flash.crypto.TradeAbi
 import app.flash.data.ActivityRecord
 import app.flash.data.ApiKeySummary
 import app.flash.data.AppTab
+import app.flash.data.DealAlerts
 import app.flash.data.AppThemeMode
 import app.flash.data.ArbitrageOpportunity
 import app.flash.data.ChainConfigResolver
@@ -83,8 +84,7 @@ enum class SettingsPage { HOME, WALLETS, WALLET_DETAIL, CONTRACTS, CHAINS, LENDE
 enum class StrategyFilter(val label: String) {
     ALL("All arbs"),
     ROUND_TRIP("Round trip"),
-    CROSS_VENUE("Cross-venue"),
-    LIQUIDATIONS("Liquidations")
+    CROSS_VENUE("Cross-venue")
 }
 
 data class FlashUiState(
@@ -181,6 +181,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     private var scanJob: Job? = null
     private val scanActive = java.util.concurrent.atomic.AtomicBoolean(false)
     private val scanRerunRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Cycle generation: a watchdog-abandoned cycle can never clear the flag of the cycle that replaced it. */
+    private val scanGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val greenStarred = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val scanCompletedTimes = java.util.ArrayDeque<Long>()
 
     private val crashHandler = CoroutineExceptionHandler { _, error ->
@@ -240,6 +243,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        /** Watchdog deadline for one scan cycle. */
+        const val CYCLE_DEADLINE_MS = 15_000L
+
         /** Test hook: when true, no network call is made and screens show real-shaped error states. */
         @Volatile
         var offlineMode: Boolean = false
@@ -272,11 +278,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 strategyFilter = next,
-                selectedTab = when {
-                    next == StrategyFilter.LIQUIDATIONS -> AppTab.POSITIONS
-                    it.selectedTab == AppTab.POSITIONS || it.selectedTab == AppTab.FLASH -> AppTab.DISCOVER
-                    else -> AppTab.DISCOVER
-                },
+                selectedTab = AppTab.DISCOVER,
                 settingsOpen = false,
                 settingsPage = SettingsPage.HOME
             )
@@ -350,35 +352,6 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     fun flashMessage(message: String?) = _uiState.update { it.copy(walletEditMessage = message, walletActionMessage = message) }
 
-    fun openFlashWithPrefill(prefill: FlashPrefill) {
-        _uiState.update {
-            it.copy(
-                selectedTab = AppTab.FLASH,
-                settingsOpen = false,
-                flashPrefill = prefill,
-                flashSimulation = null
-            )
-        }
-    }
-
-    /** Opens the manual Flash builder prefilled from a live scanner deal. */
-    fun editDealInFlash(dealId: String, sizeUsdOverride: Double? = null) {
-        val deal = _uiState.value.scanDeals.firstOrNull { it.id == dealId } ?: return
-        val pick = sizeUsdOverride?.let { usd -> deal.bySize.firstOrNull { kotlin.math.abs(it.sizeUsd - usd) < 0.01 } } ?: deal.best
-        openFlashWithPrefill(
-            FlashPrefill(
-                chainId = pick.chainId,
-                strategy = FlashStrategy.ARBITRAGE,
-                tokenInAddress = pick.tokenInAddress,
-                tokenInSymbol = pick.tokenInSymbol,
-                tokenOutAddress = pick.tokenOutAddress,
-                tokenOutSymbol = pick.tokenOutSymbol,
-                amountHuman = String.format(Locale.US, "%.8f", pick.amountInHuman).trimEnd('0').trimEnd('.'),
-                note = "${pick.routeLabel} @ ${app.flash.data.ScanSizes.format(pick.sizeUsd)}"
-            )
-        )
-    }
-
     fun openWalletToAllowTarget(chainId: String) {
         _uiState.update {
             it.copy(selectedTab = AppTab.WALLET, settingsOpen = true, settingsPage = SettingsPage.CONTRACTS, walletFocusDeployChainId = chainId)
@@ -416,6 +389,32 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setWalletMessageForSettings(message: String) {
         _uiState.update { it.copy(walletActionMessage = message) }
+    }
+
+    /** One flash-wide trade menu: Auto (ladder, auto slippage, auto floor) or Manual (owner's loan, slippage, min net). */
+    fun setTradeMode(manual: Boolean, loanUsd: Double? = null, slippagePct: Double? = null, minNetUsd: Double? = null) {
+        val cur = _uiState.value.settings
+        if (manual && loanUsd != null && (!loanUsd.isFinite() || loanUsd <= 0.0 || loanUsd > 1_000_000_000.0)) {
+            _uiState.update { it.copy(walletActionMessage = "Enter a positive loan size in USD.") }
+            return
+        }
+        val updated = cur.copy(
+            tradeManual = manual,
+            loanSizeUsd = loanUsd ?: cur.loanSizeUsd,
+            defaultSlippagePct = (slippagePct ?: cur.defaultSlippagePct).coerceIn(0.01, 25.0),
+            minProfitUsd = (minNetUsd ?: cur.minProfitUsd).coerceAtLeast(0.0)
+        )
+        prefs.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated, scanDeals = emptyList()) }
+        runScanner(force = true)
+    }
+
+    fun toggleStar(dealId: String) {
+        val cur = _uiState.value.settings
+        val stars = if (dealId in cur.starredDealIds) cur.starredDealIds - dealId else cur.starredDealIds + dealId
+        val updated = cur.copy(starredDealIds = stars)
+        prefs.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
     }
 
     fun setLoanSize(usd: Double) {
@@ -761,10 +760,11 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         scanRerunRequested.set(false)
+        val gen = scanGen.incrementAndGet()
         val wallet = _uiState.value.activeWallet
         val configs = scannerConfigs()
         _uiState.update { it.copy(scanRunning = true) }
-        scanJob = viewModelScope.launch(crashHandler + Dispatchers.IO) {
+        val job = viewModelScope.launch(crashHandler + Dispatchers.IO) {
           try {
             val partial = java.util.concurrent.ConcurrentHashMap<String, MutableList<ScanOpportunity>>()
             val lastEmit = java.util.concurrent.atomic.AtomicLong(0L)
@@ -788,6 +788,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             val done = System.currentTimeMillis()
             result.fold(
                 onSuccess = { res ->
+                    if (scanGen.get() != gen) return@fold
                     scanCompletedTimes.addLast(done)
                     while (scanCompletedTimes.isNotEmpty() && done - scanCompletedTimes.first > 60_000L) scanCompletedTimes.removeFirst()
                     _uiState.update {
@@ -806,6 +807,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
                 onFailure = { err ->
+                    if (err is kotlinx.coroutines.CancellationException || scanGen.get() != gen) return@fold
                     _uiState.update {
                         it.copy(
                             scanRunning = false,
@@ -816,9 +818,47 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
           } finally {
-            scanActive.set(false)
+            if (scanGen.get() == gen) scanActive.set(false)
           }
-            if (scanRerunRequested.getAndSet(false)) runScanner()
+            if (scanGen.get() == gen) alertStarredGreens()
+            if (scanGen.get() == gen && scanRerunRequested.getAndSet(false)) runScanner()
+        }
+        scanJob = job
+        // Watchdog: a cycle that has not finished in CYCLE_DEADLINE_MS is abandoned (cards already streamed stay),
+        // so one stuck request can never freeze the live loop.
+        viewModelScope.launch {
+            delay(CYCLE_DEADLINE_MS)
+            if (job.isActive && scanGen.get() == gen) {
+                job.cancel()
+                scanGen.incrementAndGet()
+                scanActive.set(false)
+                _uiState.update {
+                    it.copy(
+                        scanRunning = false,
+                        scanCompletedAtMs = System.currentTimeMillis(),
+                        scanLastDurationMs = CYCLE_DEADLINE_MS,
+                        scanNotes = listOf("Cycle hit the ${CYCLE_DEADLINE_MS / 1000}s limit (slow network or a rate-limited quote API); kept every quote that landed.")
+                    )
+                }
+                alertStarredGreens()
+            }
+        }
+    }
+
+    private fun alertStarredGreens() {
+        val st = _uiState.value
+        val stars = st.settings.starredDealIds
+        st.scanDeals.forEach { d ->
+            if (d.id !in stars) return@forEach
+            if (d.isGreen) {
+                if (greenStarred.add(d.id)) {
+                    DealAlerts.notifyGreen(
+                        appContext, d.id,
+                        "⭐ ${d.chainName} · ${d.pairLabel} is green",
+                        "Net ${app.flash.data.ScanSizes.format(d.best.netProfitUsd)} at ${app.flash.data.ScanSizes.format(d.best.sizeUsd)} · ${d.best.routeLabel}"
+                    )
+                }
+            } else greenStarred.remove(d.id)
         }
     }
 
@@ -845,6 +885,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopScanner() {
+        scanGen.incrementAndGet()
         scanJob?.cancel()
         scanJob = null
         scanActive.set(false)
@@ -1173,8 +1214,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     markDeal(dealId, DealExecResult(DealStatus.FAILED, "Re-quote failed: no fresh quote. Nothing was sent."))
                     return@launchSafe
                 }
-                if (fresh.netProfitUsd < cfg.minNetUsd) {
-                    val msg = "Blocked: re-quote net is ${app.flash.data.ScanSizes.format(fresh.netProfitUsd)} (gross ${app.flash.data.ScanSizes.format(fresh.grossDiffUsd)}, loan fee ${app.flash.data.ScanSizes.format(fresh.loanFeeUsd)}, gas ${app.flash.data.ScanSizes.format(fresh.gasUsd)}), below min net ${app.flash.data.ScanSizes.format(cfg.minNetUsd)}. Nothing was sent."
+                val floor = cfg.minNetUsd
+                if (fresh.netProfitUsd < floor) {
+                    val msg = "Blocked: fresh re-quote net is ${app.flash.data.ScanSizes.format(fresh.netProfitUsd)} (gross ${app.flash.data.ScanSizes.format(fresh.grossDiffUsd)}, loan fee ${app.flash.data.ScanSizes.format(fresh.loanFeeUsd)}, gas ${app.flash.data.ScanSizes.format(fresh.gasUsd)}), below the ${app.flash.data.ScanSizes.format(floor)} floor. The spread moved; nothing was sent."
                     markDeal(dealId, DealExecResult(DealStatus.FAILED, msg))
                     return@launchSafe
                 }
@@ -1192,7 +1234,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     tokenOutSymbol = fresh.tokenOutSymbol,
                     amountHuman = amountHuman,
                     autoExecute = true,
-                    dealId = dealId
+                    dealId = dealId,
+                    buyVenue = fresh.buySourceId.ifBlank { pick.buySourceId },
+                    sellVenue = fresh.sellSourceId.ifBlank { pick.sellSourceId }
                 )
             }
             return
@@ -1256,7 +1300,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         customSteps: List<app.flash.data.CustomFlashStep> = emptyList(),
         poolOverride: String? = null,
         autoExecute: Boolean = false,
-        dealId: String? = null
+        dealId: String? = null,
+        buyVenue: String = "",
+        sellVenue: String = ""
     ) {
         val amount = amountHuman.toDoubleOrNull()?.takeIf { it > 0.0 }
         if (amount == null) {
@@ -1376,27 +1422,38 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 return@launchSafe
             }
 
-            val slippageBps = (_uiState.value.settings.defaultSlippagePct * 100.0).toInt().coerceIn(5, 2500)
+            val effCfg = ChainConfigResolver.effective(_uiState.value.settings, chain.id)
+            val slippageBps = (effCfg.slippagePct * 100.0).toInt().coerceIn(1, 2500)
             val aavePool = poolOverride?.takeIf { EvmCrypto.isValidAddress(it) }
                 ?: ChainRegistry.aavePoolsForChain(chain.id).firstOrNull()?.address.orEmpty()
 
             val build: StrategyBuildResult = when (strategy) {
                 FlashStrategy.ARBITRAGE -> {
-                    val qPara = aggregators.fetchParaSwapQuote(chain, activeIn.address, activeIn.decimals, activeOut.address, activeOut.decimals, amountRaw).getOrNull()
-                    if (qPara == null) {
-                        StrategyBuildResult.Unavailable("ParaSwap leg A quote unavailable.")
+                    // Build exactly the route the scanner priced: same buy venue, same sell venue.
+                    // A same-venue round trip is valid (the aggregator routes each direction through different pools).
+                    suspend fun quoteOn(venue: String, fromAddr: String, fromDec: Int, toAddr: String, toDec: Int, raw: BigInteger) = when (venue) {
+                        "kyber" -> aggregators.fetchKyberQuote(chain, fromAddr, toAddr, raw, toDec).getOrNull()
+                        else -> aggregators.fetchParaSwapQuote(chain, fromAddr, fromDec, toAddr, toDec, raw).getOrNull()
+                    }
+                    suspend fun buildOn(venue: String, rawJson: String) = when (venue) {
+                        "kyber" -> aggregators.buildKyberTx(chain, rawJson, executorAddr, executorAddr, slippageBps).getOrNull()
+                        else -> aggregators.buildParaSwapTx(chain, rawJson, slippageBps, executorAddr, true).getOrNull()
+                    }
+                    val buyV = buyVenue.ifBlank { "paraswap" }
+                    val sellV = sellVenue.ifBlank { buyV }
+                    val qA = quoteOn(buyV, activeIn.address, activeIn.decimals, activeOut.address, activeOut.decimals, amountRaw)
+                    val qB = qA?.let { quoteOn(sellV, activeOut.address, activeOut.decimals, activeIn.address, activeIn.decimals, it.amountOutRaw) }
+                    if (qA == null || qB == null) {
+                        StrategyBuildResult.Unavailable("Fresh quote unavailable on ${if (qA == null) buyV else sellV} (rate-limited or no route). Nothing was sent.")
+                    } else if (qB.amountOutRaw <= amountRaw) {
+                        StrategyBuildResult.Unavailable("Spread closed: fresh round trip returns less than the loan. Nothing was sent.")
                     } else {
-                        val qKyber = aggregators.fetchKyberQuote(chain, activeOut.address, activeIn.address, qPara.amountOutRaw, activeIn.decimals).getOrNull()
-                        if (qKyber == null) {
-                            StrategyBuildResult.Unavailable("Second distinct venue (KyberSwap) quote unavailable (rate-limited or unsupported pair). Arbitrage requires two different venues.")
+                        val txA = buildOn(buyV, qA.rawJson)
+                        val txB = buildOn(sellV, qB.rawJson)
+                        if (txA != null && txB != null) {
+                            FlashStrategyBuilder.buildArbitrage(txA, txB, activeIn.address, activeOut.address, amountRaw, qA.amountOutRaw, activeIn.symbol, activeOut.symbol)
                         } else {
-                            val txA = aggregators.buildParaSwapTx(chain, qPara.rawJson, slippageBps, executorAddr, true).getOrNull()
-                            val txB = aggregators.buildKyberTx(chain, qKyber.rawJson, executorAddr, executorAddr, slippageBps).getOrNull()
-                            if (txA != null && txB != null) {
-                                FlashStrategyBuilder.buildArbitrage(txA, txB, activeIn.address, activeOut.address, amountRaw, qPara.amountOutRaw, activeIn.symbol, activeOut.symbol)
-                            } else {
-                                StrategyBuildResult.Unavailable("Could not assemble distinct-venue calldata (ParaSwap/KyberSwap).")
-                            }
+                            StrategyBuildResult.Unavailable("Could not build swap calldata on ${if (txA == null) buyV else sellV}. Nothing was sent.")
                         }
                     }
                 }
@@ -1592,7 +1649,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 else -> FlashAbi.LenderKind.AAVE_V3
             }
             val minProfitRaw = if (priceIn > 0) {
-                BigDecimal.valueOf(_uiState.value.settings.minProfitUsd / priceIn)
+                BigDecimal.valueOf(effCfg.minNetUsd / priceIn)
                     .multiply(BigDecimal.TEN.pow(activeIn.decimals)).toBigInteger()
             } else BigInteger.ZERO
             val runCalldata = FlashAbi.executorRun(lender.address, lenderKind, activeIn.address, amountRaw, ready.steps, minProfitRaw)

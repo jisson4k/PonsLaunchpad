@@ -66,9 +66,9 @@ fun SettingsScreen(state: FlashUiState, viewModel: FlashViewModel) {
         SettingsPage.WALLETS -> WalletsPage(state, viewModel)
         SettingsPage.WALLET_DETAIL -> WalletDetailPage(state, viewModel)
         SettingsPage.CONTRACTS -> ContractsPage(state, viewModel)
-        SettingsPage.CHAINS -> ChainsPage(state, viewModel)
         SettingsPage.LENDERS -> LendersPage(state, viewModel)
         SettingsPage.API_KEYS -> ApiKeysPage(state, viewModel)
+        SettingsPage.CHAINS -> SettingsHome(state, viewModel)
         SettingsPage.APP_ICON -> AppIconPage(state, viewModel)
         SettingsPage.APPEARANCE -> AppearancePage(state, viewModel)
         SettingsPage.DIAGNOSTICS -> DiagnosticsPage(state, viewModel)
@@ -99,11 +99,10 @@ private fun SettingsHome(state: FlashUiState, viewModel: FlashViewModel) {
     val cards = listOf(
         Triple(SettingsPage.WALLETS, "Wallets", "${state.wallets.size} wallet(s) · create, import, rename, switch, back up, remove"),
         Triple(SettingsPage.CONTRACTS, "Contracts and Deploy", "The only place to deploy FlashExecutor (one tap per wallet and chain)"),
-        Triple(SettingsPage.CHAINS, "Chains", "Global scan defaults and per-chain overrides with effective values"),
         Triple(SettingsPage.LENDERS, "Lenders and DEX sources", "Verified flash lenders and DEX quote sources per chain"),
         Triple(SettingsPage.API_KEYS, "API keys", "Encrypted keys (masked) for Jupiter, 1inch, 0x, Birdeye, Helius, Alchemy"),
         Triple(SettingsPage.APP_ICON, "App icon", "Navy, Silver, Midnight, Ice"),
-        Triple(SettingsPage.APPEARANCE, "Appearance", "Theme and loan size presets"),
+        Triple(SettingsPage.APPEARANCE, "Appearance", "Theme"),
         Triple(SettingsPage.DIAGNOSTICS, "Diagnostics", "Last crash with Copy and Clear, RPC latency tests"),
         Triple(SettingsPage.ABOUT, "About", "Version, verified addresses, disabled features")
     )
@@ -420,204 +419,6 @@ private fun ContractsPage(state: FlashUiState, viewModel: FlashViewModel) {
 // ---------------------------------------------------------------- CHAINS (global + per-chain overrides)
 
 @Composable
-private fun ChainsPage(state: FlashUiState, viewModel: FlashViewModel) {
-    val settings = state.settings
-    var loanText by remember(settings.loanSizeUsd) { mutableStateOf(settings.loanSizeUsd.toString()) }
-    var minNetText by remember(settings.minProfitUsd) { mutableStateOf(settings.minProfitUsd.toString()) }
-    var slipText by remember(settings.defaultSlippagePct) { mutableStateOf(settings.defaultSlippagePct.toString()) }
-    var selectedChainId by remember { mutableStateOf<String?>(null) }
-    PageColumn("settings_chains") {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MessageLine(state)
-            SmallTitle(text = "Global defaults (apply to every chain)")
-            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextField(value = loanText, onValueChange = { loanText = it }, label = "Loan size USD", modifier = Modifier.weight(1f).testTag("chain_global_loan"))
-                        TextField(value = minNetText, onValueChange = { minNetText = it }, label = "Min net USD", modifier = Modifier.weight(1f).testTag("chain_global_minnet"))
-                    }
-                    TextField(value = slipText, onValueChange = { slipText = it }, label = "Slippage %", modifier = Modifier.fillMaxWidth().testTag("chain_global_slip"))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Auto-refresh ${settings.autoRefreshSec}s · depth ${settings.scanDepth}", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
-                        TextButton(text = "−5s", onClick = { viewModel.setAutoRefreshSec(settings.autoRefreshSec - 5) })
-                        TextButton(text = "+5s", onClick = { viewModel.setAutoRefreshSec(settings.autoRefreshSec + 5) })
-                        TextButton(text = "−depth", onClick = { viewModel.setScanDepth(settings.scanDepth - 1) })
-                        TextButton(text = "+depth", onClick = { viewModel.setScanDepth(settings.scanDepth + 1) })
-                    }
-                    Button(
-                        onClick = {
-                            val loan = loanText.trim().toDoubleOrNull()
-                            val minNet = minNetText.trim().toDoubleOrNull()
-                            val slip = slipText.trim().toDoubleOrNull()
-                            if (loan == null || loan <= 0.0 || minNet == null || minNet < 0.0 || slip == null || slip <= 0.0) {
-                                viewModel.flashMessage("Enter a positive loan size and slippage, and a non-negative min net.")
-                            } else {
-                                viewModel.setLoanSize(loan)
-                                viewModel.updateDefaults(slip, minNet)
-                                viewModel.flashMessage("Global defaults saved: loan ${ScanSizes.format(loan)} · min net ${ScanSizes.format(minNet)} · slip $slip%")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("chain_global_save")
-                    ) { Text("Save global defaults", color = MiuixTheme.colorScheme.onPrimary) }
-                }
-            }
-            SmallTitle(text = "Per-chain overrides (a set override wins over the global default)")
-            ChainRegistry.CHAINS.forEach { ch ->
-                val eff = ChainConfigResolver.effective(settings, ch.id)
-                val ov = settings.chainOverrides[ch.id] ?: ChainOverride()
-                Card(modifier = Modifier.fillMaxWidth().clickable { selectedChainId = if (selectedChainId == ch.id) null else ch.id }.testTag("chain_row_${ch.id}"), insideMargin = PaddingValues(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${ch.name} (${ch.family.name})", style = MiuixTheme.textStyles.headline2)
-                        Text(
-                            "Effective: ${if (eff.enabled) "on" else "off"} · loan ${ScanSizes.format(eff.loanSizeUsd)} · min ${ScanSizes.format(eff.minNetUsd)} · slip ${eff.slippagePct}% · depth ${eff.scanDepth} · ${eff.autoRefreshSec}s · gas cap ${eff.maxGasGwei?.let { "$it gwei" } ?: "none"}",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.testTag("chain_effective_${ch.id}")
-                        )
-                        if (!ChainConfigResolver.isAllGlobal(ov)) {
-                            Text("Has overrides: ${overrideSummary(ov)}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                        }
-                    }
-                }
-                if (selectedChainId == ch.id) {
-                    ChainOverrideEditor(ch, settings, ov, viewModel)
-                }
-            }
-        }
-    }
-}
-
-private fun overrideSummary(o: ChainOverride): String = listOfNotNull(
-    o.enabled?.let { "enabled=$it" },
-    o.loanSizeUsd?.let { "loan=${ScanSizes.format(it)}" },
-    o.minNetUsd?.let { "minNet=${ScanSizes.format(it)}" },
-    o.slippagePct?.let { "slip=$it%" },
-    o.maxGasGwei?.let { "gasCap=$it gwei" },
-    o.autoRefreshSec?.let { "refresh=${it}s" },
-    o.scanDepth?.let { "depth=$it" },
-    o.lendersAllowed?.let { "lenders=${it.size}" },
-    o.dexSourcesAllowed?.let { "sources=${it.size}" }
-).joinToString(" · ").ifBlank { "none" }
-
-@Composable
-private fun ChainOverrideEditor(chain: ChainSpec, settings: FlashSettings, ov: ChainOverride, viewModel: FlashViewModel) {
-    var useEnabled by remember(chain.id, ov) { mutableStateOf(ov.enabled == null) }
-    var enabledVal by remember(chain.id, ov) { mutableStateOf(ov.enabled ?: (chain.id in settings.enabledChainIds)) }
-    var useLoan by remember(chain.id, ov) { mutableStateOf(ov.loanSizeUsd == null) }
-    var loanText by remember(chain.id, ov) { mutableStateOf((ov.loanSizeUsd ?: settings.loanSizeUsd).toString()) }
-    var useMinNet by remember(chain.id, ov) { mutableStateOf(ov.minNetUsd == null) }
-    var minNetText by remember(chain.id, ov) { mutableStateOf((ov.minNetUsd ?: settings.minProfitUsd).toString()) }
-    var useSlip by remember(chain.id, ov) { mutableStateOf(ov.slippagePct == null) }
-    var slipText by remember(chain.id, ov) { mutableStateOf((ov.slippagePct ?: settings.defaultSlippagePct).toString()) }
-    var useGasCap by remember(chain.id, ov) { mutableStateOf(ov.maxGasGwei == null) }
-    var gasCapText by remember(chain.id, ov) { mutableStateOf(ov.maxGasGwei?.toString().orEmpty()) }
-    var useRefresh by remember(chain.id, ov) { mutableStateOf(ov.autoRefreshSec == null) }
-    var refreshText by remember(chain.id, ov) { mutableStateOf((ov.autoRefreshSec ?: settings.autoRefreshSec).toString()) }
-    var useDepth by remember(chain.id, ov) { mutableStateOf(ov.scanDepth == null) }
-    var depthText by remember(chain.id, ov) { mutableStateOf((ov.scanDepth ?: settings.scanDepth).toString()) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    Card(modifier = Modifier.fillMaxWidth().testTag("chain_editor_${chain.id}"), insideMargin = PaddingValues(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Override for ${chain.name} (per-field 'Use global default')", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-            OverrideField("Enabled", useEnabled, { useEnabled = it }, valueSummary = if (enabledVal) "on" else "off", hasValue = true, onToggleValue = { enabledVal = !enabledVal })
-            OverrideField("Loan size USD", useLoan, { useLoan = it }, valueText = loanText, onValueText = { loanText = it }, globalText = ScanSizes.format(settings.loanSizeUsd))
-            OverrideField("Min net USD", useMinNet, { useMinNet = it }, valueText = minNetText, onValueText = { minNetText = it }, globalText = ScanSizes.format(settings.minProfitUsd))
-            OverrideField("Slippage %", useSlip, { useSlip = it }, valueText = slipText, onValueText = { slipText = it }, globalText = settings.defaultSlippagePct.toString())
-            OverrideField("Max gas gwei", useGasCap, { useGasCap = it }, valueText = gasCapText, onValueText = { gasCapText = it }, globalText = "no cap")
-            OverrideField("Auto-refresh seconds", useRefresh, { useRefresh = it }, valueText = refreshText, onValueText = { refreshText = it }, globalText = "${settings.autoRefreshSec}s")
-            OverrideField("Scan depth (pairs per chain)", useDepth, { useDepth = it }, valueText = depthText, onValueText = { depthText = it }, globalText = settings.scanDepth.toString())
-            error?.let { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error) }
-            val eff = ChainConfigResolver.effective(settings, chain.id)
-            Text(
-                "Effective now: ${if (eff.enabled) "on" else "off"} · loan ${ScanSizes.format(eff.loanSizeUsd)} · min ${ScanSizes.format(eff.minNetUsd)} · slip ${eff.slippagePct}% · depth ${eff.scanDepth} · ${eff.autoRefreshSec}s",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.testTag("chain_editor_effective_${chain.id}")
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        val loan = if (useLoan) null else loanText.trim().toDoubleOrNull()
-                        val minNet = if (useMinNet) null else minNetText.trim().toDoubleOrNull()
-                        val slip = if (useSlip) null else slipText.trim().toDoubleOrNull()
-                        val gasCap = if (useGasCap) null else gasCapText.trim().toDoubleOrNull()
-                        val refresh = if (useRefresh) null else refreshText.trim().toIntOrNull()
-                        val depth = if (useDepth) null else depthText.trim().toIntOrNull()
-                        when {
-                            !useLoan && (loan == null || loan <= 0.0) -> error = "Loan size must be positive."
-                            !useMinNet && (minNet == null || minNet < 0.0) -> error = "Min net must be non-negative."
-                            !useSlip && (slip == null || slip <= 0.0 || slip > 25.0) -> error = "Slippage must be between 0 and 25 %."
-                            !useGasCap && (gasCap == null || gasCap <= 0.0) -> error = "Max gas must be positive."
-                            !useRefresh && (refresh == null || refresh !in 5..600) -> error = "Auto-refresh must be 5 to 600 seconds."
-                            !useDepth && (depth == null || depth !in 1..12) -> error = "Scan depth must be 1 to 12."
-                            else -> {
-                                error = null
-                                viewModel.setChainOverride(
-                                    chain.id,
-                                    ChainOverride(
-                                        enabled = if (useEnabled) null else enabledVal,
-                                        loanSizeUsd = loan,
-                                        minNetUsd = minNet,
-                                        slippagePct = slip,
-                                        maxGasGwei = gasCap,
-                                        autoRefreshSec = refresh,
-                                        scanDepth = depth,
-                                        lendersAllowed = ov.lendersAllowed,
-                                        dexSourcesAllowed = ov.dexSourcesAllowed
-                                    )
-                                )
-                                viewModel.flashMessage("${chain.name} override saved.")
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("chain_override_save")
-                ) { Text("Save override", color = MiuixTheme.colorScheme.onPrimary) }
-                TextButton(
-                    text = "Use global for all",
-                    onClick = {
-                        viewModel.resetChainOverride(chain.id)
-                        viewModel.flashMessage("${chain.name} now uses the global defaults.")
-                    },
-                    modifier = Modifier.testTag("chain_override_reset")
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OverrideField(
-    label: String,
-    useGlobal: Boolean,
-    onUseGlobal: (Boolean) -> Unit,
-    globalText: String? = null,
-    valueText: String? = null,
-    onValueText: ((String) -> Unit)? = null,
-    valueSummary: String? = null,
-    hasValue: Boolean = false,
-    onToggleValue: (() -> Unit)? = null
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        SwitchPreference(
-            title = label,
-            summary = if (useGlobal) "Use global default (${globalText ?: valueSummary ?: "on"})" else "Override: use the value below",
-            checked = useGlobal,
-            onCheckedChange = onUseGlobal
-        )
-        if (!useGlobal) {
-            if (valueText != null && onValueText != null) {
-                TextField(value = valueText, onValueChange = onValueText, label = label, modifier = Modifier.fillMaxWidth())
-            } else if (hasValue && onToggleValue != null) {
-                TextButton(text = "Value: ${valueSummary ?: ""} (tap to switch)", onClick = onToggleValue)
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- LENDERS & DEX SOURCES
-
-@Composable
 private fun LendersPage(state: FlashUiState, viewModel: FlashViewModel) {
     val settings = state.settings
     PageColumn("settings_lenders") {
@@ -805,27 +606,7 @@ private fun AppearancePage(state: FlashUiState, viewModel: FlashViewModel) {
                     modifier = Modifier.testTag("settings_theme_dropdown")
                 )
             }
-            SmallTitle(text = "Loan size presets")
-            Text("Current loan size: ${LoanSizing.formatPreset(state.settings.loanSizeUsd)}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary, modifier = Modifier.testTag("loan_size_current"))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                LoanSizing.PRESETS_USD.take(4).forEach { p ->
-                    TextButton(
-                        text = if (state.settings.loanSizeUsd == p) "● ${LoanSizing.formatPreset(p)}" else LoanSizing.formatPreset(p),
-                        onClick = { viewModel.setLoanSize(p) },
-                        modifier = Modifier.testTag("loan_preset_${p.toInt()}")
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                LoanSizing.PRESETS_USD.drop(4).forEach { p ->
-                    TextButton(
-                        text = if (state.settings.loanSizeUsd == p) "● ${LoanSizing.formatPreset(p)}" else LoanSizing.formatPreset(p),
-                        onClick = { viewModel.setLoanSize(p) },
-                        modifier = Modifier.testTag("loan_preset_${p.toInt()}")
-                    )
-                }
-            }
-            Text("Exact scan settings (sizes, min net, depth, auto-refresh) live in Discover › Scanner dashboard. Appearance only changes the look and the manual builder's preset size.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text("Loan size, slippage and min net live in one menu next to Deals (Auto or Manual).", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
     }
 }

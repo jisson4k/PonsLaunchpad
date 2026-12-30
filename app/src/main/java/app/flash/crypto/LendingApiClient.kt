@@ -24,6 +24,7 @@ class LendingApiClient(
     private val evmRpc: EvmRpcClient,
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 ) {

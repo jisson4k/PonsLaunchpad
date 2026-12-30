@@ -23,6 +23,8 @@ class LocalPrefsStore(context: Context) {
             put("scanDepth", settings.scanDepth)
             put("appIconVariant", settings.appIconVariant)
             put("headerChainId", settings.headerChainId)
+            put("tradeManual", settings.tradeManual)
+            put("starredDealIds", JSONArray(settings.starredDealIds.toList()))
             val ovObj = JSONObject()
             settings.chainOverrides.forEach { (cid, o) ->
                 ovObj.put(cid, JSONObject().apply {
@@ -71,7 +73,9 @@ class LocalPrefsStore(context: Context) {
                 scanDepth = o.optInt("scanDepth", 3).coerceIn(1, 12),
                 chainOverrides = parseOverrides(o.optJSONObject("chainOverrides")),
                 appIconVariant = o.optString("appIconVariant", "navy").takeIf { it.isNotBlank() } ?: "navy",
-                headerChainId = o.optString("headerChainId", "eth").takeIf { it.isNotBlank() } ?: "eth"
+                headerChainId = o.optString("headerChainId", "eth").takeIf { it.isNotBlank() } ?: "eth",
+                tradeManual = o.optBoolean("tradeManual", false),
+                starredDealIds = o.optJSONArray("starredDealIds")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.toSet() } ?: emptySet()
             )
         }.getOrDefault(FlashSettings())
     }

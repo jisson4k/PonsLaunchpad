@@ -15,8 +15,6 @@ import app.flash.data.AppTab
 import app.flash.ui.components.FlashHeader
 import app.flash.ui.screens.ActivityScreen
 import app.flash.ui.screens.DiscoverScreen
-import app.flash.ui.screens.FlashScreen
-import app.flash.ui.screens.PositionsScreen
 import app.flash.ui.screens.SettingsScreen
 import app.flash.ui.screens.WalletScreen
 import app.flash.ui.state.FlashViewModel
@@ -58,8 +56,6 @@ fun PonsFlashApp(viewModel: FlashViewModel) {
                         AppTab.entries.forEach { tab ->
                             val icon = when (tab) {
                                 AppTab.DISCOVER -> MiuixIcons.Symbol.Compass
-                                AppTab.FLASH -> MiuixIcons.Symbol.Flashlight
-                                AppTab.POSITIONS -> MiuixIcons.Symbol.Layers
                                 AppTab.WALLET -> MiuixIcons.Symbol.Wallet
                                 AppTab.ACTIVITY -> MiuixIcons.Symbol.Activity
                             }
@@ -85,8 +81,6 @@ fun PonsFlashApp(viewModel: FlashViewModel) {
                 } else {
                     when (state.selectedTab) {
                         AppTab.DISCOVER -> DiscoverScreen(state = state, viewModel = viewModel)
-                        AppTab.FLASH -> FlashScreen(state = state, viewModel = viewModel)
-                        AppTab.POSITIONS -> PositionsScreen(state = state, viewModel = viewModel)
                         AppTab.WALLET -> WalletScreen(state = state, viewModel = viewModel)
                         AppTab.ACTIVITY -> ActivityScreen(state = state, viewModel = viewModel)
                     }

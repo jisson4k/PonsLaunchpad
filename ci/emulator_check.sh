@@ -206,7 +206,7 @@ pick_dropdown_first_row() {
 }
 
 # --- Phase 1: fresh install, no wallet ---
-for tab in Discover Flash Positions Wallet Activity; do
+for tab in Discover Wallet Activity; do
   lower=$(echo "$tab" | tr 'A-Z' 'a-z')
   tap_label "$tab" "01_nowallet_${lower}" || true
 done
@@ -226,19 +226,15 @@ shot "09_wallet_with_addresses"
 # --- Phase 3: all tabs with a wallet ---
 tap_label "Discover" "10_wallet_discover" || true
 pull_refresh "10b_wallet_discover_refreshed"
-tap_label "Flash" "11_wallet_flash" || true
-tap_label "Positions" "12_wallet_positions" || true
-pull_refresh "12b_wallet_positions_refreshed"
 tap_label "Wallet" "13_wallet_tab" || true
 tap_label "Activity" "14_wallet_activity" || true
 
-# --- Phase 4: every dropdown on the Flash tab, every item ---
-tap_label "Flash" "15_wallet_flash_for_dropdowns" || true
-walk_dropdown "Chain" "20_dropdown_chain"
-pick_dropdown_first_row "Chain" "20_dropdown_chain"
-walk_dropdown "Strategy" "21_dropdown_strategy"
-walk_dropdown "Flash Lender" "22_dropdown_lender"
-pull_refresh "23_flash_pull_refresh"
+# --- Phase 4: the Auto/Manual trade menu next to Deals ---
+tap_label "Discover" "15_discover_for_trade_menu" || true
+tap_label "Auto" "16_trade_menu_open" || true
+tap_label "Manual" "17_trade_menu_manual" || true
+tap_label "Auto" "18_trade_menu_auto" || true
+pull_refresh "19_discover_pull_refresh"
 
 # --- Phase 5: Settings with wallet: every category card, wallet detail, icon switch ---
 back_to_tabs() {
@@ -255,9 +251,6 @@ back_to_tabs() {
 }
 
 tap_label "Settings" "30_wallet_settings" || true
-tap_label "Chains" "30a_settings_chains" || true
-back_to_tabs
-tap_label "Settings" "30b_settings_reopen" || true
 tap_label "Lenders and DEX sources" "30c_settings_lenders" || true
 back_to_tabs
 tap_label "Settings" "30d_settings_reopen" || true

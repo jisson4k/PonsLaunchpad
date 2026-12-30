@@ -145,11 +145,11 @@ class PonsFlashUiTest {
     }
 
     @Test
-    fun freshInstallShowsHeaderFiveTabsAndGear() {
+    fun freshInstallShowsHeaderThreeTabsAndGear() {
         assertAlive("flash_header")
         assertAlive("header_mark")
         assertAlive("settings_gear")
-        for (tab in listOf("discover", "flash", "positions", "wallet", "activity")) assertAlive("tab_$tab")
+        for (tab in listOf("discover", "wallet", "activity")) assertAlive("tab_$tab")
         assertTrue(composeRule.onAllNodesWithText("Flash").fetchSemanticsNodes().isNotEmpty())
     }
 
@@ -157,8 +157,6 @@ class PonsFlashUiTest {
     fun everyTabWithoutWalletStaysAlive() {
         assertAlive("discover_screen")
         composeRule.waitUntil(10000) { hasTag("discover_status_strip") }
-        openTab("Flash"); assertAlive("flash_screen")
-        openTab("Positions"); assertAlive("positions_screen")
         openTab("Wallet"); assertAlive("wallet_screen")
         openTab("Activity"); assertAlive("activity_screen")
     }
@@ -168,7 +166,6 @@ class PonsFlashUiTest {
         val pages = listOf(
             "wallets" to "settings_wallets",
             "contracts" to "settings_contracts",
-            "chains" to "settings_chains",
             "lenders" to "settings_lenders",
             "api_keys" to "settings_api_keys",
             "app_icon" to "settings_app_icon",
@@ -288,26 +285,6 @@ class PonsFlashUiTest {
     }
 
     @Test
-    fun flashScreenHasStableDropdownsAndNoDeployButton() {
-        createWallet()
-        openTab("Flash")
-        scrollTo("flash_screen", "flash_loan_size_line")
-        assertAlive("flash_loan_size_line")
-        composeRule.onNodeWithTag("flash_chain_dropdown", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
-        assertAlive("flash_screen")
-        composeRule.onNodeWithTag("flash_strategy_dropdown", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
-        assertAlive("flash_screen")
-        composeRule.onNodeWithTag("flash_lender_dropdown", useUnmergedTree = true).assertExists()
-        clickTagOn("flash_screen", "flash_simulate_button")
-        waitForText("Deploy FlashExecutor in Settings", substring = true)
-        assertTrue(!hasTag("deploy_all_button"))
-        val deployButtons = composeRule.onAllNodesWithText("Deploy on all supported chains", substring = true).fetchSemanticsNodes()
-        assertTrue("Flash tab must not contain a Deploy button", deployButtons.isEmpty())
-    }
-
-    @Test
     fun deployExistsOnlyInSettings() {
         createWallet()
         openTab("Wallet")
@@ -325,26 +302,20 @@ class PonsFlashUiTest {
     }
 
     @Test
-    fun chainGlobalDefaultsAndOverrideEditorWork() {
-        openSettingsPage("appearance")
-        clickTagOn("settings_appearance", "loan_preset_1000")
-        waitForText("Current loan size: $1,000")
-        openSettingsPage("chains")
-        assertAlive("settings_chains")
-        clickTagOn("settings_chains", "chain_global_loan")
-        composeRule.onNodeWithTag("chain_global_loan").performTextClearance()
-        composeRule.onNodeWithTag("chain_global_loan").performTextInput("250")
-        clickTagOn("settings_chains", "chain_global_save")
-        waitForText("Global defaults saved", substring = true)
-        scrollTo("settings_chains", "chain_row_base")
-        composeRule.onNodeWithTag("chain_row_base", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
-        assertAlive("chain_editor_base")
-        clickTagOn("settings_chains", "chain_override_save")
-        waitForText("override saved", substring = true)
-        clickTagOn("settings_chains", "chain_override_reset")
-        waitForText("uses the global defaults", substring = true)
-        assertAlive("chain_effective_base")
+    fun tradeMenuSwitchesAutoAndManual() {
+        openTab("Discover")
+        composeRule.waitUntil(10000) { hasTag("trade_mode_menu") }
+        clickTagOn("discover_list", "trade_mode_menu")
+        assertAlive("trade_mode_card")
+        clickTagOn("discover_list", "trade_mode_manual")
+        composeRule.onNodeWithTag("trade_loan_input").performTextClearance()
+        composeRule.onNodeWithTag("trade_loan_input").performTextInput("50000")
+        clickTagOn("discover_list", "trade_mode_save")
+        waitForText("Manual · $50,000", substring = true)
+        clickTagOn("discover_list", "trade_mode_menu")
+        clickTagOn("discover_list", "trade_mode_auto")
+        clickTagOn("discover_list", "trade_mode_save")
+        waitForText("Auto ▾", substring = true)
     }
 
     @Test
@@ -397,8 +368,6 @@ class PonsFlashUiTest {
         composeRule.waitForIdle()
         scrollTo("discover_list", "discover_errors")
         waitForText("Offline test mode", substring = true)
-        scrollTo("discover_list", "sui_section")
-        waitForText("Sui scan is off", substring = true)
     }
 
     @Test
@@ -420,11 +389,8 @@ class PonsFlashUiTest {
     }
 
     @Test
-    fun diagnosticsAboutAndPositionsStayAlive() {
+    fun diagnosticsAboutAndActivityStayAlive() {
         createWallet()
-        openTab("Positions")
-        assertAlive("positions_screen")
-        waitForText("Liquidations", substring = true)
         openTab("Activity")
         assertAlive("activity_screen")
         assertAlive("activity_empty")
@@ -433,7 +399,7 @@ class PonsFlashUiTest {
         waitForText("No crash recorded.")
         openSettingsPage("about")
         assertAlive("settings_about")
-        waitForText("Flash 1.1.2 (versionCode 8)")
+        waitForText("Flash 1.1.3 (versionCode 9)")
         clickTagOn("settings_about", "settings_addresses_button")
         composeRule.waitForIdle()
         assertAlive("settings_about")
@@ -442,7 +408,7 @@ class PonsFlashUiTest {
     @Test
     fun rotationKeepsEveryTabAlive() {
         createWallet()
-        for (tab in listOf("Discover", "Flash", "Positions", "Wallet", "Activity")) {
+        for (tab in listOf("Discover", "Wallet", "Activity")) {
             openTab(tab)
             composeRule.activityRule.scenario.recreate()
             composeRule.waitForIdle()

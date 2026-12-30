@@ -57,6 +57,12 @@ import java.util.Locale
 private fun formatRefreshTime(ms: Long): String =
     if (ms <= 0L) "never" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ms))
 
+private fun quoteAge(atMs: Long): String {
+    if (atMs <= 0L) return "no quote"
+    val s = ((System.currentTimeMillis() - atMs) / 1000L).coerceAtLeast(0L)
+    return if (s < 60) "${s}s ago" else "${s / 60}m ago"
+}
+
 private fun usdSigned(v: Double): String = (if (v >= 0) "+" else "") + ScanSizes.format(v)
 
 /**
@@ -87,11 +93,26 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
     }
 
     val effectiveById = configs.associate { (ch, cfg) -> ch.id to cfg }
-    val shownDeals = remember(state.scanDeals, state.strategyFilter) {
+    val stars = settings.starredDealIds
+    val shownDeals = remember(state.scanDeals, state.strategyFilter, stars) {
         when (state.strategyFilter) {
             app.flash.ui.state.StrategyFilter.ROUND_TRIP -> state.scanDeals.filter { it.best.routeKind == app.flash.scanner.RouteKind.ROUND_TRIP }
             app.flash.ui.state.StrategyFilter.CROSS_VENUE -> state.scanDeals.filter { it.best.routeKind == app.flash.scanner.RouteKind.CROSS_VENUE }
             else -> state.scanDeals
+        }.sortedWith(compareByDescending<PairDeal> { it.id in stars }.thenByDescending { it.isGreen }.thenByDescending { it.best.netProfitUsd })
+    }
+    var tradeMenuOpen by remember { mutableStateOf(false) }
+    val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val onStar: (String) -> Unit = { id ->
+        val adding = id !in stars
+        viewModel.toggleStar(id)
+        if (adding && android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
         }
     }
     val greens = shownDeals.count { it.isGreen }
@@ -144,7 +165,21 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
 
             // ---------- Results ----------
             item {
-                SmallTitle(text = "Deals")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SmallTitle(text = "Deals")
+                    TextButton(
+                        text = if (settings.tradeManual) "Manual · ${ScanSizes.format(settings.loanSizeUsd)} ▾" else "Auto ▾",
+                        onClick = { tradeMenuOpen = !tradeMenuOpen },
+                        modifier = Modifier.testTag("trade_mode_menu")
+                    )
+                }
+            }
+            if (tradeMenuOpen) {
+                item { TradeModeCard(state = state, viewModel = viewModel, onDone = { tradeMenuOpen = false }) }
             }
             if (shownDeals.isEmpty()) {
                 item {
@@ -161,6 +196,8 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 items(shownDeals, key = { it.id }) { deal ->
                     DealCard(
                         deal = deal,
+                        starred = deal.id in stars,
+                        onStar = { onStar(deal.id) },
                         state = state,
                         viewModel = viewModel,
                         appliedSize = appliedSize[deal.id],
@@ -246,43 +283,6 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 }
             }
 
-            // Sui section
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("sui_section"), insideMargin = PaddingValues(12.dp)) {
-                    Text(
-                        text = "Sui scan is off: no verified quote API yet.",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    )
-                }
-            }
-
-            // Liquidations (settings live here; list and actions live in Positions)
-                        item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("dashboard_liquidations"), insideMargin = PaddingValues(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Liquidations: ${state.liquidationOpps.size} found · ${formatRefreshTime(state.liquidationsLastRefreshMs)}",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = { viewModel.scanLiquidations() },
-                                enabled = !state.liquidationsScanning,
-                                modifier = Modifier.weight(1f).testTag("discover_liq_scan_button")
-                            ) {
-                                Text(if (state.liquidationsScanning) "Scanning…" else "Scan", color = MiuixTheme.colorScheme.onPrimary, maxLines = 1)
-                            }
-                            TextButton(text = "Positions", onClick = { viewModel.selectTab(AppTab.POSITIONS) }, modifier = Modifier.weight(1f))
-                        }
-                        state.liquidationsError?.let {
-                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-
             // Notes and errors
             if (state.scanNotes.isNotEmpty() || state.scanErrors.isNotEmpty()) {
                 item {
@@ -306,6 +306,8 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
 @Composable
 private fun DealCard(
     deal: PairDeal,
+    starred: Boolean,
+    onStar: () -> Unit,
     state: FlashUiState,
     viewModel: FlashViewModel,
     appliedSize: Double?,
@@ -332,7 +334,7 @@ private fun DealCard(
                 Text(usdSigned(best.netProfitUsd), style = MiuixTheme.textStyles.headline2, color = netColor)
             }
             Text(
-                text = "${ScanSizes.format(best.sizeUsd)} · ${best.routeLabel}",
+                text = "${ScanSizes.format(best.sizeUsd)} · ${best.routeLabel} · ${quoteAge(best.quotedAtMs)}",
                 style = MiuixTheme.textStyles.footnote1,
                 color = if (deal.isGreen) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.testTag("deal_best_${deal.id}")
@@ -420,9 +422,9 @@ private fun DealCard(
                     Text(if (result?.status == DealStatus.RUNNING) "Running…" else "⚡ Flash", color = MiuixTheme.colorScheme.onPrimary)
                 }
                 TextButton(
-                    text = "Edit",
-                    onClick = { viewModel.editDealInFlash(deal.id, appliedSize ?: best.sizeUsd) },
-                    modifier = Modifier.testTag("deal_edit_${deal.id}")
+                    text = if (starred) "★ Starred" else "☆ Star",
+                    onClick = onStar,
+                    modifier = Modifier.testTag("deal_star_${deal.id}")
                 )
             }
             result?.let { res ->
@@ -441,6 +443,63 @@ private fun DealCard(
                     modifier = Modifier.testTag("deal_result_${deal.id}")
                 )
             }
+        }
+    }
+}
+
+/** One flash-wide trade menu: Auto (ladder sizes, 0.5% slippage, $2 net floor) or Manual (the owner's values everywhere). */
+@Composable
+private fun TradeModeCard(state: FlashUiState, viewModel: FlashViewModel, onDone: () -> Unit) {
+    val st = state.settings
+    var manual by remember(st.tradeManual) { mutableStateOf(st.tradeManual) }
+    var loanText by remember(st.loanSizeUsd) { mutableStateOf(String.format(Locale.US, "%.0f", st.loanSizeUsd)) }
+    var slipText by remember(st.defaultSlippagePct) { mutableStateOf(st.defaultSlippagePct.toString()) }
+    var minText by remember(st.minProfitUsd) { mutableStateOf(st.minProfitUsd.toString()) }
+    var err by remember { mutableStateOf<String?>(null) }
+    Card(modifier = Modifier.fillMaxWidth().testTag("trade_mode_card"), insideMargin = PaddingValues(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                if (manual) {
+                    TextButton(text = "Auto", onClick = { manual = false }, modifier = Modifier.weight(1f).testTag("trade_mode_auto"))
+                    Button(onClick = { manual = true }, modifier = Modifier.weight(1f).testTag("trade_mode_manual")) { Text("● Manual", color = MiuixTheme.colorScheme.onPrimary) }
+                } else {
+                    Button(onClick = { manual = false }, modifier = Modifier.weight(1f).testTag("trade_mode_auto")) { Text("● Auto", color = MiuixTheme.colorScheme.onPrimary) }
+                    TextButton(text = "Manual", onClick = { manual = true }, modifier = Modifier.weight(1f).testTag("trade_mode_manual"))
+                }
+            }
+            if (!manual) {
+                Text(
+                    "Auto: Flash tries \$10k, \$100k and \$1M (then \$3k to \$3M where a spread shows), capped by live lender liquidity, with 0.5% slippage, and sends only when the fresh re-quote nets at least \$2.",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+            } else {
+                TextField(value = loanText, onValueChange = { loanText = it }, label = "Loan size USD (every scan and flash)", modifier = Modifier.fillMaxWidth().testTag("trade_loan_input"))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    TextField(value = slipText, onValueChange = { slipText = it }, label = "Slippage %", modifier = Modifier.weight(1f).testTag("trade_slip_input"))
+                    TextField(value = minText, onValueChange = { minText = it }, label = "Min net USD", modifier = Modifier.weight(1f).testTag("trade_min_input"))
+                }
+            }
+            err?.let { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error) }
+            Button(
+                onClick = {
+                    if (!manual) {
+                        viewModel.setTradeMode(false); err = null; onDone()
+                    } else {
+                        val loan = loanText.replace(",", "").trim().toDoubleOrNull()
+                        val slip = slipText.trim().toDoubleOrNull()
+                        val min = minText.trim().toDoubleOrNull()
+                        err = when {
+                            loan == null || loan <= 0.0 -> "Enter a loan size above \$0."
+                            slip == null || slip <= 0.0 || slip > 25.0 -> "Slippage must be between 0 and 25%."
+                            min == null || min < 0.0 -> "Min net must be \$0 or more."
+                            else -> null
+                        }
+                        if (err == null) { viewModel.setTradeMode(true, loan, slip, min); onDone() }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("trade_mode_save")
+            ) { Text("Apply to all of Flash", color = MiuixTheme.colorScheme.onPrimary) }
         }
     }
 }

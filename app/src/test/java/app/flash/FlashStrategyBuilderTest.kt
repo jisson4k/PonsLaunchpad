@@ -49,9 +49,11 @@ class FlashStrategyBuilderTest {
     }
 
     @Test
-    fun arbitrageRejectsSameVenueAndAcceptsDistinctVenues() {
+    fun arbitrageBuildsSameVenueRoundTripAndCrossVenue() {
         val same = FlashStrategyBuilder.buildArbitrage(swapPara, swapPara, weth, usdc, BigInteger.TEN, BigInteger.ONE, "WETH", "USDC")
-        assertTrue(same is StrategyBuildResult.Unavailable)
+        assertTrue(same is StrategyBuildResult.Ready)
+        val zero = FlashStrategyBuilder.buildArbitrage(swapPara, swapKyber, weth, usdc, BigInteger.ZERO, BigInteger.ONE, "WETH", "USDC")
+        assertTrue(zero is StrategyBuildResult.Unavailable)
 
         val ok = FlashStrategyBuilder.buildArbitrage(swapPara, swapKyber, weth, usdc, BigInteger.TEN, BigInteger.ONE, "WETH", "USDC")
         assertTrue(ok is StrategyBuildResult.Ready)

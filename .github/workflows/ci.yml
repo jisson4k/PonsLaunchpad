@@ -145,34 +145,34 @@ jobs:
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon -PpreR8 assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon -PpreR8 assembleRelease
           mkdir -p out
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
-          cp "$APK" out/Flash-v1.1.2-nor8.apk
-          ls -l out/Flash-v1.1.2-nor8.apk
+          cp "$APK" out/Flash-v1.1.3-nor8.apk
+          ls -l out/Flash-v1.1.3-nor8.apk
       - name: Assemble signed release APK (R8 on)
         run: |
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
       - name: Verify signature, report APK sizes and rename APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.1.2-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.1.3-debug.apk
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
           BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
-          cp "$APK" out/Flash-v1.1.2.apk
+          cp "$APK" out/Flash-v1.1.3.apk
           ls -l out/*.apk
-          { echo "debug APK bytes: $(wc -c < out/Flash-v1.1.2-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.1.2.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.1.2-nor8.apk)"; } | tee apk-sizes.txt
+          { echo "debug APK bytes: $(wc -c < out/Flash-v1.1.3-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.1.3.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.1.3-nor8.apk)"; } | tee apk-sizes.txt
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk
-          path: out/Flash-v1.1.2-debug.apk
+          path: out/Flash-v1.1.3-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-apk
           path: |
-            out/Flash-v1.1.2.apk
-            out/Flash-v1.1.2-nor8.apk
+            out/Flash-v1.1.3.apk
+            out/Flash-v1.1.3-nor8.apk
             apk-sizes.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -287,7 +287,7 @@ jobs:
             app/build/reports/androidTests/
 
   release:
-    name: GitHub Release flash-v1.1.2 (pons-flash/flash-hark, [release] commit or manual)
+    name: GitHub Release flash-v1.1.3 (pons-flash/flash-hark, [release] commit or manual)
     if: (github.ref == 'refs/heads/pons-flash' || github.ref == 'refs/heads/flash-hark') && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
     needs: [build, emulator]
     runs-on: ubuntu-latest
@@ -296,13 +296,13 @@ jobs:
         with:
           name: release-apk
           path: release-apk
-      - name: Create pre-release flash-v1.1.2 (not Latest)
+      - name: Create pre-release flash-v1.1.3 (not Latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -R release-apk
-          cp "$(find release-apk -name Flash-v1.1.2.apk | head -1)" Flash-v1.1.2.apk
-          gh release create flash-v1.1.2 Flash-v1.1.2.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          cp "$(find release-apk -name Flash-v1.1.3.apk | head -1)" Flash-v1.1.3.apk
+          gh release create flash-v1.1.3 Flash-v1.1.3.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "Flash v1.1.2" \
-            --notes "Flash v1.1.2 pre-release from branch flash-hark (package app.flash, versionName 1.1.2, versionCode 8): faster live scanner, 10k to 3M USD size ladder capped by lender liquidity, header strategy chip, no scan settings card. Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+            --title "Flash v1.1.3" \
+            --notes "Flash v1.1.3 pre-release from branch flash-hark (package app.flash, versionName 1.1.3, versionCode 8): faster live scanner, 10k to 3M USD size ladder capped by lender liquidity, header strategy chip, no scan settings card. Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."

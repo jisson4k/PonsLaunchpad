@@ -5,8 +5,6 @@ import java.math.BigInteger
 
 enum class AppTab(val label: String) {
     DISCOVER("Discover"),
-    FLASH("Flash"),
-    POSITIONS("Positions"),
     WALLET("Wallet"),
     ACTIVITY("Activity")
 }
@@ -289,7 +287,7 @@ data class RpcTestStatus(
 
 @Immutable
 data class FlashSettings(
-    val enabledChainIds: Set<String> = setOf("eth", "base", "arb", "opt", "poly", "bnb", "avax", "rh", "sol", "sui"),
+    val enabledChainIds: Set<String> = setOf("eth", "base", "arb"),
     val customRpcByChain: Map<String, String> = emptyMap(),
     val defaultSlippagePct: Double = 0.5,
     val minProfitUsd: Double = 1.0,
@@ -299,14 +297,18 @@ data class FlashSettings(
     val scanDepth: Int = 3,
     val chainOverrides: Map<String, ChainOverride> = emptyMap(),
     val appIconVariant: String = "navy",
-    val headerChainId: String = "eth"
+    val headerChainId: String = "eth",
+    /** Trade mode: false = Auto (loan ladder, auto slippage, auto profit floor); true = Manual (loanSizeUsd, defaultSlippagePct, minProfitUsd applied flash-wide). */
+    val tradeManual: Boolean = false,
+    /** Deals the owner starred: pinned at the top and alerted when they turn green. */
+    val starredDealIds: Set<String> = emptySet()
 ) {
     fun rpcUrlFor(chain: ChainSpec): String =
         customRpcByChain[chain.id]?.trim()?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
 
     companion object {
-        const val APP_VERSION = "1.1.2"
-        const val VERSION_CODE = 8
+        const val APP_VERSION = "1.1.3"
+        const val VERSION_CODE = 9
     }
 }
 
