@@ -308,7 +308,7 @@ data class FlashSettings(
 
     companion object {
         const val APP_VERSION = "1.1.4"
-        const val VERSION_CODE = 9
+        const val VERSION_CODE = 10
     }
 }
 
