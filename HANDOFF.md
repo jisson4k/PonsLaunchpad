@@ -98,7 +98,9 @@ tap; now `isRefreshing = false`; (3) debug StrictMode now also skips instrumente
 (not only Robolectric) so `connectedDebugAndroidTest` does not die on `DiskReadViolation`
 from `LocalPrefsStore` in `FlashViewModel` init; (4) emulator walk: uiautomator's own dump
 process crash is ignored (only app crashes fail), chain list scrolled for Robinhood, and
-Settings/Discover text checks fixed.
+Settings/Discover text checks fixed; (5) walk crash filter now ignores uiautomator's own dump-process NPE
+(awk counts only `FATAL EXCEPTION` blocks without uiautomator) — in run 52755206238 every walk
+step was OK and instrumented tests passed 4/4, and only that filter produced a false failure.
 - **Local verification:** JDK 21 + Android SDK were reinstalled in the VM (`/tmp/atools`).
   Local runs: unit tests (incl. Robolectric UI tests) pass, `compileDebugAndroidTestKotlin`
   passes, `lintDebug` passes; the emulator walk and instrumented tests run only in CI.

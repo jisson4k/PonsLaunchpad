@@ -183,25 +183,8 @@ done
 # ---- Crash / ANR check ----
 adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null || true
 # Only an app crash counts; uiautomator's own dump process crashes with an NPE on API 30 and must be ignored.
-if python3 - "$OUT/crash.log" <<'PYEOF'
-import sys
-lines = open(sys.argv[1], errors="replace").read().splitlines()
-bad = False
-block = []
-def check(b):
-    global bad
-    if any("FATAL EXCEPTION" in l for l in b):
-        if not any("uiautomator" in l or "commands.uiautomator" in l for l in b):
-            bad = True
-for l in lines:
-    if "FATAL EXCEPTION" in l and block:
-        check(block); block = []
-    block.append(l)
-if block:
-    check(block)
-sys.exit(1 if bad else 0)
-PYEOF
-then echo "FAIL: app FATAL EXCEPTION in logcat"; fail=1; else echo "OK no app FATAL EXCEPTION"; fi
+app_fatal=$(awk '/FATAL EXCEPTION/{if(blk!="" && !u) n++; blk=$0; u=0; next} {blk=blk"\n"$0} /uiautomator/{u=1} END{if(blk!="" && !u) n++; print n+0}' "$OUT/crash.log" 2>/dev/null || echo 0)
+if [ "${app_fatal:-0}" -gt 0 ]; then echo "FAIL: app FATAL EXCEPTION in logcat ($app_fatal)"; fail=1; else echo "OK no app FATAL EXCEPTION"; fi
 if adb logcat -d 2>/dev/null | grep -q "ANR in $PKG"; then echo "FAIL: ANR in logcat"; fail=1; else echo "OK no ANR"; fi
 adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
 echo "EMULATOR WALK RESULT: fail=$fail"
