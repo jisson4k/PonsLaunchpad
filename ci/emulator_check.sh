@@ -116,7 +116,7 @@ expect_text "Discover" "01_discover" "Discover tab"
 expect_text "Arbitrage" "01_discover" "Arbitrage chip"
 expect_text "Triangular" "01_discover" "Triangular chip"
 expect_text "Liquidations" "01_discover" "Liquidations chip"
-expect_text "Auto Flash\|Deploy to arm\|Auto Flash OFF" "01_discover" "Auto Flash pill"
+expect_text "Auto Flash|Deploy to arm|Auto Flash OFF" "01_discover" "Auto Flash pill"
 expect_text "pairs" "01_discover" "status line"
 expect_text "Chains" "01_discover" "Chains section header"
 if has_text "Deploy" "01_discover"; then echo "FAIL: Deploy appears on Discover"; fail=1; else echo "OK no Deploy on Discover"; fi
@@ -148,10 +148,14 @@ tap_label "Import or create" "07_import_dialog" contains
 expect_text "Create New" "07_import_dialog" "create wallet option"
 expect_text "Import" "07_import_dialog" "import wallet option"
 tap_label "Create New" "08_wallet_created" exact
+# A new wallet reveals the seed backup dialog; close it before checking the wallet screen.
+dump_ui "08_wallet_created"
+if has_text "Back up seed phrase" "08_wallet_created" || has_text "Back up seed" "08_wallet_created"; then
+  tap_label "Close" "08b_seed_closed" exact
+fi
 expect_text "Receive" "08_wallet_created" "Receive button"
 expect_text "Gas balance" "08_wallet_created" "Gas balance section"
-if has_text "Select token\|Swap\|Sui\|Solana" "08_wallet_created"; then echo "FAIL: cut wallet feature visible"; fail=1; else echo "OK no cut wallet features"; fi
-tap_label "Close" "09_wallet_closed" exact
+if has_text "Select token|Swap|Sui|Solana" "08_wallet_created"; then echo "FAIL: cut wallet feature visible"; fail=1; else echo "OK no cut wallet features"; fi
 
 # ---- Activity tab ----
 tap_label "Activity" "10_activity" exact
