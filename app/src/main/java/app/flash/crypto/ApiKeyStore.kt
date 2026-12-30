@@ -23,15 +23,13 @@ data class ApiKeyService(
 
 object ApiKeyCatalog {
     val ALL: List<ApiKeyService> = listOf(
-        ApiKeyService("jupiter", "Jupiter", "Solana swap quotes: sent as x-api-key on api.jup.ag; public lite host when empty", "jupiter-api-key", wired = true),
-        ApiKeyService("oneinch", "1inch", "EVM swap quotes: sent as Authorization: Bearer; source is off when empty", "1inch-api-key", wired = true),
-        ApiKeyService("zerox", "0x", "EVM swap quotes: sent as 0x-api-key + 0x-version: v2; source is off when empty", "0x-api-key", wired = true),
-        ApiKeyService("helius", "Helius", "Solana RPC URL (mainnet.helius-rpc.com/?api-key=...)", "helius-api-key", wired = true),
         ApiKeyService("alchemy", "Alchemy", "EVM RPC URL (...g.alchemy.com/v2/...)", "alchemy-api-key", wired = true),
         ApiKeyService("quicknode", "QuickNode", "Custom RPC endpoint: paste your full QuickNode URL", "https://your-endpoint.quiknode.pro/key", wired = true),
-        ApiKeyService("birdeye", "Birdeye", "Stored only: token prices come from CoinGecko in this build", "birdeye-api-key", wired = false),
+        ApiKeyService("custom_rpc", "Custom RPC", "Fallback RPC URL for every chain when no chain RPC is set", "https://...", wired = true),
+        ApiKeyService("oneinch", "1inch", "Stored only: 1inch build endpoint not live-verified this release", "1inch-api-key", wired = false),
+        ApiKeyService("zerox", "0x", "Stored only: 0x build endpoint not live-verified this release", "0x-api-key", wired = false),
         ApiKeyService("odos", "Odos", "Stored only: the Odos hosted API shut down on July 30, 2026", "odos-api-key", wired = false),
-        ApiKeyService("custom_rpc", "Custom RPC", "Fallback RPC URL for every chain when no chain RPC is set", "https://...", wired = true)
+        ApiKeyService("birdeye", "Birdeye", "Stored only: token prices come from CoinGecko in this build", "birdeye-api-key", wired = false)
     )
 
     fun byId(id: String): ApiKeyService? = ALL.firstOrNull { it.id == id }
@@ -69,9 +67,6 @@ object ApiKeyCatalog {
     ): String {
         val hasCustomPerChain = configuredUrl.trim().isNotEmpty() && configuredUrl != defaultUrl
         if (hasCustomPerChain) return configuredUrl
-        if (family == "SOLANA") {
-            lookup("helius")?.trim()?.takeIf { it.isNotEmpty() }?.let { return "https://mainnet.helius-rpc.com/?api-key=$it" }
-        }
         if (family == "EVM") {
             val slug = ALCHEMY_SLUGS[chainId]
             val alchemy = lookup("alchemy")?.trim()

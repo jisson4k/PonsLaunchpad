@@ -1,6 +1,7 @@
 package app.flash.crypto
 
 import app.flash.data.ChainSpec
+import app.flash.net.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,17 +24,21 @@ data class EvmReceipt(
     val gasUsed: BigInteger,
     val effectiveGasPrice: BigInteger,
     val blockNumber: Long,
-    val contractAddress: String? = null
+    val contractAddress: String? = null,
+    val logs: List<EvmLog> = emptyList()
+)
+
+data class Eip1559Fees(
+    val maxFeePerGas: BigInteger,
+    val maxPriorityFeePerGas: BigInteger,
+    val nextBaseFee: BigInteger
 )
 
 /**
  * Multi-chain EVM JSON-RPC client supporting ethCallBatch, EIP-1559 signing, contract deployment, and receipt polling.
  */
 class EvmRpcClient(
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val http: OkHttpClient = Http.shared
 ) {
     private val idCounter = AtomicInteger(1)
     private val jsonMedia = "application/json".toMediaType()
@@ -91,6 +96,37 @@ class EvmRpcClient(
     suspend fun getGasPrice(rpcUrl: String): Result<BigInteger> =
         rpcCall(rpcUrl, "eth_gasPrice", JSONArray()).mapCatching {
             parseHexBigInt(it as? String)
+        }
+
+    /** EIP-1559 fees from eth_feeHistory: next base fee + median 50th-percentile tip. */
+    suspend fun getEip1559Fees(rpcUrl: String): Result<Eip1559Fees> =
+        rpcCall(rpcUrl, "eth_feeHistory", JSONArray().put("0x5").put("latest").put(JSONArray().put(50))).mapCatching {
+            val o = it as? JSONObject ?: error("Missing feeHistory")
+            val baseArr = o.optJSONArray("baseFeePerGas") ?: error("Missing baseFeePerGas")
+            val baseNext = parseHexBigInt(baseArr.optString(baseArr.length() - 1))
+            val rewardArr = o.optJSONArray("reward")
+            val tips = mutableListOf<BigInteger>()
+            if (rewardArr != null) {
+                for (i in 0 until rewardArr.length()) {
+                    val row = rewardArr.optJSONArray(i) ?: continue
+                    if (row.length() > 0) tips += parseHexBigInt(row.optString(0))
+                }
+            }
+            val tip = if (tips.isEmpty()) BigInteger.valueOf(1_000_000_000L) else {
+                val sorted = tips.sorted()
+                sorted[sorted.size / 2]
+            }
+            val maxPriority = tip.coerceAtLeast(BigInteger.valueOf(100_000_000L))
+            Eip1559Fees(
+                maxFeePerGas = baseNext.multiply(BigInteger.valueOf(2)).add(maxPriority),
+                maxPriorityFeePerGas = maxPriority,
+                nextBaseFee = baseNext
+            )
+        }
+
+    suspend fun sendRawTransaction(rpcUrl: String, signedHex: String): Result<String> =
+        rpcCall(rpcUrl, "eth_sendRawTransaction", JSONArray().put(signedHex)).mapCatching {
+            (it as? String)?.takeIf { s -> s.startsWith("0x") } ?: error("Empty tx hash")
         }
 
     suspend fun estimateGas(
@@ -242,7 +278,22 @@ class EvmRpcClient(
             val effPrice = parseHexBigInt(o.optString("effectiveGasPrice"))
             val block = o.optString("blockNumber").removePrefix("0x").toLongOrNull(16) ?: 0L
             val contractAddr = o.optString("contractAddress").takeIf { it.startsWith("0x") && it.length == 42 }
-            EvmReceipt(status, gasUsed, effPrice, block, contractAddr)
+            val logs = mutableListOf<EvmLog>()
+            val logArr = o.optJSONArray("logs")
+            if (logArr != null) {
+                for (i in 0 until logArr.length()) {
+                    val lo = logArr.optJSONObject(i) ?: continue
+                    val tpArr = lo.optJSONArray("topics")
+                    val tpList = if (tpArr != null) List(tpArr.length()) { tpArr.optString(it) } else emptyList()
+                    logs += EvmLog(
+                        address = lo.optString("address"),
+                        topics = tpList,
+                        data = lo.optString("data"),
+                        blockNumber = lo.optString("blockNumber").removePrefix("0x").toLongOrNull(16) ?: 0L
+                    )
+                }
+            }
+            EvmReceipt(status, gasUsed, effPrice, block, contractAddr, logs)
         }
 
     suspend fun getLogs(

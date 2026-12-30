@@ -6,9 +6,9 @@ import app.flash.data.FlashLenderSpec
 import app.flash.data.TokenSpec
 
 /**
- * Official chain definitions, live-verified flash lenders (ordered zero-fee first),
- * and canonical ERC-20 / SPL / Sui coin registries.
- * Unverified entries stay visible with verified = false ("Not verified yet").
+ * EVM chain definitions, live-verified flash lenders (zero-fee first) and token registries.
+ * Every address here was read live (eth_getCode / eth_call) and is listed in ADDRESSES.md.
+ * Chains/capabilities without a verified source stay off with one short reason.
  */
 object ChainRegistry {
     val CHAINS: List<ChainSpec> = listOf(
@@ -25,7 +25,9 @@ object ChainRegistry {
             dexScreenerId = "ethereum",
             kyberChainSlug = "ethereum",
             wrappedNative = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
-            uniV4PoolManager = "0x000000000004444c5dc75cB358380D2e3dE08A90"
+            uniV4PoolManager = "0x000000000004444c5dc75cB358380D2e3dE08A90",
+            quoterV2 = "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
         ),
         ChainSpec(
             id = "base",
@@ -40,7 +42,9 @@ object ChainRegistry {
             dexScreenerId = "base",
             kyberChainSlug = "base",
             wrappedNative = "0x4200000000000000000000000000000000000006",
-            uniV4PoolManager = "0x498581fF718922c3f8e6A244956aF099B2652b2b"
+            uniV4PoolManager = "0x498581fF718922c3f8e6A244956aF099B2652b2b",
+            quoterV2 = "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
         ),
         ChainSpec(
             id = "arb",
@@ -55,7 +59,9 @@ object ChainRegistry {
             dexScreenerId = "arbitrum",
             kyberChainSlug = "arbitrum",
             wrappedNative = "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-            uniV4PoolManager = "0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32"
+            uniV4PoolManager = "0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32",
+            quoterV2 = "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
         ),
         ChainSpec(
             id = "opt",
@@ -131,36 +137,6 @@ object ChainRegistry {
             kyberChainSlug = "",
             wrappedNative = "0x0000000000000000000000000000000000000000",
             uniV4PoolManager = TradeAbi.EXPECTED_POOL_MANAGER
-        ),
-        ChainSpec(
-            id = "sol",
-            name = "Solana",
-            family = ChainFamily.SOLANA,
-            chainId = 0L,
-            nativeSymbol = "SOL",
-            nativeDecimals = 9,
-            defaultRpcUrl = "https://api.mainnet-beta.solana.com",
-            fallbackRpcUrls = emptyList(),
-            explorerBaseUrl = "https://solscan.io",
-            dexScreenerId = "solana",
-            kyberChainSlug = "",
-            wrappedNative = "So11111111111111111111111111111111111111112",
-            uniV4PoolManager = ""
-        ),
-        ChainSpec(
-            id = "sui",
-            name = "Sui",
-            family = ChainFamily.SUI,
-            chainId = 0L,
-            nativeSymbol = "SUI",
-            nativeDecimals = 9,
-            defaultRpcUrl = "https://graphql.mainnet.sui.io/graphql",
-            fallbackRpcUrls = emptyList(),
-            explorerBaseUrl = "https://suiscan.xyz/mainnet",
-            dexScreenerId = "sui",
-            kyberChainSlug = "",
-            wrappedNative = "0x2::sui::SUI",
-            uniV4PoolManager = ""
         )
     )
 
@@ -191,307 +167,128 @@ object ChainRegistry {
         TokenSpec("bnb", "USDT", "Tether USD", "0x55d398326f99059fF775485246999027B3197955", 18, true),
         // Avalanche
         TokenSpec("avax", "WAVAX", "Wrapped AVAX", "0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7", 18),
-        TokenSpec("avax", "USDC", "USD Coin", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", 6, true),
-        // Solana
-        TokenSpec("sol", "SOL", "Wrapped SOL", "So11111111111111111111111111111111111111112", 9),
-        TokenSpec("sol", "USDC", "USD Coin", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", 6, true),
-        // Sui
-        TokenSpec("sui", "SUI", "Sui", "0x2::sui::SUI", 9),
-        TokenSpec("sui", "USDC", "USD Coin", "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC", 6, true)
+        TokenSpec("avax", "USDC", "USD Coin", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", 6, true)
     )
 
-    /**
-     * Lenders ordered zero-fee first within each chain.
-     * Unverified lenders stay visible with verified = false ("Not verified yet").
-     */
+    /** Verified EVM flash lenders, zero-fee first within each chain. */
     val FLASH_LENDERS: List<FlashLenderSpec> = listOf(
-        // Ethereum (zero-fee first)
+        // Ethereum
         FlashLenderSpec(
-            id = "eth_balancer_v2",
-            chainId = "eth",
-            name = "Balancer V2 Vault",
-            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
-            feeBps = 0,
-            callbackName = "receiveFlashLoan",
-            verified = true,
-            verificationNote = "Live bytecode verified (24,512 bytes)",
-            supportsMultiAsset = true
+            id = "eth_balancer_v2", chainId = "eth", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Live bytecode verified (24,512 bytes)", supportsMultiAsset = true
         ),
         FlashLenderSpec(
-            id = "eth_morpho_blue",
-            chainId = "eth",
-            name = "Morpho Blue",
-            address = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
-            feeBps = 0,
-            callbackName = "onMorphoFlashLoan",
-            verified = true,
+            id = "eth_morpho_blue", chainId = "eth", name = "Morpho Blue",
+            address = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb", feeBps = 0,
+            callbackName = "onMorphoFlashLoan", verified = true,
             verificationNote = "Live bytecode verified (15,623 bytes)"
         ),
         FlashLenderSpec(
-            id = "eth_spark",
-            chainId = "eth",
-            name = "SparkLend (Aave v3 fork)",
+            id = "eth_spark", chainId = "eth", name = "SparkLend",
             address = "0xC13e21B648A5Ee794902342038FF3aDAB66BE987",
-            providerAddress = "0x02C3eA4e34C0cBd694D2adFa2c690EECbC1793eE",
-            feeBps = 0,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 0 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
+            providerAddress = "0x02C3eA4e34C0cBd694D2adFa2c690EECbC1793eE", feeBps = 0,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 0 bps",
+            isAaveFork = true, supportsMultiAsset = true
         ),
         FlashLenderSpec(
-            id = "eth_dss_flash",
-            chainId = "eth",
-            name = "Maker / Sky DssFlash (DAI)",
-            address = "0x60744434d6339a6B27d73d9Eda62b6F66a0a04FA",
-            feeBps = 0,
-            callbackName = "onFlashLoan",
-            verified = true,
-            verificationNote = "Live bytecode verified (6,740 bytes)"
-        ),
-        FlashLenderSpec(
-            id = "eth_gho_minter",
-            chainId = "eth",
-            name = "GHO FlashMinter",
-            address = "0xb639D208Bcf0589D54FaC24E655C79EC529762B8",
-            feeBps = 0,
-            callbackName = "onFlashLoan",
-            verified = true,
-            verificationNote = "Live bytecode verified (3,828 bytes)"
-        ),
-        FlashLenderSpec(
-            id = "eth_aave_v3",
-            chainId = "eth",
-            name = "Aave V3",
+            id = "eth_aave_v3", chainId = "eth", name = "Aave V3",
             address = "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2",
-            providerAddress = "0x2f39d218133AFaB8F2B819B1066c7E434Ad94E9e",
-            feeBps = 5,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
+            providerAddress = "0x2f39d218133AFaB8F2B819B1066c7E434Ad94E9e", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         ),
         FlashLenderSpec(
-            id = "eth_euler_v2",
-            chainId = "eth",
-            name = "Euler V2",
-            address = "",
-            feeBps = null,
-            callbackName = "onFlashLoan",
-            verified = false,
-            verificationNote = "Not verified yet — dynamic per-vault factory"
+            id = "eth_euler_v2", chainId = "eth", name = "Euler V2", address = "",
+            feeBps = null, callbackName = "onFlashLoan", verified = false,
+            verificationNote = "Off: dynamic per-vault factory, no single verified pool"
         ),
         // Base
         FlashLenderSpec(
-            id = "base_balancer_v2",
-            chainId = "base",
-            name = "Balancer V2 Vault",
-            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
-            feeBps = 0,
-            callbackName = "receiveFlashLoan",
-            verified = true,
-            verificationNote = "Canonical Vault deployment",
-            supportsMultiAsset = true
+            id = "base_balancer_v2", chainId = "base", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
         ),
         FlashLenderSpec(
-            id = "base_morpho_blue",
-            chainId = "base",
-            name = "Morpho Blue",
-            address = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
-            feeBps = 0,
-            callbackName = "onMorphoFlashLoan",
-            verified = true,
-            verificationNote = "Canonical Morpho Blue deployment"
+            id = "base_morpho_blue", chainId = "base", name = "Morpho Blue",
+            address = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb", feeBps = 0,
+            callbackName = "onMorphoFlashLoan", verified = true,
+            verificationNote = "Canonical Morpho Blue deployment, live code verified"
         ),
         FlashLenderSpec(
-            id = "base_aave_v3",
-            chainId = "base",
-            name = "Aave V3",
+            id = "base_aave_v3", chainId = "base", name = "Aave V3",
             address = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5",
-            providerAddress = "0xe20fCBdBfFC4Dd138cE8b2E6FBb6CB49777ad64D",
-            feeBps = 5,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
+            providerAddress = "0xe20fCBdBfFC4Dd138cE8b2E6FBb6CB49777ad64D", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         ),
         // Arbitrum
         FlashLenderSpec(
-            id = "arb_balancer_v2",
-            chainId = "arb",
-            name = "Balancer V2 Vault",
-            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
-            feeBps = 0,
-            callbackName = "receiveFlashLoan",
-            verified = true,
-            verificationNote = "Canonical Vault deployment",
-            supportsMultiAsset = true
+            id = "arb_balancer_v2", chainId = "arb", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
         ),
         FlashLenderSpec(
-            id = "arb_aave_v3",
-            chainId = "arb",
-            name = "Aave V3",
+            id = "arb_aave_v3", chainId = "arb", name = "Aave V3",
             address = "0x794a61358D6845594F94dc1DB02A252b5b4814aD",
-            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb",
-            feeBps = 5,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
+            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         ),
         // Optimism
         FlashLenderSpec(
-            id = "opt_balancer_v2",
-            chainId = "opt",
-            name = "Balancer V2 Vault",
-            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
-            feeBps = 0,
-            callbackName = "receiveFlashLoan",
-            verified = true,
-            verificationNote = "Canonical Vault deployment",
-            supportsMultiAsset = true
+            id = "opt_balancer_v2", chainId = "opt", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
         ),
         FlashLenderSpec(
-            id = "opt_aave_v3",
-            chainId = "opt",
-            name = "Aave V3",
+            id = "opt_aave_v3", chainId = "opt", name = "Aave V3",
             address = "0x794a61358D6845594F94dc1DB02A252b5b4814aD",
-            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb",
-            feeBps = 5,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
+            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         ),
         // Polygon
         FlashLenderSpec(
-            id = "poly_balancer_v2",
-            chainId = "poly",
-            name = "Balancer V2 Vault",
-            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
-            feeBps = 0,
-            callbackName = "receiveFlashLoan",
-            verified = true,
-            verificationNote = "Canonical Vault deployment",
-            supportsMultiAsset = true
+            id = "poly_balancer_v2", chainId = "poly", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
         ),
         FlashLenderSpec(
-            id = "poly_aave_v3",
-            chainId = "poly",
-            name = "Aave V3",
+            id = "poly_aave_v3", chainId = "poly", name = "Aave V3",
             address = "0x794a61358D6845594F94dc1DB02A252b5b4814aD",
-            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb",
-            feeBps = 5,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
+            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         ),
         // BNB
         FlashLenderSpec(
-            id = "bnb_aave_v3",
-            chainId = "bnb",
-            name = "Aave V3",
+            id = "bnb_aave_v3", chainId = "bnb", name = "Aave V3",
             address = "0x6807dc923806fe8Fd134338EABCA509979a7e0cB",
-            providerAddress = "0xff75B6da14FfbbfD355Daf7a2731456b3562Ba6D",
-            feeBps = 5,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
+            providerAddress = "0xff75B6da14FfbbfD355Daf7a2731456b3562Ba6D", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         ),
         // Avalanche
         FlashLenderSpec(
-            id = "avax_aave_v3",
-            chainId = "avax",
-            name = "Aave V3",
+            id = "avax_aave_v3", chainId = "avax", name = "Aave V3",
             address = "0x794a61358D6845594F94dc1DB02A252b5b4814aD",
-            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb",
-            feeBps = 5,
-            callbackName = "executeOperation",
-            verified = true,
-            verificationNote = "Live getPool() & FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
-            isAaveFork = true,
-            supportsMultiAsset = true
-        ),
-        // Solana
-        FlashLenderSpec(
-            id = "sol_kamino",
-            chainId = "sol",
-            name = "Kamino Lending",
-            address = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
-            feeBps = null,
-            callbackName = "flash_borrow_reserve_liquidity",
-            verified = true,
-            verificationNote = "Solana executable program verified live"
-        ),
-        FlashLenderSpec(
-            id = "sol_marginfi",
-            chainId = "sol",
-            name = "MarginFi v2",
-            address = "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA",
-            feeBps = null,
-            callbackName = "lending_account_start_flashloan",
-            verified = true,
-            verificationNote = "Solana executable program verified live"
-        ),
-        FlashLenderSpec(
-            id = "sol_save",
-            chainId = "sol",
-            name = "Save (Solend)",
-            address = "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo",
-            feeBps = null,
-            callbackName = "FlashBorrowReserveLiquidity",
-            verified = true,
-            verificationNote = "Solana executable program verified live"
-        ),
-        // Sui
-        FlashLenderSpec(
-            id = "sui_deepbook_v3",
-            chainId = "sui",
-            name = "DeepBook v3",
-            address = "0x2c8d603bc51326b8c13cef9dd07031a408a48dddb541963357661df5d3204809",
-            feeBps = null,
-            callbackName = "borrow_flashloan_base/quote",
-            verified = true,
-            verificationNote = "Verified Move package via Sui GraphQL"
-        ),
-        FlashLenderSpec(
-            id = "sui_cetus",
-            chainId = "sui",
-            name = "Cetus CLMM",
-            address = "0x1eabed72c53feb3805120a081dc15963c204dc8d091542592abaf7a35689b2fb",
-            feeBps = null,
-            callbackName = "flash_swap",
-            verified = true,
-            verificationNote = "Verified Move package via Sui GraphQL"
-        ),
-        FlashLenderSpec(
-            id = "sui_scallop",
-            chainId = "sui",
-            name = "Scallop Core",
-            address = "0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf",
-            feeBps = null,
-            callbackName = "borrow_flash_loan",
-            verified = true,
-            verificationNote = "Verified Move package via Sui GraphQL"
-        ),
-        FlashLenderSpec(
-            id = "sui_navi",
-            chainId = "sui",
-            name = "Navi Lending",
-            address = "0xd899cf7d2b5db716bd2cf55599fb0d5ee38a3061e7b6bb6eebf73fa5bc4c815",
-            feeBps = null,
-            callbackName = "flash_loan",
-            verified = false,
-            verificationNote = "Not verified yet — Sui GraphQL returned null"
+            providerAddress = "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         )
     )
 
@@ -505,6 +302,9 @@ object ChainRegistry {
 
     fun aavePoolsForChain(chainId: String): List<FlashLenderSpec> =
         FLASH_LENDERS.filter { it.chainId == chainId && it.isAaveFork && it.verified }
+
+    fun lenderById(chainId: String, lenderId: String): FlashLenderSpec? =
+        FLASH_LENDERS.firstOrNull { it.chainId == chainId && it.id == lenderId }
 
     fun allowlistedTargetsForChain(chainId: String): List<String> = when (chainId) {
         "eth" -> listOf(

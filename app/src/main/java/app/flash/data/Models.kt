@@ -5,13 +5,11 @@ import java.math.BigInteger
 
 enum class AppTab(val label: String) {
     DISCOVER("Discover"),
-    FLASH("Flash"),
-    POSITIONS("Positions"),
     WALLET("Wallet"),
     ACTIVITY("Activity")
 }
 
-enum class ChainFamily { EVM, SOLANA, SUI }
+enum class ChainFamily { EVM }
 
 @Immutable
 data class ChainSpec(
@@ -27,7 +25,9 @@ data class ChainSpec(
     val dexScreenerId: String,
     val kyberChainSlug: String,
     val wrappedNative: String,
-    val uniV4PoolManager: String
+    val uniV4PoolManager: String,
+    val quoterV2: String = "",
+    val multicall3: String = ""
 )
 
 @Immutable
@@ -55,36 +55,11 @@ data class FlashLenderSpec(
     val supportsMultiAsset: Boolean = false
 )
 
-enum class FlashStrategy(val label: String, val summary: String) {
-    ARBITRAGE("Arbitrage", "Borrow, buy on route A, sell on route B, repay."),
-    TRIANGULAR_ARB("Triangular Arbitrage", "Borrow A, swap A → B → C → A, repay."),
-    LIQUIDATION("Liquidation", "Borrow debt asset, liquidate, swap seized collateral, repay."),
-    COLLATERAL_SWAP("Collateral Swap", "Swap a position's collateral asset atomically."),
-    DEBT_SWAP("Debt Swap", "Swap a position's debt asset atomically."),
-    REFINANCE("Refinance", "Move a position between lending protocols in one tx."),
-    LEVERAGE("Leverage Up / Down", "Loop or unwind collateral and debt in one tx."),
-    CLOSE_POSITION("Close Position", "Flash-repay all debt, withdraw collateral, swap, repay."),
-    CUSTOM("Custom Steps", "Arrange ordered swap, supply, borrow, repay, withdraw, liquidate steps.")
+enum class FlashStrategy(val label: String) {
+    ARBITRAGE("Arbitrage"),
+    TRIANGULAR("Triangular"),
+    LIQUIDATION("Liquidations")
 }
-
-enum class CustomStepKind(val label: String) {
-    SWAP("Swap"),
-    SUPPLY("Supply"),
-    BORROW("Borrow"),
-    REPAY("Repay"),
-    WITHDRAW("Withdraw"),
-    LIQUIDATE("Liquidate")
-}
-
-@Immutable
-data class CustomFlashStep(
-    val id: String,
-    val kind: CustomStepKind,
-    val protocol: String,
-    val tokenIn: String,
-    val tokenOut: String,
-    val amount: String
-)
 
 enum class WalletImportKind(val label: String) {
     SEED_12("12-word Seed"),
@@ -98,15 +73,8 @@ data class MultiChainWallet(
     val nickname: String,
     val importKind: WalletImportKind,
     val evmAddress: String,
-    val solanaAddress: String = "",
-    val suiAddress: String = "",
-    val evmPath: String = "m/44'/60'/0'/0/0",
-    val solanaPath: String = "m/44'/501'/0'/0'",
-    val suiPath: String = "m/44'/784'/0'/0'/0'"
-) {
-    val hasSeedDerivedChains: Boolean
-        get() = solanaAddress.isNotBlank() && suiAddress.isNotBlank()
-}
+    val evmPath: String = "m/44'/60'/0'/0/0"
+)
 
 @Immutable
 data class TokenHolding(
@@ -122,29 +90,6 @@ data class TokenHolding(
 ) {
     val usdValue: Double? get() = usdPrice?.let { balance * it }
 }
-
-@Immutable
-data class ArbitrageOpportunity(
-    val id: String,
-    val chainId: String,
-    val pairLabel: String,
-    val tokenInAddress: String,
-    val tokenInSymbol: String,
-    val tokenInDecimals: Int,
-    val tokenOutAddress: String,
-    val tokenOutSymbol: String,
-    val tokenOutDecimals: Int,
-    val amountInHuman: String,
-    val routeABuy: String,
-    val routeBSell: String,
-    val routeAOutHuman: Double,
-    val routeBOutHuman: Double,
-    val grossDiffUsd: Double,
-    val estLoanFeeUsd: Double,
-    val estGasUsd: Double,
-    val netProfitUsd: Double,
-    val fetchedAtMs: Long = System.currentTimeMillis()
-)
 
 @Immutable
 data class LiquidationOpportunity(
@@ -167,76 +112,6 @@ data class LiquidationOpportunity(
     val debtRaw: String = "",
     val marketId: String = "",
     val lltvRaw: String = ""
-)
-
-@Immutable
-data class LendingPosition(
-    val id: String,
-    val chainId: String,
-    val protocol: String,
-    val poolAddress: String,
-    val totalCollateralUsd: Double,
-    val totalDebtUsd: Double,
-    val availableBorrowsUsd: Double,
-    val currentLiquidationThresholdPct: Double,
-    val ltvPct: Double,
-    val healthFactor: Double,
-    val collateralSymbol: String = "Multi-asset",
-    val debtSymbol: String = "Multi-asset",
-    val collateralAssetAddress: String = "",
-    val debtAssetAddress: String = "",
-    val isAaveFork: Boolean = true,
-    val marketId: String = ""
-)
-
-@Immutable
-data class FlashSimulationResult(
-    val isSuccess: Boolean,
-    val grossProfitToken: Double = 0.0,
-    val grossProfitUsd: Double = 0.0,
-    val loanFeeToken: Double = 0.0,
-    val loanFeeUsd: Double = 0.0,
-    val swapFeeUsd: Double = 0.0,
-    val priceImpactPct: Double = 0.0,
-    val gasFeeToken: Double = 0.0,
-    val gasFeeUsd: Double = 0.0,
-    val netProfitToken: Double = 0.0,
-    val netProfitUsd: Double = 0.0,
-    val assetSymbol: String = "",
-    val revertReason: String? = null,
-    val routeSummary: String = "",
-    val simulatedOnChain: Boolean = false,
-    val simulatedBlock: Long = 0L,
-    val executorAddress: String = "",
-    val calldataHex: String = "",
-    val gasLimit: BigInteger = BigInteger.ZERO,
-    val quotePreviewText: String = "",
-    val unallowlistedTarget: String? = null,
-    val stepDescriptions: List<String> = emptyList(),
-    val profitRecipient: String = "",
-    val liquidityNote: String? = null,
-    val approvals: List<FlashApproval> = emptyList()
-)
-
-/** An approval (ERC-20 approve, Aave aToken approve, approveDelegation, Permit2) needed before a main tx. */
-@Immutable
-data class FlashApproval(
-    val kind: String,
-    val target: String,
-    val token: String,
-    val spender: String,
-    val amountRaw: BigInteger,
-    val label: String
-)
-
-enum class DealStatus { RUNNING, SENT, FAILED }
-
-@Immutable
-data class DealExecResult(
-    val status: DealStatus,
-    val message: String,
-    val txHash: String = "",
-    val explorerUrl: String = ""
 )
 
 @Immutable
@@ -268,6 +143,7 @@ data class ActivityRecord(
     val explorerUrl: String,
     val realizedNetUsd: Double? = null,
     val gasPaidLabel: String? = null,
+    val isAuto: Boolean = false,
     val errorReason: String? = null,
     val timestampMillis: Long = System.currentTimeMillis()
 )
@@ -289,24 +165,27 @@ data class RpcTestStatus(
 
 @Immutable
 data class FlashSettings(
-    val enabledChainIds: Set<String> = setOf("eth", "base", "arb", "opt", "poly", "bnb", "avax", "rh", "sol", "sui"),
+    val enabledChainIds: Set<String> = setOf("eth", "base", "arb"),
     val customRpcByChain: Map<String, String> = emptyMap(),
     val defaultSlippagePct: Double = 0.5,
-    val minProfitUsd: Double = 1.0,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val loanSizeUsd: Double = 100.0,
-    val autoRefreshSec: Int = 12,
-    val scanDepth: Int = 3,
-    val chainOverrides: Map<String, ChainOverride> = emptyMap(),
     val appIconVariant: String = "navy",
-    val headerChainId: String = "eth"
+    val headerChainId: String = "eth",
+    // Auto Flash execution limits. They apply only to execution, never to scanning.
+    val autoFlashEnabled: Boolean = true,
+    val autoFlashMinNetUsd: Double = 1.0,
+    val autoFlashMaxGasUsd: Double = 2.0,
+    val autoFlashDailyGasCapUsd: Double = 10.0,
+    val gasFloorUsd: Double = 0.5,
+    val backgroundMode: Boolean = true
 ) {
     fun rpcUrlFor(chain: ChainSpec): String =
         customRpcByChain[chain.id]?.trim()?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
 
     companion object {
-        const val APP_VERSION = "1.1.0"
-        const val VERSION_CODE = 6
+        const val APP_VERSION = "1.2.0"
+        const val VERSION_CODE = 8
+        const val GREEN_MIN_NET_USD = 1.0
     }
 }
 
@@ -319,21 +198,6 @@ data class SwapQuoteResult(
     val routerTarget: String = "",
     val txDataHex: String = "",
     val rawJson: String = "",
-    val priceImpactPct: Double = 0.0
-)
-
-/** Deep-link payload sent from Discover or Positions into Tab 2 (Flash). */
-@Immutable
-data class FlashPrefill(
-    val chainId: String,
-    val strategy: FlashStrategy,
-    val tokenInAddress: String = "",
-    val tokenInSymbol: String = "",
-    val tokenOutAddress: String = "",
-    val tokenOutSymbol: String = "",
-    val amountHuman: String = "",
-    val borrowerAddress: String = "",
-    val protocolAddress: String = "",
-    val note: String = "",
-    val nonce: Long = System.currentTimeMillis()
+    val priceImpactPct: Double = 0.0,
+    val feeTier: Int = 0
 )

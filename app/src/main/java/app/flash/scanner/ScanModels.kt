@@ -2,8 +2,10 @@ package app.flash.scanner
 
 import androidx.compose.runtime.Immutable
 import app.flash.data.ChainFamily
+import app.flash.data.FlashSettings
+import app.flash.data.FlashStrategy
 
-enum class RouteKind { ROUND_TRIP, CROSS_VENUE, TRIANGULAR }
+enum class RouteKind { ROUND_TRIP, CROSS_VENUE, TRIANGULAR, LIQUIDATION }
 
 @Immutable
 data class RouteLeg(
@@ -18,8 +20,9 @@ data class RouteLeg(
 data class ScanOpportunity(
     val id: String,
     val chainId: String,
-    val family: ChainFamily,
+    val family: ChainFamily = ChainFamily.EVM,
     val pairLabel: String,
+    val strategy: FlashStrategy,
     val tokenInAddress: String,
     val tokenInSymbol: String,
     val tokenInDecimals: Int,
@@ -28,11 +31,13 @@ data class ScanOpportunity(
     val tokenOutDecimals: Int,
     val sizeUsd: Double,
     val amountInHuman: Double,
+    val amountInRaw: String,
     val routeLabel: String,
     val routeKind: RouteKind,
     val legs: List<RouteLeg>,
     val grossDiffUsd: Double,
     val loanFeeBps: Int?,
+    val lenderId: String = "",
     val lenderName: String,
     val loanFeeLabel: String,
     val loanFeeUsd: Double,
@@ -47,52 +52,22 @@ data class ScanOpportunity(
     val buySourceId: String = "",
     val sellSourceId: String = ""
 ) {
-    val isGreen: Boolean get() = netProfitUsd >= GREEN_MIN_NET_USD
-
-    companion object {
-        const val GREEN_MIN_NET_USD = 1.0
-    }
+    val isGreen: Boolean get() = netProfitUsd >= FlashSettings.GREEN_MIN_NET_USD
 }
 
-sealed interface ScanSuggestion {
-    val text: String
-
-    data class BetterSize(val sizeUsd: Double, val netUsd: Double) : ScanSuggestion {
-        override val text: String get() = "Try ${app.flash.data.ScanSizes.format(sizeUsd)} size → net ${usd(netUsd)}"
-    }
-
-    data class BetterRoute(val routeLabel: String, val sizeUsd: Double, val netUsd: Double) : ScanSuggestion {
-        override val text: String get() = "Use route $routeLabel at ${app.flash.data.ScanSizes.format(sizeUsd)} → net ${usd(netUsd)}"
-    }
-
-    data class CheaperLender(val lenderName: String, val feeBps: Int, val netUsd: Double) : ScanSuggestion {
-        override val text: String get() = "Borrow from $lenderName ($feeBps bps) → net ${usd(netUsd)}"
-    }
-
-    data class WaitForGas(val targetGwei: Double, val netUsd: Double) : ScanSuggestion {
-        override val text: String get() = "Wait for gas ≤ ${"%.3f".format(java.util.Locale.US, targetGwei)} gwei → net ${usd(netUsd)}"
-    }
-
-    data class OtherChain(val chainId: String, val chainName: String, val netUsd: Double) : ScanSuggestion {
-        override val text: String get() = "Same pair is green on $chainName → net ${usd(netUsd)}"
-    }
-}
-
-private fun usd(v: Double): String = app.flash.data.ScanSizes.format(v).let { if (v > 0) "+$it" else it }
-
-/** A pair on a chain: its best opportunity now, the full size/route table, and live suggestions. */
+/** One pair: its best live opportunity now plus the size table. Stable id across cycles. */
 @Immutable
-data class PairDeal(
+data class Deal(
     val id: String,
     val chainId: String,
     val chainName: String,
     val family: ChainFamily,
     val pairLabel: String,
+    val strategy: FlashStrategy,
     val tokenInSymbol: String,
     val tokenOutSymbol: String,
     val best: ScanOpportunity,
     val bySize: List<ScanOpportunity>,
-    val suggestions: List<ScanSuggestion>,
     val updatedAtMs: Long,
     val sizesFound: Int,
     val totalQuotes: Int
@@ -100,19 +75,27 @@ data class PairDeal(
     val isGreen: Boolean get() = best.isGreen
 }
 
+/** What the scanner needs for one cycle. It never carries owner sizing or min-net settings. */
+data class ScanRequest(
+    val enabledChainIds: Set<String>,
+    val strategies: Set<FlashStrategy> = FlashStrategy.entries.toSet(),
+    val rpcUrls: Map<String, String> = emptyMap(),
+    val walletAddress: String = "",
+    val executorByChain: Map<String, String> = emptyMap()
+)
+
 @Immutable
-data class ScanResult(
-    val deals: List<PairDeal>,
-    val opportunities: List<ScanOpportunity>,
-    val errors: List<String>,
-    val notes: List<String>,
+data class CycleStats(
+    val cycleNumber: Int,
     val startedAtMs: Long,
     val finishedAtMs: Long,
-    val chainLastRefreshMs: Map<String, Long>,
+    val durationMs: Long,
+    val pairsScanned: Int,
+    val greens: Int,
     val quotesRequested: Int,
-    val quotesFailed: Int
-) {
-    val greens: List<PairDeal> get() = deals.filter { it.isGreen }
-    val closest: List<PairDeal> get() = deals.filterNot { it.isGreen }.sortedByDescending { it.best.netProfitUsd }.take(5)
-    val durationMs: Long get() = (finishedAtMs - startedAtMs).coerceAtLeast(1L)
-}
+    val quotesFailed: Int,
+    val sourceHealth: Map<String, String>,
+    val chainLastRefreshMs: Map<String, Long>,
+    val errors: List<String>,
+    val notes: List<String>
+)

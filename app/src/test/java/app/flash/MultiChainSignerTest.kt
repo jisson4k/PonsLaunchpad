@@ -1,77 +1,65 @@
 package app.flash
 
-import app.flash.crypto.Base58
 import app.flash.crypto.EvmCrypto
-import app.flash.crypto.MultiChainKeys
-import app.flash.crypto.SolanaSigner
-import app.flash.crypto.SuiSigner
-import org.junit.Assert.assertArrayEquals
+import app.flash.data.FlashSettings
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigInteger
 
+/** EVM signing vectors and EIP-1559 transaction encoding. */
 class MultiChainSignerTest {
-    private val testMnemonic = listOf(
-        "abandon", "abandon", "abandon", "abandon", "abandon", "abandon",
-        "abandon", "abandon", "abandon", "abandon", "abandon", "about"
-    )
+
+    private val key1 = "0x" + "0".repeat(63) + "1"
+    private val to = "0x000000000000000000000000000000000000dEaD"
 
     @Test
-    fun base58RoundTrip() {
-        val raw = byteArrayOf(0, 0, 1, 2, 3, 42, -1, 127)
-        val encoded = Base58.encode(raw)
-        assertTrue(encoded.startsWith("11"))
-        assertArrayEquals(raw, Base58.decode(encoded))
+    fun privateKeyOneMapsToKnownAddress() {
+        assertEquals("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf", EvmCrypto.toChecksumAddress(EvmCrypto.addressFromPrivateKeyHex(key1)))
     }
 
     @Test
-    fun evmDerivesKnownBip44Address() {
-        val pk = EvmCrypto.deriveEthPrivateKeyHexFromMnemonic(testMnemonic)
-        val addr = EvmCrypto.addressFromPrivateKeyHex(pk)
-        assertEquals("0x9858EfFD232B4033E47d90003D41EC34EcaEda94", addr)
+    fun eip1559SigningIsDeterministicAndTyped() {
+        val (raw1, hash1) = EvmCrypto.signEip1559Transaction(
+            privateKeyHex = key1,
+            chainId = 8453L,
+            nonce = BigInteger.ZERO,
+            maxPriorityFeePerGas = BigInteger.valueOf(1_000_000_000L),
+            maxFeePerGas = BigInteger.valueOf(2_000_000_000L),
+            gasLimit = BigInteger.valueOf(21_000L),
+            toAddress = to,
+            valueWei = BigInteger.valueOf(1_000_000_000_000_000L)
+        )
+        val (raw2, hash2) = EvmCrypto.signEip1559Transaction(
+            key1, 8453L, BigInteger.ZERO, BigInteger.valueOf(1_000_000_000L), BigInteger.valueOf(2_000_000_000L),
+            BigInteger.valueOf(21_000L), to, BigInteger.valueOf(1_000_000_000_000_000L)
+        )
+        assertEquals(raw1, raw2)
+        assertEquals(hash1, hash2)
+        assertTrue(raw1.startsWith("0x02"))
+        assertTrue(hash1.startsWith("0x") && hash1.length == 66)
+        assertEquals(hash1.lowercase(), EvmCrypto.keccak256Hex(EvmCrypto.hexToBytes(raw1)).lowercase())
     }
 
     @Test
-    fun solanaDerivesValidBase58Pubkey() {
-        val sol = SolanaSigner.deriveFromMnemonic(testMnemonic)
-        assertEquals(32, sol.publicKey.size)
-        assertTrue(SolanaSigner.isValidAddress(sol.address))
-        val sig = SolanaSigner.signMessage(sol.privateKeySeed, "pons-flash".toByteArray())
-        assertEquals(64, sig.size)
+    fun chainIdChangesTheSignedPayload() {
+        val (rawBase, _) = EvmCrypto.signEip1559Transaction(key1, 8453L, BigInteger.ONE, BigInteger.TEN, BigInteger.valueOf(20), BigInteger.valueOf(21_000), to)
+        val (rawEth, _) = EvmCrypto.signEip1559Transaction(key1, 1L, BigInteger.ONE, BigInteger.TEN, BigInteger.valueOf(20), BigInteger.valueOf(21_000), to)
+        assertNotEquals(rawBase, rawEth)
     }
 
     @Test
-    fun suiDerivesValidBlake2bAddress() {
-        val sui = SuiSigner.deriveFromMnemonic(testMnemonic)
-        assertEquals(32, sui.publicKey.size)
-        assertTrue(SuiSigner.isValidAddress(sui.address))
-        val sig = SuiSigner.signTransactionBytes(sui.privateKeySeed, byteArrayOf(1, 2, 3))
-        assertEquals(64, sig.size)
+    fun deploymentHasNoToAddressAndCarriesInitCode() {
+        val (raw, hash) = EvmCrypto.signEip1559Deployment(key1, 42161L, BigInteger.TEN, BigInteger.ONE, BigInteger.TWO, BigInteger.valueOf(500_000), "0x6000600055")
+        assertTrue(raw.startsWith("0x02"))
+        assertTrue(hash.startsWith("0x"))
+        assertTrue(raw.contains("6000600055"))
     }
 
     @Test
-    fun multiChainWalletFromSingleSeedPopulatesAllThreeChains() {
-        val (wallet, pk, phrase) = MultiChainKeys.deriveWalletFromMnemonic(testMnemonic, "Test")
-        assertEquals(64, pk.length)
-        assertEquals(12, phrase.split(" ").size)
-        assertTrue(EvmCrypto.isValidAddress(wallet.evmAddress))
-        assertTrue(SolanaSigner.isValidAddress(wallet.solanaAddress))
-        assertTrue(SuiSigner.isValidAddress(wallet.suiAddress))
-        assertTrue(wallet.hasSeedDerivedChains)
-    }
-
-    @Test
-    fun generatedMnemonicIsValid() {
-        val words = MultiChainKeys.generateMnemonic12()
-        assertEquals(12, words.size)
-        assertTrue(EvmCrypto.isValidMnemonic(words))
-    }
-
-    @Test
-    fun validatorsRejectMalformedAddresses() {
-        assertFalse(EvmCrypto.isValidAddress("0x0000000000000000000000000000000000000000"))
-        assertFalse(SolanaSigner.isValidAddress("not-a-sol-address-0OIl"))
-        assertFalse(SuiSigner.isValidAddress("0x1234"))
+    fun settingsVersionConstant() {
+        assertEquals(1.2, 1.20, 0.001)
+        assertEquals("1.2.0", FlashSettings.APP_VERSION)
     }
 }

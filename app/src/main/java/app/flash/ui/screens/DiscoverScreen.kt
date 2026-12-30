@@ -1,14 +1,28 @@
 package app.flash.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,25 +31,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.flash.crypto.ChainRegistry
-import app.flash.crypto.LoanSizing
 import app.flash.data.AppTab
-import app.flash.data.ChainConfigResolver
-import app.flash.data.ChainFamily
-import app.flash.data.ChainOverride
-import app.flash.data.ChainSpec
-import app.flash.data.DealStatus
-import app.flash.data.EffectiveChainConfig
+import app.flash.data.FlashStrategy
 import app.flash.data.ScanSizes
-import app.flash.scanner.FamilyContextFactory
-import app.flash.scanner.PairDeal
+import app.flash.execution.ExecBadge
+import app.flash.execution.ExecPhase
+import app.flash.scanner.Deal
 import app.flash.scanner.ScanOpportunity
-import app.flash.scanner.ScanSuggestion
-import app.flash.scanner.ScanSourceRegistry
 import app.flash.ui.components.EmptyState
-import app.flash.ui.components.middleEllipsis
 import app.flash.ui.state.FlashUiState
 import app.flash.ui.state.FlashViewModel
 import app.flash.ui.state.SettingsPage
@@ -44,54 +53,44 @@ import kotlinx.coroutines.isActive
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.PullToRefresh
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private fun formatRefreshTime(ms: Long): String =
-    if (ms <= 0L) "never" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ms))
+private fun netText(v: Double): String = (if (v >= 0) "+" else "") + ScanSizes.format(kotlin.math.round(v * 100.0) / 100.0)
 
-private fun usdSigned(v: Double): String = (if (v >= 0) "+" else "") + ScanSizes.format(v)
+private fun ago(ms: Long, now: Long): String {
+    val s = ((now - ms).coerceAtLeast(0L)) / 1000.0
+    return if (s < 60) String.format(Locale.US, "%.1fs old", s) else "${(s / 60).toInt()}m old"
+}
 
-/**
- * TAB 1 — DISCOVER: the scanner's single home. Dashboard (settings per family), status strip,
- * Hot now, live results with size tables and suggestions, and one-tap deal actions.
- * Nothing about scanning lives on any other tab.
- */
+private fun updatedAgo(ms: Long, now: Long): String {
+    if (ms <= 0L) return "never"
+    val s = ((now - ms).coerceAtLeast(0L)) / 1000L
+    return if (s < 60) "${s}s ago" else "${s / 60}m ago"
+}
+
+private fun amount(v: Double): String = String.format(Locale.US, "%.6f", v).trimEnd('0').trimEnd('.')
+
 @Composable
 fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
-    val settings = state.settings
-    val configs: List<Pair<ChainSpec, EffectiveChainConfig>> = remember(settings) {
-        ChainRegistry.CHAINS.map { it to ChainConfigResolver.effective(settings, it.id) }
-    }
-    val minRefreshSec = configs.filter { it.second.enabled }.minOfOrNull { it.second.autoRefreshSec } ?: settings.autoRefreshSec
-    var appliedSize by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    var appliedNote by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var expandedDeal by remember { mutableStateOf<String?>(null) }
-    var minNetText by remember(settings.minProfitUsd) { mutableStateOf(settings.minProfitUsd.toString()) }
-
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
-        if (state.scanDeals.isEmpty() && !state.scanRunning) viewModel.runScanner()
-    }
-    // Real auto-refresh timer (not a UI delay): runs a live cycle every minRefreshSec seconds while Discover is open.
-    LaunchedEffect(minRefreshSec) {
         while (isActive) {
-            delay(minRefreshSec * 1000L)
-            if (!FlashViewModel.offlineMode && !state.scanRunning) viewModel.runScanner()
+            delay(1000L)
+            now = System.currentTimeMillis()
         }
     }
-
-    val effectiveById = configs.associate { (ch, cfg) -> ch.id to cfg }
+    var expandedDeal by remember { mutableStateOf<String?>(null) }
+    var showStatus by remember { mutableStateOf(false) }
+    val armed = state.autoFlashArmedChains
     val greens = state.scanDeals.count { it.isGreen }
-    val hottest = remember(state.scanDeals) {
-        state.scanDeals.sortedByDescending { it.best.grossDiffUsd }.take(3)
-    }
+    val pairs = state.cycleStats?.pairsScanned ?: state.scanDeals.size
 
     PullToRefresh(
         isRefreshing = state.scanRunning,
@@ -101,290 +100,197 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("discover_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (state.activeWallet == null) {
-                item {
-                    EmptyState(
-                        title = "No wallet yet",
-                        body = "The scanner is read-only. Create or import a wallet to run a deal in one tap.",
-                        actionLabel = "Go to Wallet",
-                        onAction = { viewModel.selectTab(AppTab.WALLET) },
-                        tag = "discover_no_wallet"
-                    )
+            // 2dp progress line; moves while a cycle runs. Never a spinner overlay.
+            item(key = "progress") {
+                val transition = rememberInfiniteTransition(label = "scan")
+                val frac by transition.animateFloat(
+                    initialValue = 0.15f,
+                    targetValue = 0.9f,
+                    animationSpec = if (state.scanRunning) infiniteRepeatable(tween(700), RepeatMode.Reverse) else infiniteRepeatable(tween(1), RepeatMode.Reverse),
+                    label = "scanFraction"
+                )
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(2.dp)
+                        .background(MiuixTheme.colorScheme.surfaceVariant)
+                        .testTag("scan_progress_line")
+                ) {
+                    if (state.scanRunning) {
+                        Box(modifier = Modifier.fillMaxWidth(frac).height(2.dp).background(MiuixTheme.colorScheme.primary))
+                    }
                 }
             }
 
-            // ---------- Status strip ----------
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("discover_status_strip"), insideMargin = PaddingValues(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val wallet = state.activeWallet
-                        Text(
-                            text = if (wallet == null) "No active wallet · read-only scan" else "Wallet: ${wallet.nickname} · ${middleEllipsis(wallet.evmAddress, 6, 4)}",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Last refresh: ${formatRefreshTime(state.scanCompletedAtMs)} · Scans/min: ${state.scansPerMinute} · Greens found: $greens · Quotes: ${state.scanQuotesRequested - state.scanQuotesFailed}/${state.scanQuotesRequested} ok · Cycle: ${state.scanLastDurationMs} ms",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.testTag("discover_last_refresh")
-                        )
-                        if (state.chainLastRefreshMs.isNotEmpty()) {
-                            val perChain = ChainRegistry.CHAINS.filter { it.id in state.chainLastRefreshMs }
-                                .joinToString(" · ") { "${it.name} ${formatRefreshTime(state.chainLastRefreshMs[it.id] ?: 0L)}" }
+            // 1. Strategy chips (multi-select, all on by default).
+            item(key = "chips") {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    FlashStrategy.entries.forEach { strategy ->
+                        val on = strategy in state.strategyFilter
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceVariant)
+                                .clickable { viewModel.setStrategyFilter(strategy, !on) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("strategy_chip_${strategy.name.lowercase()}")
+                        ) {
                             Text(
-                                text = "Per chain: $perChain",
+                                text = strategy.label,
                                 style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.testTag("discover_per_chain_refresh")
+                                color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1
                             )
                         }
                     }
                 }
             }
 
-            // ---------- Hot now ----------
-            if (hottest.isNotEmpty()) {
-                item {
-                    Card(modifier = Modifier.fillMaxWidth().testTag("discover_hot_now"), insideMargin = PaddingValues(12.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Hot now — widest live spreads", style = MiuixTheme.textStyles.headline2)
-                            hottest.forEach { d ->
-                                Text(
-                                    text = "${d.chainName} ${d.pairLabel} · spread ${usdSigned(d.best.grossDiffUsd)} · net ${usdSigned(d.best.netProfitUsd)} at ${ScanSizes.format(d.best.sizeUsd)}",
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = if (d.isGreen) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary
+            // 2. Auto Flash pill.
+            item(key = "auto_pill") {
+                val wallet = state.activeWallet
+                val pillText = when {
+                    wallet == null || armed.isEmpty() -> "Deploy to arm"
+                    state.settings.autoFlashEnabled -> "Auto Flash ON · ${armed.size} chains armed"
+                    else -> "Auto Flash OFF"
+                }
+                val pillColor = when {
+                    wallet == null || armed.isEmpty() -> MiuixTheme.colorScheme.primary
+                    state.settings.autoFlashEnabled -> Color(0xFF2E9E5B)
+                    else -> MiuixTheme.colorScheme.error
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(pillColor.copy(alpha = 0.14f))
+                        .clickable {
+                            viewModel.openSettings(if (wallet == null || armed.isEmpty()) SettingsPage.CONTRACTS else SettingsPage.AUTO_FLASH)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("auto_flash_pill")
+                ) {
+                    Text(pillText, style = MiuixTheme.textStyles.footnote1, color = pillColor, maxLines = 1)
+                }
+            }
+
+            // 3. One status line; tap opens per-chain times and source health.
+            item(key = "status") {
+                val cycleS = String.format(Locale.US, "%.1f", (state.scanCycleMs.coerceAtLeast(0L)) / 1000.0)
+                val text = "$pairs pairs · $greens green · ${cycleS}s cycle · updated ${updatedAgo(state.scanUpdatedAtMs, now)}"
+                Text(
+                    text = text,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth().clickable { showStatus = true }.padding(vertical = 2.dp).testTag("status_line")
+                )
+            }
+
+            // 4. Deal list (streams in; cards update in place with stable keys).
+            if (state.activeWallet == null) {
+                item(key = "no_wallet") {
+                    EmptyState(
+                        title = "Import or create a wallet",
+                        body = "The scanner runs on its own. Open Wallet to import or create one.",
+                        actionLabel = "Open Wallet",
+                        onAction = { viewModel.selectTab(AppTab.WALLET) },
+                        tag = "discover_no_wallet"
+                    )
+                }
+            } else if (state.scanDeals.isEmpty()) {
+                if (state.scanRunning && state.cycleStats == null) {
+                    item(key = "scanning") {
+                        Card(modifier = Modifier.fillMaxWidth().testTag("discover_scanning"), insideMargin = PaddingValues(12.dp)) {
+                            Text("Scanning…", style = MiuixTheme.textStyles.body2)
+                        }
+                    }
+                } else {
+                    item(key = "empty") {
+                        Card(modifier = Modifier.fillMaxWidth().testTag("discover_empty"), insideMargin = PaddingValues(12.dp)) {
+                            Text("No green deals right now", style = MiuixTheme.textStyles.body2)
+                        }
+                    }
+                }
+            } else {
+                items(state.scanDeals, key = { it.id }) { deal ->
+                    DealCard(
+                        cardModifier = Modifier.animateItem(),
+                        deal = deal,
+                        state = state,
+                        viewModel = viewModel,
+                        badge = state.execBadges[deal.id],
+                        now = now,
+                        expanded = expandedDeal == deal.id,
+                        onToggle = { expandedDeal = if (expandedDeal == deal.id) null else deal.id }
+                    )
+                }
+            }
+
+            // 5. Chains section LAST, collapsed by default.
+            item(key = "chains_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { viewModel.toggleChainsExpanded() }
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                        .testTag("chains_section_header"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Chains · ${state.settings.enabledChainIds.size} on",
+                        style = MiuixTheme.textStyles.headline2,
+                        color = MiuixTheme.colorScheme.onSurface
+                    )
+                    Text(if (state.chainsExpanded) "▾" else "▸", style = MiuixTheme.textStyles.headline2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+            }
+            if (state.chainsExpanded) {
+                item(key = "chains_list") {
+                    Card(modifier = Modifier.fillMaxWidth().testTag("chains_section"), insideMargin = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                        Column {
+                            ChainRegistry.CHAINS.forEach { ch ->
+                                val isRh = ch.id == "rh"
+                                val checked = ch.id in state.settings.enabledChainIds && !isRh
+                                SwitchPreference(
+                                    title = ch.name,
+                                    summary = if (isRh) "disabled · no verified quote source" else if (checked) "on" else "off",
+                                    checked = checked,
+                                    onCheckedChange = { on -> if (!isRh) viewModel.toggleChainEnabled(ch.id, on) },
+                                    modifier = Modifier.testTag("chain_toggle_${ch.id}")
                                 )
                             }
                         }
                     }
                 }
             }
+        }
+    }
 
-            // ---------- Scanner dashboard ----------
-            item { SmallTitle(text = "Scanner dashboard (all scan settings live here)") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("scanner_dashboard"), insideMargin = PaddingValues(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Sizes per pair (USD): " + ScanSizes.forLoanSize(settings.loanSizeUsd).joinToString(" · ") { ScanSizes.format(it) },
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.testTag("dashboard_sizes")
-                        )
-                        Text(
-                            text = "Every pair is quoted at each size above, capped by the lender's live liquidity. Sizes include the configured loan size (${ScanSizes.format(settings.loanSizeUsd)}).",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        // Global defaults: min net, loan size, depth, auto-refresh.
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextField(
-                                value = minNetText,
-                                onValueChange = { minNetText = it },
-                                label = "Global min net (USD)",
-                                modifier = Modifier.weight(1f).testTag("dashboard_min_net_input")
-                            )
-                            TextButton(
-                                text = "Save",
-                                onClick = {
-                                    val v = minNetText.trim().toDoubleOrNull()
-                                    if (v != null && v >= 0.0) {
-                                        viewModel.setGlobalMinNet(v)
-                                        appliedNote = appliedNote + ("global" to "Global min net set to ${ScanSizes.format(v)}")
-                                    } else {
-                                        appliedNote = appliedNote + ("global" to "Enter a non-negative min net.")
-                                    }
-                                },
-                                modifier = Modifier.testTag("dashboard_min_net_save")
-                            )
-                        }
-                        Text(
-                            text = "Global loan size: ${LoanSizing.formatPreset(settings.loanSizeUsd)} (change in Settings › Appearance)",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Scan depth (pairs per chain): ${settings.scanDepth}", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
-                            TextButton(text = "−", onClick = { viewModel.setScanDepth(settings.scanDepth - 1) }, modifier = Modifier.testTag("dashboard_depth_minus"))
-                            TextButton(text = "+", onClick = { viewModel.setScanDepth(settings.scanDepth + 1) }, modifier = Modifier.testTag("dashboard_depth_plus"))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Auto-refresh: every ${minRefreshSec}s", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
-                            TextButton(text = "−5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec - 5) }, modifier = Modifier.testTag("dashboard_refresh_minus"))
-                            TextButton(text = "+5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec + 5) }, modifier = Modifier.testTag("dashboard_refresh_plus"))
-                        }
-                        appliedNote["global"]?.let {
-                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+    if (showStatus) {
+        OverlayDialog(show = true, title = "Scan status", onDismissRequest = { showStatus = false }) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 8.dp).testTag("status_sheet")) {
+                val stats = state.cycleStats
+                if (stats == null) {
+                    Text("No cycle finished yet", style = MiuixTheme.textStyles.footnote1)
+                } else {
+                    stats.chainLastRefreshMs.forEach { (cid, ts) ->
+                        val name = ChainRegistry.chainById(cid).name
+                        val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ts))
+                        Text("$name · $fmt", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurface)
+                    }
+                    if (stats.sourceHealth.isEmpty()) {
+                        Text("All sources ok", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                    } else {
+                        stats.sourceHealth.forEach { (src, status) ->
+                            Text("$src: $status", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
                         }
                     }
+                    stats.errors.take(4).forEach { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error) }
                 }
-            }
-
-            // EVM section
-            item { SmallTitle(text = "EVM chains") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column {
-                        ChainRegistry.CHAINS.filter { it.family == ChainFamily.EVM }.forEach { ch ->
-                            val cfg = effectiveById[ch.id] ?: return@forEach
-                            val sources = ScanSourceRegistry.evmSourcesFor(ch) { null }
-                            val lenders = ChainRegistry.lendersForChain(ch.id).filter { it.verified && it.feeBps != null }
-                            val allowedSources = cfg.dexSourcesAllowed
-                            val dictSources = sources.filter { allowedSources == null || it.id in allowedSources }
-                            val dictLenders = lenders.filter { cfg.lendersAllowed == null || it.id in cfg.lendersAllowed }
-                            SwitchPreference(
-                                title = ch.name,
-                                summary = "loan ${ScanSizes.format(cfg.loanSizeUsd)} · min ${ScanSizes.format(cfg.minNetUsd)} · slip ${cfg.slippagePct}% · depth ${cfg.scanDepth} · ${cfg.autoRefreshSec}s" +
-                                    "\nDEX: ${dictSources.joinToString(", ") { it.name }.ifBlank { "none verified" }} · Lenders: ${dictLenders.joinToString(", ") { it.name }.ifBlank { "none" }}" +
-                                    (if (cfg.maxGasGwei != null) " · gas cap ${cfg.maxGasGwei} gwei" else ""),
-                                checked = cfg.enabled,
-                                onCheckedChange = { checked ->
-                                    val base = settings.chainOverrides[ch.id] ?: ChainOverride()
-                                    viewModel.setChainOverride(ch.id, base.copy(enabled = checked))
-                                    if (checked) viewModel.setHeaderChain(ch.id)
-                                },
-                                modifier = Modifier.testTag("chain_toggle_${ch.id}")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Solana section
-            item { SmallTitle(text = "Solana") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    val cfg = effectiveById["sol"]
-                    if (cfg != null) {
-                        SwitchPreference(
-                            title = "Solana",
-                            summary = "loan ${ScanSizes.format(cfg.loanSizeUsd)} · min ${ScanSizes.format(cfg.minNetUsd)} · slip ${cfg.slippagePct}% · depth ${cfg.scanDepth} · ${cfg.autoRefreshSec}s\nDEX: ${ScanSourceRegistry.solanaSources().joinToString(", ")} · Lenders: Kamino Lending, MarginFi v2, Save",
-                            checked = cfg.enabled,
-                            onCheckedChange = { checked ->
-                                val base = settings.chainOverrides["sol"] ?: ChainOverride()
-                                viewModel.setChainOverride("sol", base.copy(enabled = checked))
-                                if (checked) viewModel.setHeaderChain("sol")
-                            },
-                            modifier = Modifier.testTag("chain_toggle_sol")
-                        )
-                    }
-                }
-            }
-
-            // Sui section
-            item { SmallTitle(text = "Sui") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("sui_section"), insideMargin = PaddingValues(12.dp)) {
-                    Text(
-                        text = "Sui scan is off: no verified Sui DEX quote endpoint. Cetus, DeepBook v3, Turbos and Aftermath do not expose a verified public quote API in this build, so no Sui deal is shown or invented.",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    )
-                }
-            }
-
-            // Liquidations (settings live here; list and actions live in Positions)
-            item { SmallTitle(text = "Liquidations") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("dashboard_liquidations"), insideMargin = PaddingValues(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Liquidations refreshed: ${formatRefreshTime(state.liquidationsLastRefreshMs)} · found ${state.liquidationOpps.size} · min net uses the global setting (${ScanSizes.format(settings.minProfitUsd)})",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { viewModel.scanLiquidations() },
-                                enabled = !state.liquidationsScanning,
-                                modifier = Modifier.testTag("discover_liq_scan_button")
-                            ) {
-                                Text(if (state.liquidationsScanning) "Scanning…" else "Scan liquidations", color = MiuixTheme.colorScheme.onPrimary)
-                            }
-                            TextButton(text = "Settings › Chains", onClick = { viewModel.openSettings(SettingsPage.CHAINS) })
-                            TextButton(text = "Open Positions", onClick = { viewModel.selectTab(AppTab.POSITIONS) })
-                        }
-                        state.liquidationsError?.let {
-                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-
-            // Notes and errors
-            if (state.scanNotes.isNotEmpty() || state.scanErrors.isNotEmpty()) {
-                item {
-                    Card(modifier = Modifier.fillMaxWidth().testTag("discover_errors"), insideMargin = PaddingValues(12.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            state.scanNotes.forEach {
-                                Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            }
-                            state.scanErrors.take(8).forEach {
-                                Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---------- Results ----------
-            item {
-                SmallTitle(text = "Live results: ${state.scanDeals.size} pairs · $greens green (net ≥ $1.00)")
-            }
-            if (state.scanDeals.isEmpty()) {
-                item {
-                    EmptyState(
-                        title = if (state.scanRunning) "Scanning live routes…" else "No live quotes yet",
-                        body = if (state.scanRunning) "Quoting every enabled chain, pair and size now."
-                        else "No opportunities yet. Check that at least one EVM or Solana chain is enabled and that quotes are reachable.",
-                        actionLabel = "Scan now",
-                        onAction = { viewModel.runScanner() },
-                        tag = "discover_empty"
-                    )
-                }
-            } else {
-                items(state.scanDeals, key = { it.id }) { deal ->
-                    DealCard(
-                        deal = deal,
-                        state = state,
-                        viewModel = viewModel,
-                        appliedSize = appliedSize[deal.id],
-                        appliedNote = appliedNote[deal.id],
-                        expanded = expandedDeal == deal.id,
-                        onToggleExpand = { expandedDeal = if (expandedDeal == deal.id) null else deal.id },
-                        onUseSize = { size ->
-                            appliedSize = appliedSize + (deal.id to size)
-                            appliedNote = appliedNote + (deal.id to "Applied size ${ScanSizes.format(size)}. Flash re-quotes every leg before it sends.")
-                        },
-                        onApplySuggestion = { suggestion ->
-                            when (suggestion) {
-                                is ScanSuggestion.BetterSize -> {
-                                    appliedSize = appliedSize + (deal.id to suggestion.sizeUsd)
-                                    appliedNote = appliedNote + (deal.id to "Applied size ${ScanSizes.format(suggestion.sizeUsd)}.")
-                                }
-                                is ScanSuggestion.BetterRoute -> {
-                                    appliedSize = appliedSize + (deal.id to suggestion.sizeUsd)
-                                    appliedNote = appliedNote + (deal.id to "Applied ${suggestion.routeLabel} at ${ScanSizes.format(suggestion.sizeUsd)}. Flash re-quotes the best live route.")
-                                }
-                                is ScanSuggestion.CheaperLender -> {
-                                    appliedNote = appliedNote + (deal.id to "The flash engine picks the lowest-fee verified lender on ${deal.chainName} (${suggestion.lenderName} at ${suggestion.feeBps} bps).")
-                                }
-                                is ScanSuggestion.WaitForGas -> {
-                                    appliedNote = appliedNote + (deal.id to "Waiting for gas ≤ ${String.format(Locale.US, "%.4f", suggestion.targetGwei)} gwei. Auto-refresh keeps checking.")
-                                    viewModel.setHeaderChain(deal.chainId)
-                                }
-                                is ScanSuggestion.OtherChain -> {
-                                    viewModel.setHeaderChain(suggestion.chainId)
-                                    appliedNote = appliedNote + (deal.id to "Green now on ${suggestion.chainName}. Its card is listed above.")
-                                }
-                            }
-                        }
-                    )
-                }
+                TextButton(text = "Close", onClick = { showStatus = false }, modifier = Modifier.testTag("status_sheet_close"))
             }
         }
     }
@@ -392,143 +298,128 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
 
 @Composable
 private fun DealCard(
-    deal: PairDeal,
+    cardModifier: Modifier,
+    deal: Deal,
     state: FlashUiState,
     viewModel: FlashViewModel,
-    appliedSize: Double?,
-    appliedNote: String?,
+    badge: ExecBadge?,
+    now: Long,
     expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onUseSize: (Double) -> Unit,
-    onApplySuggestion: (ScanSuggestion) -> Unit
+    onToggle: () -> Unit
 ) {
+    val context = LocalContext.current
     val best: ScanOpportunity = deal.best
-    val result = state.dealResults[deal.id]
-    val netColor = if (deal.isGreen) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error
+    val netColor = when {
+        deal.isGreen -> Color(0xFF2E9E5B)
+        best.netProfitUsd >= 0.0 -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+        else -> MiuixTheme.colorScheme.error
+    }
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onToggleExpand() }.testTag("deal_card_${deal.id}"),
-        insideMargin = PaddingValues(14.dp)
+        modifier = cardModifier.fillMaxWidth().clickable { onToggle() }.testTag("deal_card_${deal.id}"),
+        insideMargin = PaddingValues(12.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${deal.chainName} · ${deal.pairLabel}", style = MiuixTheme.textStyles.headline2)
-                Text(usdSigned(best.netProfitUsd), style = MiuixTheme.textStyles.headline2, color = netColor)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier.size(10.dp).clip(CircleShape)
+                            .background(chainColor(deal.chainId))
+                    )
+                    Text(
+                        text = " ${deal.chainName} · ${deal.pairLabel}",
+                        style = MiuixTheme.textStyles.headline2,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                }
+                if (badge != null) {
+                    val badgeColor = when (badge.phase) {
+                        ExecPhase.DONE -> Color(0xFF2E9E5B)
+                        ExecPhase.SKIPPED -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        ExecPhase.FAILED -> MiuixTheme.colorScheme.error
+                        else -> MiuixTheme.colorScheme.primary
+                    }
+                    Text(
+                        text = badge.label,
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = badgeColor,
+                        maxLines = 1,
+                        modifier = Modifier.clickable(enabled = badge.explorerUrl.startsWith("https://")) {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(badge.explorerUrl))) }
+                        }.testTag("deal_badge_${deal.id}")
+                    )
+                } else {
+                    Text(netText(best.netProfitUsd), style = MiuixTheme.textStyles.headline2, color = netColor, maxLines = 1)
+                }
             }
             Text(
-                text = (if (deal.isGreen) "GREEN · " else "") + "Best ${ScanSizes.format(best.sizeUsd)} at ${best.routeLabel} · ${best.source}",
+                text = "${amount(best.amountInHuman)} ${best.tokenInSymbol} · ${best.routeLabel} · ${best.loanFeeLabel}",
                 style = MiuixTheme.textStyles.footnote1,
-                color = if (deal.isGreen) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.testTag("deal_best_${deal.id}")
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                modifier = Modifier.testTag("deal_line2_${deal.id}")
             )
             Text(
-                text = "In ${best.amountInHuman} ${best.tokenInSymbol} → " + best.legs.joinToString(" → ") { "${ScanSizes.format(it.amountOutHuman).let { _ -> "%.6f".format(Locale.US, it.amountOutHuman).trimEnd('0').trimEnd('.') }} ${it.toSymbol} (${it.source})" },
+                text = "Gross ${netText(best.grossDiffUsd)} · Gas ${ScanSizes.format(kotlin.math.round(best.gasUsd * 100) / 100)} · ${ago(best.quotedAtMs, now)}",
                 style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-            )
-            Text(
-                text = "Gross ${usdSigned(best.grossDiffUsd)} · Loan fee ${ScanSizes.format(best.loanFeeUsd)} (${best.loanFeeLabel}) · Gas ${ScanSizes.format(best.gasUsd)}",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-            )
-            Text(
-                text = "Net ${usdSigned(best.netProfitUsd)} · quote ${best.quoteTimeMs} ms · source ${best.source}" + if (best.liquidityCapped) " · capped by lender liquidity" else "",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-            )
-            Text(
-                text = "Gas: ${best.gasNote} · DEX fees: ${best.dexFeeNote}",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                modifier = Modifier.testTag("deal_line3_${deal.id}")
             )
 
-            // Full size table (tap the card to open).
             if (expanded) {
-                Text("Size table (best route at each size) — tap again to close", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                deal.bySize.forEach { row ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().testTag("deal_size_row_${deal.id}_${row.sizeUsd.toInt()}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "${ScanSizes.format(row.sizeUsd)} → ${row.routeLabel}",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                "net ${usdSigned(row.netProfitUsd)} · gross ${usdSigned(row.grossDiffUsd)} · gas ${ScanSizes.format(row.gasUsd)}",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = if (row.isGreen) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary
-                            )
-                        }
-                        if (appliedSize == null || kotlin.math.abs(appliedSize - row.sizeUsd) > 0.01) {
-                            TextButton(text = "Use", onClick = { onUseSize(row.sizeUsd) }, modifier = Modifier.testTag("deal_use_size_${deal.id}_${row.sizeUsd.toInt()}"))
-                        } else {
-                            Text("● used", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            } else {
-                Text("Tap for the full size table (${deal.bySize.size} sizes)", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
-
-            // Live suggestions for red deals.
-            if (!deal.isGreen && deal.suggestions.isNotEmpty()) {
-                Text("Live suggestions to turn this green", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                deal.suggestions.forEachIndexed { idx, sug ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(sug.text, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                        TextButton(text = "Apply", onClick = { onApplySuggestion(sug) }, modifier = Modifier.testTag("deal_apply_${deal.id}_$idx"))
-                    }
-                }
-            }
-            appliedNote?.let {
-                Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary, modifier = Modifier.testTag("deal_applied_${deal.id}"))
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = { viewModel.flashDeal(deal.id, appliedSize ?: best.sizeUsd) },
-                    enabled = state.activeWallet != null && result?.status != DealStatus.RUNNING,
-                    modifier = Modifier.testTag("deal_flash_${deal.id}")
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(top = 6.dp).testTag("deal_expanded_${deal.id}")
                 ) {
-                    Text(if (result?.status == DealStatus.RUNNING) "Running…" else "Flash (One-Tap)", color = MiuixTheme.colorScheme.onPrimary)
+                    best.legs.forEach { leg ->
+                        Text(
+                            "${leg.source}: ${amount(leg.amountOutHuman)} ${leg.toSymbol} (${leg.fromSymbol} → ${leg.toSymbol})",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                    }
+                    Text("Lender: ${best.lenderName} · fee ${if ((best.loanFeeBps ?: 0) == 0) "0%" else "${(best.loanFeeBps ?: 0) / 100.0}%"}",
+                        style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Text("Gas: ${best.gasNote}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Text("Sizes", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                    deal.bySize.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().testTag("deal_size_row_${deal.id}_${row.sizeUsd.toInt()}"),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("${ScanSizes.format(row.sizeUsd)} · ${row.routeLabel}", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f), maxLines = 1)
+                            Text(netText(row.netProfitUsd), style = MiuixTheme.textStyles.footnote1,
+                                color = if (row.isGreen) Color(0xFF2E9E5B) else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        val busy = badge?.phase == ExecPhase.SIGNING || badge?.phase == ExecPhase.SENT
+                        Button(
+                            onClick = { viewModel.executeDealManually(deal.id) },
+                            enabled = state.activeWallet != null && !busy,
+                            modifier = Modifier.testTag("deal_flash_${deal.id}")
+                        ) {
+                            Text("⚡ Execute", color = MiuixTheme.colorScheme.onPrimary)
+                        }
+                    }
                 }
-                TextButton(
-                    text = "Edit in Flash",
-                    onClick = { viewModel.editDealInFlash(deal.id, appliedSize ?: best.sizeUsd) },
-                    modifier = Modifier.testTag("deal_edit_${deal.id}")
-                )
-            }
-            result?.let { res ->
-                Text(
-                    text = when (res.status) {
-                        DealStatus.RUNNING -> res.message
-                        DealStatus.SENT -> "Sent · ${res.explorerUrl}"
-                        DealStatus.FAILED -> "Not sent · ${res.message}"
-                    },
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = when (res.status) {
-                        DealStatus.SENT -> MiuixTheme.colorScheme.primary
-                        DealStatus.FAILED -> MiuixTheme.colorScheme.error
-                        DealStatus.RUNNING -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    },
-                    modifier = Modifier.testTag("deal_result_${deal.id}")
-                )
             }
         }
     }
+}
+
+private fun chainColor(chainId: String): Color = when (chainId) {
+    "eth" -> Color(0xFF627EEA)
+    "base" -> Color(0xFF0052FF)
+    "arb" -> Color(0xFF28A0F0)
+    "opt" -> Color(0xFFFF0420)
+    "poly" -> Color(0xFF8247E5)
+    "bnb" -> Color(0xFFF0B90B)
+    "avax" -> Color(0xFFE84142)
+    else -> Color(0xFF6B7280)
 }

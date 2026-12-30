@@ -39,10 +39,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * Header shown on every tab: mascot mark + "Flash", the active wallet (name + short address),
- * the active chain chip, and the Settings gear. One line, no overlap at 360dp.
- */
+/** Header on every tab: mark + "Flash", active wallet name + short address, chain chip, gear. */
 @Composable
 fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
     val wallet = state.activeWallet
@@ -52,8 +49,7 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
         SettingsPage.WALLETS -> "Wallets"
         SettingsPage.WALLET_DETAIL -> "Wallet"
         SettingsPage.CONTRACTS -> "Contracts & Deploy"
-        SettingsPage.CHAINS -> "Chains"
-        SettingsPage.LENDERS -> "Lenders & DEX sources"
+        SettingsPage.AUTO_FLASH -> "Auto Flash"
         SettingsPage.API_KEYS -> "API keys"
         SettingsPage.APP_ICON -> "App icon"
         SettingsPage.APPEARANCE -> "Appearance"
@@ -78,10 +74,7 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
                 },
                 modifier = Modifier.testTag("header_back")
             ) {
-                Icon(
-                    imageVector = MiuixIcons.Symbol.Back.toImageVector(),
-                    contentDescription = "Back"
-                )
+                Icon(imageVector = MiuixIcons.Symbol.Back.toImageVector(), contentDescription = "Back")
             }
             Text(
                 text = pageTitle,
@@ -132,7 +125,13 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
-                    .clickable { viewModel.openSettings(SettingsPage.CHAINS) }
+                    .clickable {
+                        val enabled = state.enabledChains
+                        if (enabled.isNotEmpty()) {
+                            val idx = enabled.indexOfFirst { it.id == state.settings.headerChainId }
+                            viewModel.setHeaderChain(enabled[(idx + 1) % enabled.size].id)
+                        }
+                    }
                     .padding(horizontal = 6.dp, vertical = 4.dp)
                     .testTag("header_chain_chip")
             ) {
@@ -151,10 +150,7 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
             },
             modifier = Modifier.testTag("settings_gear")
         ) {
-            Icon(
-                imageVector = MiuixIcons.Symbol.Settings.toImageVector(),
-                contentDescription = "Settings"
-            )
+            Icon(imageVector = MiuixIcons.Symbol.Settings.toImageVector(), contentDescription = "Settings")
         }
     }
 }
