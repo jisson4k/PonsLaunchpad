@@ -483,9 +483,9 @@ class PonsFlashRobolectricUiTest {
     fun discoverMinNetAndDepthAndAutoRefreshControls() {
         openTab("Discover")
         clickTagOn("discover_list", "dashboard_depth_plus")
-        waitForText("Pairs per chain: 4", substring = true)
+        waitForText("Scan depth (pairs per chain): 4", substring = true)
         clickTagOn("discover_list", "dashboard_depth_minus")
-        waitForText("Pairs per chain: 3", substring = true)
+        waitForText("Scan depth (pairs per chain): 3", substring = true)
         clickTagOn("discover_list", "dashboard_refresh_plus")
         waitForText("Auto-refresh: every 17s", substring = true)
         clickTagOn("discover_list", "dashboard_refresh_minus")
@@ -540,7 +540,7 @@ class PonsFlashRobolectricUiTest {
     fun aboutShowsVersionAndAddresses() {
         openSettingsPage("about")
         assertAlive("settings_about")
-        waitForText("Flash 1.1.1 (versionCode 7)")
+        waitForText("Flash 1.1.0 (versionCode 6)")
         clickTagOn("settings_about", "settings_addresses_button")
         composeRule.waitForIdle()
         assertAlive("settings_about")

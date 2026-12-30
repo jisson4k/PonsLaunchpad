@@ -89,18 +89,13 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
 
     val effectiveById = configs.associate { (ch, cfg) -> ch.id to cfg }
     val greens = state.scanDeals.count { it.isGreen }
-    // Pull-to-refresh only flashes the indicator; the scan itself never blocks the list.
-    var pullRefreshing by remember { mutableStateOf(false) }
-    LaunchedEffect(pullRefreshing) {
-        if (pullRefreshing) {
-            viewModel.runScanner()
-            pullRefreshing = false
-        }
+    val hottest = remember(state.scanDeals) {
+        state.scanDeals.sortedByDescending { it.best.grossDiffUsd }.take(3)
     }
 
     PullToRefresh(
-        isRefreshing = pullRefreshing,
-        onRefresh = { pullRefreshing = true },
+        isRefreshing = state.scanRunning,
+        onRefresh = { viewModel.runScanner() },
         modifier = Modifier.fillMaxSize().testTag("discover_screen"),
         contentPadding = PaddingValues(top = 0.dp)
     ) {
@@ -121,30 +116,231 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 }
             }
 
-            // ---------- Status line ----------
+            // ---------- Status strip ----------
             item {
                 Card(modifier = Modifier.fillMaxWidth().testTag("discover_status_strip"), insideMargin = PaddingValues(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val wallet = state.activeWallet
+                        Text(
+                            text = if (wallet == null) "No active wallet · read-only scan" else "Wallet: ${wallet.nickname} · ${middleEllipsis(wallet.evmAddress, 6, 4)}",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Last refresh: ${formatRefreshTime(state.scanCompletedAtMs)} · Scans/min: ${state.scansPerMinute} · Greens found: $greens · Quotes: ${state.scanQuotesRequested - state.scanQuotesFailed}/${state.scanQuotesRequested} ok · Cycle: ${state.scanLastDurationMs} ms",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.testTag("discover_last_refresh")
+                        )
+                        if (state.chainLastRefreshMs.isNotEmpty()) {
+                            val perChain = ChainRegistry.CHAINS.filter { it.id in state.chainLastRefreshMs }
+                                .joinToString(" · ") { "${it.name} ${formatRefreshTime(state.chainLastRefreshMs[it.id] ?: 0L)}" }
+                            Text(
+                                text = "Per chain: $perChain",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.testTag("discover_per_chain_refresh")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ---------- Hot now ----------
+            if (hottest.isNotEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth().testTag("discover_hot_now"), insideMargin = PaddingValues(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Hot now — widest live spreads", style = MiuixTheme.textStyles.headline2)
+                            hottest.forEach { d ->
+                                Text(
+                                    text = "${d.chainName} ${d.pairLabel} · spread ${usdSigned(d.best.grossDiffUsd)} · net ${usdSigned(d.best.netProfitUsd)} at ${ScanSizes.format(d.best.sizeUsd)}",
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = if (d.isGreen) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- Scanner dashboard ----------
+            item { SmallTitle(text = "Scanner dashboard (all scan settings live here)") }
+            item {
+                Card(modifier = Modifier.fillMaxWidth().testTag("scanner_dashboard"), insideMargin = PaddingValues(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Sizes per pair (USD): " + ScanSizes.forLoanSize(settings.loanSizeUsd).joinToString(" · ") { ScanSizes.format(it) },
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.testTag("dashboard_sizes")
+                        )
+                        Text(
+                            text = "Every pair is quoted at each size above, capped by the lender's live liquidity. Sizes include the configured loan size (${ScanSizes.format(settings.loanSizeUsd)}).",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                        // Global defaults: min net, loan size, depth, auto-refresh.
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextField(
+                                value = minNetText,
+                                onValueChange = { minNetText = it },
+                                label = "Global min net (USD)",
+                                modifier = Modifier.weight(1f).testTag("dashboard_min_net_input")
+                            )
+                            TextButton(
+                                text = "Save",
+                                onClick = {
+                                    val v = minNetText.trim().toDoubleOrNull()
+                                    if (v != null && v >= 0.0) {
+                                        viewModel.setGlobalMinNet(v)
+                                        appliedNote = appliedNote + ("global" to "Global min net set to ${ScanSizes.format(v)}")
+                                    } else {
+                                        appliedNote = appliedNote + ("global" to "Enter a non-negative min net.")
+                                    }
+                                },
+                                modifier = Modifier.testTag("dashboard_min_net_save")
+                            )
+                        }
+                        Text(
+                            text = "Global loan size: ${LoanSizing.formatPreset(settings.loanSizeUsd)} (change in Settings › Appearance)",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Scan depth (pairs per chain): ${settings.scanDepth}", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
+                            TextButton(text = "−", onClick = { viewModel.setScanDepth(settings.scanDepth - 1) }, modifier = Modifier.testTag("dashboard_depth_minus"))
+                            TextButton(text = "+", onClick = { viewModel.setScanDepth(settings.scanDepth + 1) }, modifier = Modifier.testTag("dashboard_depth_plus"))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Auto-refresh: every ${minRefreshSec}s", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
+                            TextButton(text = "−5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec - 5) }, modifier = Modifier.testTag("dashboard_refresh_minus"))
+                            TextButton(text = "+5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec + 5) }, modifier = Modifier.testTag("dashboard_refresh_plus"))
+                        }
+                        appliedNote["global"]?.let {
+                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+
+            // EVM section
+            item { SmallTitle(text = "EVM chains") }
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        ChainRegistry.CHAINS.filter { it.family == ChainFamily.EVM }.forEach { ch ->
+                            val cfg = effectiveById[ch.id] ?: return@forEach
+                            val sources = ScanSourceRegistry.evmSourcesFor(ch) { null }
+                            val lenders = ChainRegistry.lendersForChain(ch.id).filter { it.verified && it.feeBps != null }
+                            val allowedSources = cfg.dexSourcesAllowed
+                            val dictSources = sources.filter { allowedSources == null || it.id in allowedSources }
+                            val dictLenders = lenders.filter { cfg.lendersAllowed == null || it.id in cfg.lendersAllowed }
+                            SwitchPreference(
+                                title = ch.name,
+                                summary = "loan ${ScanSizes.format(cfg.loanSizeUsd)} · min ${ScanSizes.format(cfg.minNetUsd)} · slip ${cfg.slippagePct}% · depth ${cfg.scanDepth} · ${cfg.autoRefreshSec}s" +
+                                    "\nDEX: ${dictSources.joinToString(", ") { it.name }.ifBlank { "none verified" }} · Lenders: ${dictLenders.joinToString(", ") { it.name }.ifBlank { "none" }}" +
+                                    (if (cfg.maxGasGwei != null) " · gas cap ${cfg.maxGasGwei} gwei" else ""),
+                                checked = cfg.enabled,
+                                onCheckedChange = { checked ->
+                                    val base = settings.chainOverrides[ch.id] ?: ChainOverride()
+                                    viewModel.setChainOverride(ch.id, base.copy(enabled = checked))
+                                    if (checked) viewModel.setHeaderChain(ch.id)
+                                },
+                                modifier = Modifier.testTag("chain_toggle_${ch.id}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Solana section
+            item { SmallTitle(text = "Solana") }
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    val cfg = effectiveById["sol"]
+                    if (cfg != null) {
+                        SwitchPreference(
+                            title = "Solana",
+                            summary = "loan ${ScanSizes.format(cfg.loanSizeUsd)} · min ${ScanSizes.format(cfg.minNetUsd)} · slip ${cfg.slippagePct}% · depth ${cfg.scanDepth} · ${cfg.autoRefreshSec}s\nDEX: ${ScanSourceRegistry.solanaSources().joinToString(", ")} · Lenders: Kamino Lending, MarginFi v2, Save",
+                            checked = cfg.enabled,
+                            onCheckedChange = { checked ->
+                                val base = settings.chainOverrides["sol"] ?: ChainOverride()
+                                viewModel.setChainOverride("sol", base.copy(enabled = checked))
+                                if (checked) viewModel.setHeaderChain("sol")
+                            },
+                            modifier = Modifier.testTag("chain_toggle_sol")
+                        )
+                    }
+                }
+            }
+
+            // Sui section
+            item { SmallTitle(text = "Sui") }
+            item {
+                Card(modifier = Modifier.fillMaxWidth().testTag("sui_section"), insideMargin = PaddingValues(12.dp)) {
                     Text(
-                        text = (if (state.scanRunning) "Scanning… · " else "") +
-                            "${state.scanDeals.size} pairs · $greens green · updated ${formatRefreshTime(state.scanCompletedAtMs)}" +
-                            (if (state.scanLastDurationMs > 0) " · ${state.scanLastDurationMs / 1000}s cycle" else ""),
+                        text = "Sui scan is off: no verified Sui DEX quote endpoint. Cetus, DeepBook v3, Turbos and Aftermath do not expose a verified public quote API in this build, so no Sui deal is shown or invented.",
                         style = MiuixTheme.textStyles.footnote1,
-                        color = if (greens > 0) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.testTag("discover_last_refresh")
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                     )
+                }
+            }
+
+            // Liquidations (settings live here; list and actions live in Positions)
+            item { SmallTitle(text = "Liquidations") }
+            item {
+                Card(modifier = Modifier.fillMaxWidth().testTag("dashboard_liquidations"), insideMargin = PaddingValues(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Liquidations refreshed: ${formatRefreshTime(state.liquidationsLastRefreshMs)} · found ${state.liquidationOpps.size} · min net uses the global setting (${ScanSizes.format(settings.minProfitUsd)})",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { viewModel.scanLiquidations() },
+                                enabled = !state.liquidationsScanning,
+                                modifier = Modifier.testTag("discover_liq_scan_button")
+                            ) {
+                                Text(if (state.liquidationsScanning) "Scanning…" else "Scan liquidations", color = MiuixTheme.colorScheme.onPrimary)
+                            }
+                            TextButton(text = "Settings › Chains", onClick = { viewModel.openSettings(SettingsPage.CHAINS) })
+                            TextButton(text = "Open Positions", onClick = { viewModel.selectTab(AppTab.POSITIONS) })
+                        }
+                        state.liquidationsError?.let {
+                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
+            // Notes and errors
+            if (state.scanNotes.isNotEmpty() || state.scanErrors.isNotEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth().testTag("discover_errors"), insideMargin = PaddingValues(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            state.scanNotes.forEach {
+                                Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            }
+                            state.scanErrors.take(8).forEach {
+                                Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                            }
+                        }
+                    }
                 }
             }
 
             // ---------- Results ----------
             item {
-                SmallTitle(text = "Deals")
+                SmallTitle(text = "Live results: ${state.scanDeals.size} pairs · $greens green (net ≥ $1.00)")
             }
             if (state.scanDeals.isEmpty()) {
                 item {
                     EmptyState(
                         title = if (state.scanRunning) "Scanning live routes…" else "No live quotes yet",
-                        body = if (state.scanRunning) "Live quotes appear here as they land."
-                        else "No deals yet. Enable a chain in Scan settings below.",
+                        body = if (state.scanRunning) "Quoting every enabled chain, pair and size now."
+                        else "No opportunities yet. Check that at least one EVM or Solana chain is enabled and that quotes are reachable.",
                         actionLabel = "Scan now",
                         onAction = { viewModel.runScanner() },
                         tag = "discover_empty"
@@ -190,163 +386,6 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                     )
                 }
             }
-
-            // ---------- Scanner dashboard ----------
-            item { SmallTitle(text = "Scan settings") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("scanner_dashboard"), insideMargin = PaddingValues(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Sizes: " + ScanSizes.forLoanSize(settings.loanSizeUsd).joinToString(" · ") { ScanSizes.format(it) },
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.testTag("dashboard_sizes")
-                        )
-                        // Global defaults: min net, loan size, depth, auto-refresh.
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextField(
-                                value = minNetText,
-                                onValueChange = { minNetText = it },
-                                label = "Min net (USD)",
-                                modifier = Modifier.weight(1f).testTag("dashboard_min_net_input")
-                            )
-                            TextButton(
-                                text = "Save",
-                                onClick = {
-                                    val v = minNetText.trim().toDoubleOrNull()
-                                    if (v != null && v >= 0.0) {
-                                        viewModel.setGlobalMinNet(v)
-                                        appliedNote = appliedNote + ("global" to "Global min net set to ${ScanSizes.format(v)}")
-                                    } else {
-                                        appliedNote = appliedNote + ("global" to "Enter a non-negative min net.")
-                                    }
-                                },
-                                modifier = Modifier.testTag("dashboard_min_net_save")
-                            )
-                        }
-                        Text(
-                            text = "Loan size: ${LoanSizing.formatPreset(settings.loanSizeUsd)} (Settings)",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Pairs per chain: ${settings.scanDepth}", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
-                            TextButton(text = "−", onClick = { viewModel.setScanDepth(settings.scanDepth - 1) }, modifier = Modifier.testTag("dashboard_depth_minus"))
-                            TextButton(text = "+", onClick = { viewModel.setScanDepth(settings.scanDepth + 1) }, modifier = Modifier.testTag("dashboard_depth_plus"))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Auto-refresh: every ${minRefreshSec}s", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
-                            TextButton(text = "−5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec - 5) }, modifier = Modifier.testTag("dashboard_refresh_minus"))
-                            TextButton(text = "+5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec + 5) }, modifier = Modifier.testTag("dashboard_refresh_plus"))
-                        }
-                        appliedNote["global"]?.let {
-                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
-
-            // EVM section
-            item { SmallTitle(text = "Chains") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column {
-                        ChainRegistry.CHAINS.filter { it.family == ChainFamily.EVM }.forEach { ch ->
-                            val cfg = effectiveById[ch.id] ?: return@forEach
-                            val sources = ScanSourceRegistry.evmSourcesFor(ch) { null }
-                            val lenders = ChainRegistry.lendersForChain(ch.id).filter { it.verified && it.feeBps != null }
-                            val allowedSources = cfg.dexSourcesAllowed
-                            val dictSources = sources.filter { allowedSources == null || it.id in allowedSources }
-                            val dictLenders = lenders.filter { cfg.lendersAllowed == null || it.id in cfg.lendersAllowed }
-                            SwitchPreference(
-                                title = ch.name,
-                                summary = if (dictSources.isEmpty()) "No verified DEX quotes" else "${dictSources.size} DEX · ${dictLenders.size} lenders",
-                                checked = cfg.enabled,
-                                onCheckedChange = { checked ->
-                                    val base = settings.chainOverrides[ch.id] ?: ChainOverride()
-                                    viewModel.setChainOverride(ch.id, base.copy(enabled = checked))
-                                    if (checked) viewModel.setHeaderChain(ch.id)
-                                },
-                                modifier = Modifier.testTag("chain_toggle_${ch.id}")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Solana section
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    val cfg = effectiveById["sol"]
-                    if (cfg != null) {
-                        SwitchPreference(
-                            title = "Solana",
-                            summary = "Jupiter · Kamino, MarginFi",
-                            checked = cfg.enabled,
-                            onCheckedChange = { checked ->
-                                val base = settings.chainOverrides["sol"] ?: ChainOverride()
-                                viewModel.setChainOverride("sol", base.copy(enabled = checked))
-                                if (checked) viewModel.setHeaderChain("sol")
-                            },
-                            modifier = Modifier.testTag("chain_toggle_sol")
-                        )
-                    }
-                }
-            }
-
-            // Sui section
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("sui_section"), insideMargin = PaddingValues(12.dp)) {
-                    Text(
-                        text = "Sui scan is off: no verified quote API yet.",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    )
-                }
-            }
-
-            // Liquidations (settings live here; list and actions live in Positions)
-                        item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("dashboard_liquidations"), insideMargin = PaddingValues(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Liquidations: ${state.liquidationOpps.size} found · ${formatRefreshTime(state.liquidationsLastRefreshMs)}",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = { viewModel.scanLiquidations() },
-                                enabled = !state.liquidationsScanning,
-                                modifier = Modifier.weight(1f).testTag("discover_liq_scan_button")
-                            ) {
-                                Text(if (state.liquidationsScanning) "Scanning…" else "Scan", color = MiuixTheme.colorScheme.onPrimary, maxLines = 1)
-                            }
-                            TextButton(text = "Positions", onClick = { viewModel.selectTab(AppTab.POSITIONS) }, modifier = Modifier.weight(1f))
-                        }
-                        state.liquidationsError?.let {
-                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-
-            // Notes and errors
-            if (state.scanNotes.isNotEmpty() || state.scanErrors.isNotEmpty()) {
-                item {
-                    Card(modifier = Modifier.fillMaxWidth().testTag("discover_errors"), insideMargin = PaddingValues(12.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            state.scanNotes.filterNot { it.startsWith("Sui scan") }.distinct().forEach {
-                                Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            }
-                            state.scanErrors.distinct().take(3).forEach {
-                                Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
-            }
-
         }
     }
 }
@@ -380,36 +419,35 @@ private fun DealCard(
                 Text(usdSigned(best.netProfitUsd), style = MiuixTheme.textStyles.headline2, color = netColor)
             }
             Text(
-                text = "${ScanSizes.format(best.sizeUsd)} · ${best.routeLabel}",
+                text = (if (deal.isGreen) "GREEN · " else "") + "Best ${ScanSizes.format(best.sizeUsd)} at ${best.routeLabel} · ${best.source}",
                 style = MiuixTheme.textStyles.footnote1,
                 color = if (deal.isGreen) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.testTag("deal_best_${deal.id}")
+            )
+            Text(
+                text = "In ${best.amountInHuman} ${best.tokenInSymbol} → " + best.legs.joinToString(" → ") { "${ScanSizes.format(it.amountOutHuman).let { _ -> "%.6f".format(Locale.US, it.amountOutHuman).trimEnd('0').trimEnd('.') }} ${it.toSymbol} (${it.source})" },
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
             )
             Text(
                 text = "Gross ${usdSigned(best.grossDiffUsd)} · Loan fee ${ScanSizes.format(best.loanFeeUsd)} (${best.loanFeeLabel}) · Gas ${ScanSizes.format(best.gasUsd)}",
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary
             )
+            Text(
+                text = "Net ${usdSigned(best.netProfitUsd)} · quote ${best.quoteTimeMs} ms · source ${best.source}" + if (best.liquidityCapped) " · capped by lender liquidity" else "",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            )
+            Text(
+                text = "Gas: ${best.gasNote} · DEX fees: ${best.dexFeeNote}",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            )
 
             // Full size table (tap the card to open).
             if (expanded) {
-            Text(
-                    text = "In ${best.amountInHuman} ${best.tokenInSymbol} → " + best.legs.joinToString(" → ") { "${ScanSizes.format(it.amountOutHuman).let { _ -> "%.6f".format(Locale.US, it.amountOutHuman).trimEnd('0').trimEnd('.') }} ${it.toSymbol} (${it.source})" },
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                )
-            Text(
-                    text = "Net ${usdSigned(best.netProfitUsd)} · quote ${best.quoteTimeMs} ms · source ${best.source}" + if (best.liquidityCapped) " · capped by lender liquidity" else "",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                )
-                Text(
-                    text = "Gas: ${best.gasNote} · DEX fees: ${best.dexFeeNote}",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                )
-
-                Text("Sizes", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                Text("Size table (best route at each size) — tap again to close", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
                 deal.bySize.forEach { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth().testTag("deal_size_row_${deal.id}_${row.sizeUsd.toInt()}"),
@@ -435,11 +473,13 @@ private fun DealCard(
                         }
                     }
                 }
+            } else {
+                Text("Tap for the full size table (${deal.bySize.size} sizes)", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
 
             // Live suggestions for red deals.
-            if (expanded && !deal.isGreen && deal.suggestions.isNotEmpty()) {
-                Text("To turn green", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+            if (!deal.isGreen && deal.suggestions.isNotEmpty()) {
+                Text("Live suggestions to turn this green", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
                 deal.suggestions.forEachIndexed { idx, sug ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -465,10 +505,10 @@ private fun DealCard(
                     enabled = state.activeWallet != null && result?.status != DealStatus.RUNNING,
                     modifier = Modifier.testTag("deal_flash_${deal.id}")
                 ) {
-                    Text(if (result?.status == DealStatus.RUNNING) "Running…" else "⚡ Flash", color = MiuixTheme.colorScheme.onPrimary)
+                    Text(if (result?.status == DealStatus.RUNNING) "Running…" else "Flash (One-Tap)", color = MiuixTheme.colorScheme.onPrimary)
                 }
                 TextButton(
-                    text = "Edit",
+                    text = "Edit in Flash",
                     onClick = { viewModel.editDealInFlash(deal.id, appliedSize ?: best.sizeUsd) },
                     modifier = Modifier.testTag("deal_edit_${deal.id}")
                 )
