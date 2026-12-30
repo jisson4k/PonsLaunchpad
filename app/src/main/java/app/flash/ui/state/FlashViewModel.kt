@@ -739,7 +739,10 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     list += opp
                     val now = System.currentTimeMillis()
                     if (now - lastEmit.get() > 700L && lastEmit.compareAndSet(lastEmit.get(), now)) {
-                        val snapshot = partial.map { (id, list) -> buildDeal(id, list.toList()) }
+                        // Keep last cycle's cards until their fresh quotes land, so the list never empties or jumps.
+                        val fresh = partial.map { (id, list) -> buildDeal(id, list.toList()) }
+                        val freshIds = fresh.map { it.id }.toSet()
+                        val snapshot = (fresh + _uiState.value.scanDeals.filter { it.id !in freshIds })
                             .sortedWith(compareByDescending<PairDeal> { it.isGreen }.thenByDescending { it.best.netProfitUsd })
                         _uiState.update { it.copy(scanDeals = snapshot) }
                     }

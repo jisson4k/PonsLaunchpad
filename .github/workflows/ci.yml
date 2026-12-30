@@ -145,34 +145,34 @@ jobs:
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon -PpreR8 assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon -PpreR8 assembleRelease
           mkdir -p out
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
-          cp "$APK" out/Flash-v1.1.0-nor8.apk
-          ls -l out/Flash-v1.1.0-nor8.apk
+          cp "$APK" out/Flash-v1.1.1-nor8.apk
+          ls -l out/Flash-v1.1.1-nor8.apk
       - name: Assemble signed release APK (R8 on)
         run: |
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
       - name: Verify signature, report APK sizes and rename APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.1.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.1.1-debug.apk
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
           BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
-          cp "$APK" out/Flash-v1.1.0.apk
+          cp "$APK" out/Flash-v1.1.1.apk
           ls -l out/*.apk
-          { echo "debug APK bytes: $(wc -c < out/Flash-v1.1.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.1.0.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.1.0-nor8.apk)"; } | tee apk-sizes.txt
+          { echo "debug APK bytes: $(wc -c < out/Flash-v1.1.1-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.1.1.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.1.1-nor8.apk)"; } | tee apk-sizes.txt
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk
-          path: out/Flash-v1.1.0-debug.apk
+          path: out/Flash-v1.1.1-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-apk
           path: |
-            out/Flash-v1.1.0.apk
-            out/Flash-v1.1.0-nor8.apk
+            out/Flash-v1.1.1.apk
+            out/Flash-v1.1.1-nor8.apk
             apk-sizes.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -287,7 +287,7 @@ jobs:
             app/build/reports/androidTests/
 
   release:
-    name: GitHub Release flash-v1.1.0 (pons-flash, [release] commit or manual)
+    name: GitHub Release flash-v1.1.1 (pons-flash, [release] commit or manual)
     if: github.ref == 'refs/heads/pons-flash' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
     needs: [build, emulator]
     runs-on: ubuntu-latest
@@ -296,13 +296,13 @@ jobs:
         with:
           name: release-apk
           path: release-apk
-      - name: Create official release flash-v1.1.0 (not Latest, Pons Launcher stays Latest)
+      - name: Create pre-release flash-v1.1.1 (not Latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -R release-apk
-          cp "$(find release-apk -name Flash-v1.1.0.apk | head -1)" Flash-v1.1.0.apk
-          gh release create flash-v1.1.0 Flash-v1.1.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest=false \
-            --title "Flash v1.1.0" \
-            --notes "Flash v1.1.0 official release from branch pons-flash (package app.flash, versionName 1.1.0, versionCode 6). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+          cp "$(find release-apk -name Flash-v1.1.1.apk | head -1)" Flash-v1.1.1.apk
+          gh release create flash-v1.1.1 Flash-v1.1.1.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Flash v1.1.1" \
+            --notes "Flash v1.1.1 quick-fix pre-release from branch pons-flash (package app.flash, versionName 1.1.1, versionCode 7). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."

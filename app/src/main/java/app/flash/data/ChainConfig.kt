@@ -7,7 +7,8 @@ import kotlin.math.floor
 
 /** Scan sizes in USD. Every pair is quoted at each of these sizes plus the configured loan size. */
 object ScanSizes {
-    val DEFAULT_USD: List<Double> = listOf(10.0, 50.0, 100.0, 500.0, 1_000.0, 3_000.0, 10_000.0, 100_000.0)
+    // $10/$50 dropped: gas eats them and they doubled the quote load (429s, slow cycles).
+    val DEFAULT_USD: List<Double> = listOf(100.0, 500.0, 1_000.0, 3_000.0, 10_000.0, 100_000.0)
 
     /** Round-4 baseline: one whole wrapped token (1 WETH on EVM, 1 SOL on Solana). */
     const val ONE_TOKEN_AMOUNT = 1.0

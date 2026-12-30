@@ -93,7 +93,7 @@ class ScannerLogicTest {
     @Test
     fun sizesIncludeEveryRequiredSizeAndOneTokenPathStillExists() {
         val sizes = ScanSizes.forLoanSize(100.0)
-        for (required in listOf(10.0, 50.0, 100.0, 500.0, 1_000.0, 3_000.0, 10_000.0, 100_000.0)) {
+        for (required in listOf(100.0, 500.0, 1_000.0, 3_000.0, 10_000.0, 100_000.0)) {
             assertTrue("missing size $required", sizes.contains(required))
         }
         assertEquals(sizes.sorted(), sizes)
