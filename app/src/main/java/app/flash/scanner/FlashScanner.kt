@@ -38,7 +38,7 @@ data class ScannerDeps(
     val prices: PriceService = PriceService(),
     val rpcUrlFor: (ChainSpec) -> String = { it.defaultRpcUrl },
     val apiKeys: (String) -> String? = { null },
-    val concurrency: Int = 6
+    val concurrency: Int = 12
 )
 
 /**
@@ -50,21 +50,22 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
     private val sem = Semaphore(deps.concurrency.coerceAtLeast(1))
     // KyberSwap's public endpoint answers HTTP 429 when hit in bursts: pace those calls to one every 250 ms,
     // and open a 90 s circuit breaker after two consecutive 429s so one rate-limited venue never slows the scan.
-    private val kyberLock = Mutex()
-    private var kyberNextAtMs = 0L
+    // Pacers only reserve a send slot; the HTTP call itself runs outside the lock, so calls overlap.
+    private val kyberPacer = Pacer(KYBER_GAP_MS)
     @Volatile private var kyber429Streak = 0
     @Volatile private var kyberBlockedUntilMs = 0L
     // ParaSwap's public endpoint also answers HTTP 429 when its burst allowance is spent: pace those calls
     // to one every 120 ms and open a 60 s circuit breaker after three consecutive 429s.
-    private val paraswapLock = Mutex()
-    private var paraswapNextAtMs = 0L
+    private val paraswapPacer = Pacer(PARASWAP_GAP_MS)
     @Volatile private var paraswap429Streak = 0
     @Volatile private var paraswapBlockedUntilMs = 0L
     private val quotesRequested = AtomicInteger(0)
     private val quotesFailed = AtomicInteger(0)
     private val sourceFailures = ConcurrentHashMap<String, String>()
     private val priceCache = ConcurrentHashMap<String, Double>()
-    private val priceFetchedAt = AtomicInteger(0)
+    @Volatile private var priceFetchedAtMs = 0L
+    private val gasCache = ConcurrentHashMap<String, Pair<Long, GasInfo>>()
+    private val liquidityCache = ConcurrentHashMap<String, Pair<Long, BigInteger>>()
 
     private suspend fun <T> quote(block: suspend () -> Result<T>): Pair<T?, String?> {
         quotesRequested.incrementAndGet()
@@ -78,11 +79,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
     }
 
     private suspend fun spotPrices(): Map<String, Double> {
-        if (priceCache.isEmpty() || priceFetchedAt.get() == 0) {
+        // Live spot prices, refreshed every PRICE_TTL_MS; the last good set is kept if a refresh fails.
+        if (priceCache.isEmpty() || System.currentTimeMillis() - priceFetchedAtMs > PRICE_TTL_MS) {
             val p = runCatching { deps.prices.fetchNativePricesUsd() }.getOrDefault(emptyMap())
             if (p.isNotEmpty()) {
                 priceCache.putAll(p)
-                priceFetchedAt.set(1)
+                priceFetchedAtMs = System.currentTimeMillis()
             }
         }
         return priceCache.toMap()
@@ -108,23 +110,27 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
         val oppsByDeal = ConcurrentHashMap<String, MutableList<ScanOpportunity>>()
         val dealMeta = ConcurrentHashMap<String, Pair<String, String>>() // dealId -> pairLabel, chainId
 
-        val enabled = configs.filter { it.enabled }
+        // Majors first: the pacers are FIFO, so Ethereum, Base and Arbitrum get the first quote slots.
+        val enabled = configs.filter { it.enabled }.sortedBy { CHAIN_PRIORITY.indexOf(it.chainId).let { i -> if (i < 0) 99 else i } }
         val results = coroutineScope {
             enabled.map { cfg ->
                 async(Dispatchers.IO) {
                     val chain = ChainRegistry.chainById(cfg.chainId)
                     val ctx = FamilyContextFactory.build(chain, wallet, deps.apiKeys, cfg.dexSourcesAllowed)
-                    try {
-                        val list = when (ctx) {
-                            is FamilyContext.Evm -> scanEvm(ctx, cfg, spot, errors)
-                            is FamilyContext.Solana -> scanSolana(ctx, cfg, spot, errors, notes)
-                            is FamilyContext.Sui -> scanSui(ctx, cfg, notes)
-                        }
-                        list.forEach { opp ->
+                    // Each pair's results are published the moment its quotes land, not when the whole chain finishes.
+                    val emit: suspend (List<ScanOpportunity>) -> Unit = { batch ->
+                        batch.forEach { opp ->
                             all += opp
                             oppsByDeal.getOrPut(dealId(opp)) { java.util.Collections.synchronizedList(mutableListOf()) } += opp
                             dealMeta.putIfAbsent(dealId(opp), opp.pairLabel to opp.chainId)
                             runCatching { onProgress?.invoke(opp) }
+                        }
+                    }
+                    try {
+                        when (ctx) {
+                            is FamilyContext.Evm -> scanEvm(ctx, cfg, spot, errors, emit)
+                            is FamilyContext.Solana -> emit(scanSolana(ctx, cfg, spot, errors, notes))
+                            is FamilyContext.Sui -> emit(scanSui(ctx, cfg, notes))
                         }
                         chainLastRefresh[chain.id] = System.currentTimeMillis()
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -190,7 +196,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
         ctx: FamilyContext.Evm,
         cfg: EffectiveChainConfig,
         spot: Map<String, Double>,
-        errors: ConcurrentHashMap<String, String>
+        errors: ConcurrentHashMap<String, String>,
+        emit: suspend (List<ScanOpportunity>) -> Unit = {}
     ): List<ScanOpportunity> {
         val chain = ctx.chain
         val name = chain.name
@@ -207,7 +214,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
         }
         val wrapped = ctx.tokens.firstOrNull { !it.token.isStable } ?: return emptyList()
         val others = ctx.tokens.filter { it.token.address != wrapped.token.address && (SpotStables.isPriced(it.token.symbol, spot) || it.token.isStable) }
-        val pairs = others.take(cfg.scanDepth.coerceAtLeast(1)).map { wrapped to it }
+        // The scanner ignores the user's depth/size settings: it always scans the same pair set and size ladder.
+        val pairs = others.take(ScanSizes.PAIRS_PER_CHAIN).map { wrapped to it }
         if (pairs.isEmpty()) return emptyList()
 
         val rpcUrl = deps.rpcUrlFor(chain)
@@ -225,15 +233,40 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
         val l2ExtraUsd = gas?.l2ExtraUsd ?: 0.0
         val totalGasUsd = gasUsd + l2ExtraUsd
 
-        val out = mutableListOf<ScanOpportunity>()
-        for ((tIn, tOut) in pairs) {
+        return coroutineScope {
+            pairs.map { (tIn, tOut) ->
+                async(Dispatchers.IO) {
+                    scanEvmPair(ctx, cfg, tIn, tOut, spot, errors, rpcUrl, lender, totalGasUsd, gasNote, gasPriceWei, emit)
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
+    private suspend fun scanEvmPair(
+        ctx: FamilyContext.Evm,
+        cfg: EffectiveChainConfig,
+        tIn: EvmToken,
+        tOut: EvmToken,
+        spot: Map<String, Double>,
+        errors: ConcurrentHashMap<String, String>,
+        rpcUrl: String,
+        lender: app.flash.data.FlashLenderSpec,
+        totalGasUsd: Double,
+        gasNote: String,
+        gasPriceWei: BigInteger?,
+        emit: suspend (List<ScanOpportunity>) -> Unit
+    ): List<ScanOpportunity> {
+        val chain = ctx.chain
+        val name = chain.name
+        return run {
             val priceIn = priceFor(chain.id, tIn.token.symbol, spot)
             if (priceIn == null || priceIn <= 0.0) {
                 errors[chain.id] = "$name: no live price for ${tIn.token.symbol}"
-                continue
+                return emptyList()
             }
             // The lender must hold the borrowed asset: Aave/Spark hold it in the aToken, other lenders in the pool contract.
-            val available = runCatching {
+            val liqKey = "${chain.id}|${lender.id}|${tIn.contract.value}"
+            val available = liquidityCache[liqKey]?.takeIf { System.currentTimeMillis() - it.first < LIQUIDITY_TTL_MS }?.second ?: runCatching {
                 val holder = if (lender.isAaveFork) {
                     val resData = FlashAbi.decodeAaveReserveData(
                         deps.evmRpc.ethCall(rpcUrl, lender.address, FlashAbi.aaveGetReserveData(tIn.contract.value)).getOrNull()
@@ -243,27 +276,35 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
                 } else lender.address
                 if (holder.isBlank()) BigInteger.ZERO
                 else TradeAbi.words(deps.evmRpc.ethCall(rpcUrl, tIn.contract.value, TradeAbi.erc20BalanceOf(holder)).getOrNull()).firstOrNull() ?: BigInteger.ZERO
-            }.getOrDefault(BigInteger.ZERO)
+            }.getOrDefault(BigInteger.ZERO).also { if (it.signum() > 0) liquidityCache[liqKey] = System.currentTimeMillis() to it }
             if (available.signum() <= 0) {
                 errors[chain.id] = "$name: ${lender.name} holds no ${tIn.token.symbol} liquidity"
-                continue
+                return emptyList()
             }
-            val sized = cfg.sizesUsd.mapNotNull { usd ->
+            fun sizedFor(usdList: List<Double>) = usdList.mapNotNull { usd ->
                 val conv = LoanSizing.usdToToken(usd, priceIn, tIn.token.decimals) ?: return@mapNotNull null
                 val cap = LoanSizing.capByLiquidity(conv.rawAmount, conv.tokenAmount, available, tIn.token.decimals)
                 if (cap.amountRaw.signum() <= 0) null
                 else Triple(usd, cap.amountRaw, cap.capped)
             }.distinctBy { it.second }
-            val pairOpps = coroutineScope {
-                sized.map { (usd, raw, capped) ->
+            suspend fun scanSizes(list: List<Triple<Double, BigInteger, Boolean>>) = coroutineScope {
+                list.map { (usd, raw, capped) ->
                     async(Dispatchers.IO) {
                         scanEvmSize(ctx, cfg, tIn, tOut, priceIn, usd, raw, capped, lender.id, lender.name, lender.feeBps ?: 0, totalGasUsd, gasNote, gasPriceWei)
                     }
                 }.awaitAll()
             }.flatten()
-            out += pairOpps
+            // Phase 1: a wide ladder ($10k, $100k, $1M, capped by the lender's live liquidity).
+            val first = sizedFor(ScanSizes.DEFAULT_USD)
+            val phase1 = scanSizes(first)
+            emit(phase1)
+            // Phase 2: only for pairs with a positive gross spread, fill in the sizes between ($3k, $30k, $300k, $3M).
+            if (phase1.none { it.grossDiffUsd > 0.0 }) return phase1
+            val done = first.map { it.second }.toSet()
+            val phase2 = scanSizes(sizedFor(ScanSizes.REFINE_USD).filter { it.second !in done })
+            emit(phase2)
+            return phase1 + phase2
         }
-        return out
     }
 
     private suspend fun scanEvmSize(
@@ -296,10 +337,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
                     if (System.currentTimeMillis() < paraswapBlockedUntilMs) {
                         null to "ParaSwap circuit open (HTTP 429 backoff)"
                     } else {
-                        paraswapLock.withLock {
-                            val waitMs = paraswapNextAtMs - System.currentTimeMillis()
-                            if (waitMs > 0) delay(waitMs)
-                            paraswapNextAtMs = System.currentTimeMillis() + 120
+                        run {
+                            paraswapPacer.await()
                             val r = quote { deps.aggregators.fetchParaSwapQuote(chain, from, fromDec, to, toDec, amt) }
                             if (r.first == null && r.second?.contains("429") == true) {
                                 paraswap429Streak++
@@ -315,10 +354,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
                     if (System.currentTimeMillis() < kyberBlockedUntilMs) {
                         null to "KyberSwap circuit open (HTTP 429 backoff)"
                     } else {
-                        kyberLock.withLock {
-                            val waitMs = kyberNextAtMs - System.currentTimeMillis()
-                            if (waitMs > 0) delay(waitMs)
-                            kyberNextAtMs = System.currentTimeMillis() + 250
+                        run {
+                            kyberPacer.await()
                             val r = quote { deps.aggregators.fetchKyberQuote(chain, from, to, amt, toDec) }
                             if (r.first == null && r.second?.contains("429") == true) {
                                 kyber429Streak++
@@ -350,15 +387,16 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
 
         // Sell legs: each venue's own round trip (S -> W at the bought amount) and every cross-venue combination.
         data class Route(val buySrc: EvmQuoteSource, val sellSrc: EvmQuoteSource, val sellOutHuman: Double)
-        val routes = mutableListOf<Route>()
-        for (buy in buys) {
-            val sellOnBuy = q(buy.first, tOut.contract.value, outDec, tIn.contract.value, inDec, buy.second.amountOutRaw)
-            if (sellOnBuy != null) routes += Route(buy.first, buy.first, sellOnBuy.amountOutHuman)
-            for (sellSrc in sources) {
-                if (sellSrc.id == buy.first.id) continue
-                val sell = q(sellSrc, tOut.contract.value, outDec, tIn.contract.value, inDec, buy.second.amountOutRaw) ?: continue
-                routes += Route(buy.first, sellSrc, sell.amountOutHuman)
-            }
+        // Every sell leg (own round trip and each cross-venue sell) is quoted at the exact bought amount, all at once.
+        val routes: List<Route> = coroutineScope {
+            buys.flatMap { buy ->
+                sources.map { sellSrc ->
+                    async(Dispatchers.IO) {
+                        q(sellSrc, tOut.contract.value, outDec, tIn.contract.value, inDec, buy.second.amountOutRaw)
+                            ?.let { Route(buy.first, sellSrc, it.amountOutHuman) }
+                    }
+                }
+            }.awaitAll().filterNotNull()
         }
         val opps = routes.mapNotNull { route ->
             val buyQuote = buys.firstOrNull { it.first.id == route.buySrc.id }?.second ?: return@mapNotNull null
@@ -408,9 +446,15 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
         return opps.map { it.copy(quoteTimeMs = elapsed) }
     }
 
-    private data class GasInfo(val usd: Double, val gwei: Double, val wei: BigInteger, val l2ExtraUsd: Double)
+    internal data class GasInfo(val usd: Double, val gwei: Double, val wei: BigInteger, val l2ExtraUsd: Double)
 
     private suspend fun evmGas(chain: ChainSpec, rpcUrl: String, nativePriceUsd: Double, maxGasGwei: Double?): GasInfo? {
+        val key = "${chain.id}|$maxGasGwei"
+        gasCache[key]?.let { (at, info) -> if (System.currentTimeMillis() - at < GAS_TTL_MS) return info }
+        return evmGasLive(chain, rpcUrl, nativePriceUsd, maxGasGwei)?.also { gasCache[key] = System.currentTimeMillis() to it }
+    }
+
+    private suspend fun evmGasLive(chain: ChainSpec, rpcUrl: String, nativePriceUsd: Double, maxGasGwei: Double?): GasInfo? {
         val wei = runCatching { deps.evmRpc.getGasPrice(rpcUrl).getOrThrow() }.getOrNull() ?: return null
         val gwei = wei.toBigDecimal().divide(BigDecimal.TEN.pow(9), MathContext.DECIMAL64).toDouble()
         val effectiveWei = if (maxGasGwei != null && gwei > maxGasGwei) {
@@ -597,6 +641,27 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) {
         }
     }
 }
+
+private class Pacer(private val gapMs: Long) {
+    private val lock = Mutex()
+    private var nextAtMs = 0L
+    suspend fun await() {
+        val waitMs = lock.withLock {
+            val now = System.currentTimeMillis()
+            val slot = maxOf(now, nextAtMs)
+            nextAtMs = slot + gapMs
+            slot - now
+        }
+        if (waitMs > 0) delay(waitMs)
+    }
+}
+
+private const val PARASWAP_GAP_MS = 100L
+private const val KYBER_GAP_MS = 180L
+private const val PRICE_TTL_MS = 60_000L
+private const val GAS_TTL_MS = 12_000L
+private const val LIQUIDITY_TTL_MS = 30_000L
+private val CHAIN_PRIORITY = listOf("eth", "base", "arb", "opt", "poly", "bnb", "avax", "sol", "rh", "sui")
 
 private object SpotStables {
     fun isPriced(symbol: String, spot: Map<String, Double>): Boolean =

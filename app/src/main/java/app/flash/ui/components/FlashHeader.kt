@@ -41,12 +41,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * Header shown on every tab: mascot mark + "Flash", the active wallet (name + short address),
- * the active chain chip, and the Settings gear. One line, no overlap at 360dp.
+ * the strategy chip (tap to switch strategy), and the Settings gear. One line, no overlap at 360dp.
  */
 @Composable
 fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
     val wallet = state.activeWallet
-    val chain = ChainRegistry.chainById(state.settings.headerChainId)
     val pageTitle = when (state.settingsPage) {
         SettingsPage.HOME -> "Settings"
         SettingsPage.WALLETS -> "Wallets"
@@ -132,12 +131,12 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
-                    .clickable { viewModel.openSettings(SettingsPage.CHAINS) }
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .testTag("header_chain_chip")
+                    .clickable { viewModel.cycleStrategy() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("header_strategy_chip")
             ) {
                 Text(
-                    text = chain.name,
+                    text = "⚡ " + state.strategyFilter.label,
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.primary,
                     maxLines = 1

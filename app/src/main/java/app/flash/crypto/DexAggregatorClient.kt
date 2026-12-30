@@ -32,9 +32,12 @@ data class AggregatedSwapTx(
  */
 class DexAggregatorClient(
     private val apiKeys: (String) -> String? = { null },
+    // Quotes go stale in seconds: a quote that takes longer than 7 s is dropped instead of stalling the scan cycle.
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(7, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 ) {
     private val jsonMedia = "application/json".toMediaType()

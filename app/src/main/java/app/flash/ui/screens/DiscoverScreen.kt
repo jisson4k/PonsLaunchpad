@@ -70,30 +70,37 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
     val configs: List<Pair<ChainSpec, EffectiveChainConfig>> = remember(settings) {
         ChainRegistry.CHAINS.map { it to ChainConfigResolver.effective(settings, it.id) }
     }
-    val minRefreshSec = configs.filter { it.second.enabled }.minOfOrNull { it.second.autoRefreshSec } ?: settings.autoRefreshSec
     var appliedSize by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     var appliedNote by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var expandedDeal by remember { mutableStateOf<String?>(null) }
-    var minNetText by remember(settings.minProfitUsd) { mutableStateOf(settings.minProfitUsd.toString()) }
 
     LaunchedEffect(Unit) {
         if (state.scanDeals.isEmpty() && !state.scanRunning) viewModel.runScanner()
     }
-    // Real auto-refresh timer (not a UI delay): runs a live cycle every minRefreshSec seconds while Discover is open.
-    LaunchedEffect(minRefreshSec) {
+    // Live loop: a new cycle starts about 2 s after the previous one ends, nonstop while Discover is open.
+    // runScanner ignores the call while a cycle is still running, so cycles never overlap.
+    LaunchedEffect(Unit) {
         while (isActive) {
-            delay(minRefreshSec * 1000L)
-            if (!FlashViewModel.offlineMode && !state.scanRunning) viewModel.runScanner()
+            delay(2_000L)
+            if (!FlashViewModel.offlineMode) viewModel.runScanner()
         }
     }
 
     val effectiveById = configs.associate { (ch, cfg) -> ch.id to cfg }
-    val greens = state.scanDeals.count { it.isGreen }
+    val shownDeals = remember(state.scanDeals, state.strategyFilter) {
+        when (state.strategyFilter) {
+            app.flash.ui.state.StrategyFilter.ROUND_TRIP -> state.scanDeals.filter { it.best.routeKind == app.flash.scanner.RouteKind.ROUND_TRIP }
+            app.flash.ui.state.StrategyFilter.CROSS_VENUE -> state.scanDeals.filter { it.best.routeKind == app.flash.scanner.RouteKind.CROSS_VENUE }
+            else -> state.scanDeals
+        }
+    }
+    val greens = shownDeals.count { it.isGreen }
     // Pull-to-refresh only flashes the indicator; the scan itself never blocks the list.
     var pullRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(pullRefreshing) {
         if (pullRefreshing) {
-            viewModel.runScanner()
+            viewModel.runScanner(force = true)
+            delay(600L)
             pullRefreshing = false
         }
     }
@@ -125,8 +132,8 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
             item {
                 Card(modifier = Modifier.fillMaxWidth().testTag("discover_status_strip"), insideMargin = PaddingValues(12.dp)) {
                     Text(
-                        text = (if (state.scanRunning) "Scanning… · " else "") +
-                            "${state.scanDeals.size} pairs · $greens green · updated ${formatRefreshTime(state.scanCompletedAtMs)}" +
+                        text = (if (state.scanRunning) "Live ⚡ · " else "") +
+                            "${shownDeals.size} pairs · $greens green · updated ${formatRefreshTime(state.scanCompletedAtMs)}" +
                             (if (state.scanLastDurationMs > 0) " · ${state.scanLastDurationMs / 1000}s cycle" else ""),
                         style = MiuixTheme.textStyles.footnote1,
                         color = if (greens > 0) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -139,19 +146,19 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
             item {
                 SmallTitle(text = "Deals")
             }
-            if (state.scanDeals.isEmpty()) {
+            if (shownDeals.isEmpty()) {
                 item {
                     EmptyState(
                         title = if (state.scanRunning) "Scanning live routes…" else "No live quotes yet",
                         body = if (state.scanRunning) "Live quotes appear here as they land."
-                        else "No deals yet. Enable a chain in Scan settings below.",
+                        else "No deals yet. Turn on a chain below.",
                         actionLabel = "Scan now",
-                        onAction = { viewModel.runScanner() },
+                        onAction = { viewModel.runScanner(force = true) },
                         tag = "discover_empty"
                     )
                 }
             } else {
-                items(state.scanDeals, key = { it.id }) { deal ->
+                items(shownDeals, key = { it.id }) { deal ->
                     DealCard(
                         deal = deal,
                         state = state,
@@ -188,61 +195,6 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                             }
                         }
                     )
-                }
-            }
-
-            // ---------- Scanner dashboard ----------
-            item { SmallTitle(text = "Scan settings") }
-            item {
-                Card(modifier = Modifier.fillMaxWidth().testTag("scanner_dashboard"), insideMargin = PaddingValues(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Sizes: " + ScanSizes.forLoanSize(settings.loanSizeUsd).joinToString(" · ") { ScanSizes.format(it) },
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.testTag("dashboard_sizes")
-                        )
-                        // Global defaults: min net, loan size, depth, auto-refresh.
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextField(
-                                value = minNetText,
-                                onValueChange = { minNetText = it },
-                                label = "Min net (USD)",
-                                modifier = Modifier.weight(1f).testTag("dashboard_min_net_input")
-                            )
-                            TextButton(
-                                text = "Save",
-                                onClick = {
-                                    val v = minNetText.trim().toDoubleOrNull()
-                                    if (v != null && v >= 0.0) {
-                                        viewModel.setGlobalMinNet(v)
-                                        appliedNote = appliedNote + ("global" to "Global min net set to ${ScanSizes.format(v)}")
-                                    } else {
-                                        appliedNote = appliedNote + ("global" to "Enter a non-negative min net.")
-                                    }
-                                },
-                                modifier = Modifier.testTag("dashboard_min_net_save")
-                            )
-                        }
-                        Text(
-                            text = "Loan size: ${LoanSizing.formatPreset(settings.loanSizeUsd)} (Settings)",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Pairs per chain: ${settings.scanDepth}", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
-                            TextButton(text = "−", onClick = { viewModel.setScanDepth(settings.scanDepth - 1) }, modifier = Modifier.testTag("dashboard_depth_minus"))
-                            TextButton(text = "+", onClick = { viewModel.setScanDepth(settings.scanDepth + 1) }, modifier = Modifier.testTag("dashboard_depth_plus"))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Auto-refresh: every ${minRefreshSec}s", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
-                            TextButton(text = "−5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec - 5) }, modifier = Modifier.testTag("dashboard_refresh_minus"))
-                            TextButton(text = "+5s", onClick = { viewModel.setAutoRefreshSec(minRefreshSec + 5) }, modifier = Modifier.testTag("dashboard_refresh_plus"))
-                        }
-                        appliedNote["global"]?.let {
-                            Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                        }
-                    }
                 }
             }
 

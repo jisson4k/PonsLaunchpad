@@ -7,8 +7,11 @@ import kotlin.math.floor
 
 /** Scan sizes in USD. Every pair is quoted at each of these sizes plus the configured loan size. */
 object ScanSizes {
-    // $10/$50 dropped: gas eats them and they doubled the quote load (429s, slow cycles).
-    val DEFAULT_USD: List<Double> = listOf(100.0, 500.0, 1_000.0, 3_000.0, 10_000.0, 100_000.0)
+    // Scanner ladder (ignores the user's loan size): phase 1 probes wide, phase 2 fills in only where the gross
+    // spread is positive. Every size is capped by the flash lender's live liquidity, so $1M/$3M shrink to what exists.
+    val DEFAULT_USD: List<Double> = listOf(10_000.0, 100_000.0, 1_000_000.0)
+    val REFINE_USD: List<Double> = listOf(3_000.0, 30_000.0, 300_000.0, 3_000_000.0)
+    const val PAIRS_PER_CHAIN = 3
 
     /** Round-4 baseline: one whole wrapped token (1 WETH on EVM, 1 SOL on Solana). */
     const val ONE_TOKEN_AMOUNT = 1.0
@@ -76,7 +79,7 @@ object ChainConfigResolver {
             scanDepth = (o.scanDepth ?: settings.scanDepth).coerceIn(1, 12),
             lendersAllowed = o.lendersAllowed,
             dexSourcesAllowed = o.dexSourcesAllowed,
-            sizesUsd = ScanSizes.forLoanSize(loan)
+            sizesUsd = ScanSizes.DEFAULT_USD
         )
     }
 

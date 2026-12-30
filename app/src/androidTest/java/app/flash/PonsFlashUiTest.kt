@@ -205,7 +205,7 @@ class PonsFlashUiTest {
         composeRule.onNodeWithText("Solana").assertExists()
         composeRule.onNodeWithText("Sui").assertExists()
         composeRule.onNodeWithTag("header_wallet").assertExists()
-        assertAlive("header_chain_chip")
+        assertAlive("header_strategy_chip")
     }
 
     @Test
@@ -388,15 +388,10 @@ class PonsFlashUiTest {
         openTab("Discover")
         assertAlive("discover_screen")
         assertAlive("discover_status_strip")
-        scrollTo("discover_list", "scanner_dashboard")
-        assertAlive("scanner_dashboard")
         scrollTo("discover_list", "chain_toggle_eth")
         assertAlive("chain_toggle_eth")
         scrollTo("discover_list", "chain_toggle_sol")
         assertAlive("chain_toggle_sol")
-        clickTagOn("discover_list", "dashboard_depth_plus")
-        waitForText("Pairs per chain: 4", substring = true)
-        clickTagOn("discover_list", "dashboard_depth_minus")
         scrollTo("discover_list", "discover_empty")
         composeRule.onNodeWithText("Scan now").performClick()
         composeRule.waitForIdle()
@@ -438,7 +433,7 @@ class PonsFlashUiTest {
         waitForText("No crash recorded.")
         openSettingsPage("about")
         assertAlive("settings_about")
-        waitForText("Flash 1.1.1 (versionCode 7)")
+        waitForText("Flash 1.1.2 (versionCode 8)")
         clickTagOn("settings_about", "settings_addresses_button")
         composeRule.waitForIdle()
         assertAlive("settings_about")

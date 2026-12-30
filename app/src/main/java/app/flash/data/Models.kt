@@ -305,7 +305,7 @@ data class FlashSettings(
         customRpcByChain[chain.id]?.trim()?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
 
     companion object {
-        const val APP_VERSION = "1.1.1"
+        const val APP_VERSION = "1.1.2"
         const val VERSION_CODE = 7
     }
 }

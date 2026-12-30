@@ -200,9 +200,9 @@ class PonsFlashRobolectricUiTest {
         composeRule.onNodeWithText("EVM").assertExists()
         composeRule.onNodeWithTag("header_wallet").assertExists()
         // Solana and Sui addresses are verified in walletDetailShowsAddressesDeployStatusAndRemove.
-        // Header shows the wallet name and the chain chip.
+        // Header shows the wallet name and the strategy chip.
         composeRule.onNodeWithTag("header_wallet").assertExists()
-        composeRule.onNodeWithTag("header_chain_chip", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).assertExists()
     }
 
     @Test
@@ -461,10 +461,6 @@ class PonsFlashRobolectricUiTest {
         openTab("Discover")
         assertAlive("discover_screen")
         assertAlive("discover_status_strip")
-        scrollTo("discover_list", "scanner_dashboard")
-        assertAlive("scanner_dashboard")
-        scrollTo("discover_list", "dashboard_sizes")
-        assertAlive("dashboard_sizes")
         scrollTo("discover_list", "chain_toggle_eth")
         assertAlive("chain_toggle_eth")
         scrollTo("discover_list", "chain_toggle_sol")
@@ -480,21 +476,20 @@ class PonsFlashRobolectricUiTest {
     }
 
     @Test
-    fun discoverMinNetAndDepthAndAutoRefreshControls() {
+    fun headerStrategyChipCyclesAndOpensLiquidations() {
         openTab("Discover")
-        clickTagOn("discover_list", "dashboard_depth_plus")
-        waitForText("Pairs per chain: 4", substring = true)
-        clickTagOn("discover_list", "dashboard_depth_minus")
-        waitForText("Pairs per chain: 3", substring = true)
-        clickTagOn("discover_list", "dashboard_refresh_plus")
-        waitForText("Auto-refresh: every 17s", substring = true)
-        clickTagOn("discover_list", "dashboard_refresh_minus")
-        waitForText("Auto-refresh: every 12s", substring = true)
-        scrollTo("discover_list", "dashboard_min_net_input")
-        composeRule.onNodeWithTag("dashboard_min_net_input").performTextClearance()
-        composeRule.onNodeWithTag("dashboard_min_net_input").performTextInput("2.5")
-        clickTagOn("discover_list", "dashboard_min_net_save")
-        waitForText("Global min net set to $2.5", substring = true)
+        composeRule.waitUntil(8000) { hasTag("header_strategy_chip") }
+        waitForText("All arbs", substring = true)
+        composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).performClick()
+        waitForText("Round trip", substring = true)
+        composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).performClick()
+        waitForText("Cross-venue", substring = true)
+        composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).performClick()
+        waitForText("Liquidations", substring = true)
+        composeRule.onNodeWithTag("header_strategy_chip", useUnmergedTree = true).performClick()
+        waitForText("All arbs", substring = true)
+        assertAlive("discover_screen")
+        assertTrue(!hasTag("scanner_dashboard"))
     }
 
     @Test
@@ -540,7 +535,7 @@ class PonsFlashRobolectricUiTest {
     fun aboutShowsVersionAndAddresses() {
         openSettingsPage("about")
         assertAlive("settings_about")
-        waitForText("Flash 1.1.1 (versionCode 7)")
+        waitForText("Flash 1.1.2 (versionCode 8)")
         clickTagOn("settings_about", "settings_addresses_button")
         composeRule.waitForIdle()
         assertAlive("settings_about")

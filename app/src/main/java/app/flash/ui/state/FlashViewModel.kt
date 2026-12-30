@@ -79,7 +79,16 @@ import java.util.UUID
 
 enum class SettingsPage { HOME, WALLETS, WALLET_DETAIL, CONTRACTS, CHAINS, LENDERS, API_KEYS, APP_ICON, APPEARANCE, DIAGNOSTICS, ABOUT }
 
+/** The strategy chip in the header: filters Discover's deal list, or opens Liquidations. */
+enum class StrategyFilter(val label: String) {
+    ALL("All arbs"),
+    ROUND_TRIP("Round trip"),
+    CROSS_VENUE("Cross-venue"),
+    LIQUIDATIONS("Liquidations")
+}
+
 data class FlashUiState(
+    val strategyFilter: StrategyFilter = StrategyFilter.ALL,
     val selectedTab: AppTab = AppTab.DISCOVER,
     val settingsPage: SettingsPage = SettingsPage.HOME,
     val walletSettingsId: String? = null,
@@ -170,6 +179,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     private var scanJob: Job? = null
+    private val scanActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val scanRerunRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val scanCompletedTimes = java.util.ArrayDeque<Long>()
 
     private val crashHandler = CoroutineExceptionHandler { _, error ->
@@ -252,6 +263,24 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         return runCatching {
             appContext.assets.open("flash_executor.bin").bufferedReader().use { it.readText() }.trim()
         }.getOrNull()
+    }
+
+    /** Header strategy chip: cycles All arbs → Round trip → Cross-venue → Liquidations. */
+    fun cycleStrategy() {
+        val all = StrategyFilter.values()
+        val next = all[(_uiState.value.strategyFilter.ordinal + 1) % all.size]
+        _uiState.update {
+            it.copy(
+                strategyFilter = next,
+                selectedTab = when {
+                    next == StrategyFilter.LIQUIDATIONS -> AppTab.POSITIONS
+                    it.selectedTab == AppTab.POSITIONS || it.selectedTab == AppTab.FLASH -> AppTab.DISCOVER
+                    else -> AppTab.DISCOVER
+                },
+                settingsOpen = false,
+                settingsPage = SettingsPage.HOME
+            )
+        }
     }
 
     fun selectTab(tab: AppTab) = _uiState.update { it.copy(selectedTab = tab, settingsOpen = false, settingsPage = SettingsPage.HOME) }
@@ -716,19 +745,27 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         return ChainRegistry.CHAINS.map { ch -> ChainConfigResolver.effective(settings, ch.id) }
     }
 
-    /** Runs one full live scan cycle. A second call while a cycle is running is ignored. */
-    fun runScanner() {
+    /**
+     * Runs one full live scan cycle. A plain call while a cycle is running is ignored (the live loop calls it);
+     * a forced call (pull-to-refresh, Scan now) queues a fresh cycle that starts the moment the current one ends.
+     */
+    fun runScanner(force: Boolean = false) {
         if (offlineMode) {
             _uiState.update {
                 it.copy(scanRunning = false, scanErrors = listOf("Offline test mode: network is disabled"), scanCompletedAtMs = System.currentTimeMillis())
             }
             return
         }
-        if (scanJob?.isActive == true) return
+        if (!scanActive.compareAndSet(false, true)) {
+            if (force) scanRerunRequested.set(true)
+            return
+        }
+        scanRerunRequested.set(false)
         val wallet = _uiState.value.activeWallet
         val configs = scannerConfigs()
         _uiState.update { it.copy(scanRunning = true) }
         scanJob = viewModelScope.launch(crashHandler + Dispatchers.IO) {
+          try {
             val partial = java.util.concurrent.ConcurrentHashMap<String, MutableList<ScanOpportunity>>()
             val lastEmit = java.util.concurrent.atomic.AtomicLong(0L)
             val result = runCatching {
@@ -738,7 +775,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     list += opp
                     val now = System.currentTimeMillis()
-                    if (now - lastEmit.get() > 700L && lastEmit.compareAndSet(lastEmit.get(), now)) {
+                    if (now - lastEmit.get() > 400L && lastEmit.compareAndSet(lastEmit.get(), now)) {
                         // Keep last cycle's cards until their fresh quotes land, so the list never empties or jumps.
                         val fresh = partial.map { (id, list) -> buildDeal(id, list.toList()) }
                         val freshIds = fresh.map { it.id }.toSet()
@@ -778,6 +815,10 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             )
+          } finally {
+            scanActive.set(false)
+          }
+            if (scanRerunRequested.getAndSet(false)) runScanner()
         }
     }
 
@@ -806,6 +847,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     fun stopScanner() {
         scanJob?.cancel()
         scanJob = null
+        scanActive.set(false)
+        scanRerunRequested.set(false)
     }
 
     // ---------- FlashExecutor Deploy ----------

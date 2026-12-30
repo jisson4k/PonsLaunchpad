@@ -92,11 +92,12 @@ class ScannerLogicTest {
 
     @Test
     fun sizesIncludeEveryRequiredSizeAndOneTokenPathStillExists() {
-        val sizes = ScanSizes.forLoanSize(100.0)
-        for (required in listOf(100.0, 500.0, 1_000.0, 3_000.0, 10_000.0, 100_000.0)) {
+        val sizes = ScanSizes.DEFAULT_USD + ScanSizes.REFINE_USD
+        for (required in listOf(3_000.0, 10_000.0, 30_000.0, 100_000.0, 300_000.0, 1_000_000.0, 3_000_000.0)) {
             assertTrue("missing size $required", sizes.contains(required))
         }
-        assertEquals(sizes.sorted(), sizes)
+        assertEquals(ScanSizes.DEFAULT_USD.sorted(), ScanSizes.DEFAULT_USD)
+        assertEquals(ScanSizes.REFINE_USD.sorted(), ScanSizes.REFINE_USD)
         // The round-4 1-token sizing path (1 whole WETH / 1 SOL) is still present.
         assertEquals(1.0, ScanSizes.ONE_TOKEN_AMOUNT, 0.0)
         assertTrue(ScanSizes.forLoanSize(250.0).contains(250.0))
@@ -118,7 +119,8 @@ class ScannerLogicTest {
         val effGlobal = ChainConfigResolver.effective(global, "base")
         assertEquals(100.0, effGlobal.loanSizeUsd, 0.0)
         assertEquals(1.0, effGlobal.minNetUsd, 0.0)
-        assertTrue(effGlobal.sizesUsd.contains(100.0))
+        // The scanner ladder ignores the loan size setting.
+        assertEquals(ScanSizes.DEFAULT_USD, effGlobal.sizesUsd)
 
         val withOverride = ChainConfigResolver.withOverride(global, "base", ChainOverride(minNetUsd = 5.0, scanDepth = 2))
         val effBase = ChainConfigResolver.effective(withOverride, "base")
