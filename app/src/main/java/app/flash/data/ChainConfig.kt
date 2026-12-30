@@ -65,9 +65,9 @@ data class EffectiveChainConfig(
 )
 
 object ChainConfigResolver {
-    /** Auto mode: the scanner's ladder, 0.5% slippage and a $2 net floor. */
+    /** Auto mode: the scanner's ladder, 0.5% slippage, any profit above zero. */
     const val AUTO_SLIPPAGE_PCT = 0.5
-    const val AUTO_MIN_NET_USD = 2.0
+    const val AUTO_MIN_NET_USD = 0.0
 
     fun effective(settings: FlashSettings, chainId: String): EffectiveChainConfig {
         val o = settings.chainOverrides[chainId] ?: ChainOverride()

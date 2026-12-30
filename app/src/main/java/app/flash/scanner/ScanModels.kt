@@ -47,10 +47,10 @@ data class ScanOpportunity(
     val buySourceId: String = "",
     val sellSourceId: String = ""
 ) {
-    val isGreen: Boolean get() = netProfitUsd >= GREEN_MIN_NET_USD
+    val isGreen: Boolean get() = netProfitUsd > GREEN_MIN_NET_USD
 
     companion object {
-        const val GREEN_MIN_NET_USD = 1.0
+        const val GREEN_MIN_NET_USD = 0.0
     }
 }
 

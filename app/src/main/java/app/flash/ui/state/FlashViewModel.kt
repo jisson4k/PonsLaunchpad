@@ -1215,7 +1215,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     return@launchSafe
                 }
                 val floor = cfg.minNetUsd
-                if (fresh.netProfitUsd < floor) {
+                if (fresh.netProfitUsd <= 0.0 || fresh.netProfitUsd < floor) {
                     val msg = "Blocked: fresh re-quote net is ${app.flash.data.ScanSizes.format(fresh.netProfitUsd)} (gross ${app.flash.data.ScanSizes.format(fresh.grossDiffUsd)}, loan fee ${app.flash.data.ScanSizes.format(fresh.loanFeeUsd)}, gas ${app.flash.data.ScanSizes.format(fresh.gasUsd)}), below the ${app.flash.data.ScanSizes.format(floor)} floor. The spread moved; nothing was sent."
                     markDeal(dealId, DealExecResult(DealStatus.FAILED, msg))
                     return@launchSafe

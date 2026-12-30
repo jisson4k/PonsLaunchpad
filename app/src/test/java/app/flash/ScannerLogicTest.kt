@@ -109,8 +109,9 @@ class ScannerLogicTest {
         val o = opp(gross = 1.0, feeUsd = 0.2, gasUsd = 0.3, net = 1.0 - 0.2 - 0.3)
         assertEquals(0.5, o.netProfitUsd, 1e-9)
         assertEquals(o.grossDiffUsd - o.loanFeeUsd - o.gasUsd, o.netProfitUsd, 1e-9)
-        assertFalse(o.isGreen) // 0.50 < $1.00
-        assertTrue(o.copy(netProfitUsd = 1.0).isGreen)
+        assertTrue(o.isGreen) // any profit above zero is green
+        assertFalse(o.copy(netProfitUsd = 0.0).isGreen)
+        assertFalse(o.copy(netProfitUsd = -0.01).isGreen)
     }
 
     @Test

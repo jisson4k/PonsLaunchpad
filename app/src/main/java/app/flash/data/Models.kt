@@ -290,7 +290,7 @@ data class FlashSettings(
     val enabledChainIds: Set<String> = setOf("eth", "base", "arb"),
     val customRpcByChain: Map<String, String> = emptyMap(),
     val defaultSlippagePct: Double = 0.5,
-    val minProfitUsd: Double = 1.0,
+    val minProfitUsd: Double = 0.0,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val loanSizeUsd: Double = 100.0,
     val autoRefreshSec: Int = 12,
@@ -307,7 +307,7 @@ data class FlashSettings(
         customRpcByChain[chain.id]?.trim()?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
 
     companion object {
-        const val APP_VERSION = "1.1.3"
+        const val APP_VERSION = "1.1.4"
         const val VERSION_CODE = 9
     }
 }

@@ -447,7 +447,7 @@ private fun DealCard(
     }
 }
 
-/** One flash-wide trade menu: Auto (ladder sizes, 0.5% slippage, $2 net floor) or Manual (the owner's values everywhere). */
+/** One flash-wide trade menu: Auto (ladder sizes, 0.5% slippage, any profit above zero) or Manual (the owner's values everywhere). */
 @Composable
 private fun TradeModeCard(state: FlashUiState, viewModel: FlashViewModel, onDone: () -> Unit) {
     val st = state.settings
@@ -469,7 +469,7 @@ private fun TradeModeCard(state: FlashUiState, viewModel: FlashViewModel, onDone
             }
             if (!manual) {
                 Text(
-                    "Auto: Flash tries \$10k, \$100k and \$1M (then \$3k to \$3M where a spread shows), capped by live lender liquidity, with 0.5% slippage, and sends only when the fresh re-quote nets at least \$2.",
+                    "Auto: Flash tries \$10k, \$100k and \$1M (then \$3k to \$3M where a spread shows), capped by live lender liquidity, with 0.5% slippage, and sends any deal whose fresh re-quote still nets above \$0 after loan fee and gas.",
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                 )

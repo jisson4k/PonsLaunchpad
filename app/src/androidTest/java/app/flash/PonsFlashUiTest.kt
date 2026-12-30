@@ -399,7 +399,7 @@ class PonsFlashUiTest {
         waitForText("No crash recorded.")
         openSettingsPage("about")
         assertAlive("settings_about")
-        waitForText("Flash 1.1.3 (versionCode 9)")
+        waitForText("Flash 1.1.4 (versionCode 10)")
         clickTagOn("settings_about", "settings_addresses_button")
         composeRule.waitForIdle()
         assertAlive("settings_about")

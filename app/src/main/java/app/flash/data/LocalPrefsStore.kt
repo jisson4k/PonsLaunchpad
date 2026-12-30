@@ -65,7 +65,7 @@ class LocalPrefsStore(context: Context) {
                 enabledChainIds = enabled,
                 customRpcByChain = rpcs,
                 defaultSlippagePct = o.optDouble("defaultSlippagePct", 0.5),
-                minProfitUsd = o.optDouble("minProfitUsd", 1.0),
+                minProfitUsd = o.optDouble("minProfitUsd", 0.0),
                 themeMode = runCatching { AppThemeMode.valueOf(o.optString("themeMode")) }
                     .getOrDefault(AppThemeMode.SYSTEM),
                 loanSizeUsd = o.optDouble("loanSizeUsd", 100.0).takeIf { it.isFinite() && it > 0.0 } ?: 100.0,
