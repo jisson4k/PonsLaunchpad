@@ -119,7 +119,7 @@ expect_text "Liquidations" "01_discover" "Liquidations chip"
 expect_text "Auto Flash|Deploy to arm|Auto Flash OFF" "01_discover" "Auto Flash pill"
 expect_text "pairs" "01_discover" "status line"
 expect_text "Chains" "01_discover" "Chains section header"
-if has_text "Deploy" "01_discover"; then echo "FAIL: Deploy appears on Discover"; fail=1; else echo "OK no Deploy on Discover"; fi
+if has_text "Deploy on all|Deploy contract|Deploy here|Deploy now" "01_discover"; then echo "FAIL: Deploy action appears on Discover"; fail=1; else echo "OK no Deploy action on Discover"; fi
 
 # Chains collapsed by default: chain names are not visible before expanding.
 if has_text "Robinhood Chain" "01_discover"; then echo "FAIL: Chains expanded by default"; fail=1; else echo "OK Chains collapsed by default"; fi
@@ -127,8 +127,11 @@ tap_label "Chains" "02_chains_open" contains
 expect_text "Ethereum" "02_chains_open" "Ethereum chain row"
 expect_text "Base" "02_chains_open" "Base chain row"
 expect_text "Arbitrum One" "02_chains_open" "Arbitrum chain row"
-expect_text "Robinhood Chain" "02_chains_open" "Robinhood chain row"
-expect_text "no verified quote source" "02_chains_open" "Robinhood disabled note"
+# Scroll the expanded chain list to reach the disabled rows at the bottom.
+adb shell input swipe 540 1900 540 700 300 </dev/null; sleep 1
+expect_text "Robinhood Chain" "02_chains_bottom" "Robinhood chain row"
+expect_text "no verified quote source" "02_chains_bottom" "Robinhood disabled note"
+adb shell input swipe 540 700 540 1900 300 </dev/null; sleep 1
 tap_label "Chains" "03_chains_closed" contains
 if has_text "Robinhood Chain" "03_chains_closed"; then echo "FAIL: Chains did not collapse"; fail=1; else echo "OK Chains collapsed again"; fi
 
@@ -164,7 +167,8 @@ expect_text "No activity yet" "10_activity" "Activity empty state"
 # ---- Settings ----
 tap_label "Discover" "11_back_discover" exact
 tap_label "Settings" "12_settings" exact
-expect_text "Contracts & Deploy" "12_settings" "Settings cards"
+expect_text "Wallets" "12_settings" "Settings cards"
+expect_text "Contracts" "12_settings" "Contracts card"
 for card in "Wallets" "Contracts & Deploy" "Auto Flash" "API keys" "App icon" "Appearance" "Diagnostics" "About"; do
   tap_label "$card" "settings_${card// /_}" exact
   if [ "$card" = "Contracts & Deploy" ]; then
@@ -177,7 +181,27 @@ for card in "Wallets" "Contracts & Deploy" "Auto Flash" "API keys" "App icon" "A
 done
 
 # ---- Crash / ANR check ----
-if adb logcat -d -b crash 2>/dev/null | grep -q "FATAL EXCEPTION"; then echo "FAIL: FATAL EXCEPTION in logcat"; adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null || true; fail=1; else echo "OK no FATAL EXCEPTION"; fi
+adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null || true
+# Only an app crash counts; uiautomator's own dump process crashes with an NPE on API 30 and must be ignored.
+if python3 - "$OUT/crash.log" <<'PYEOF'
+import sys
+lines = open(sys.argv[1], errors="replace").read().splitlines()
+bad = False
+block = []
+def check(b):
+    global bad
+    if any("FATAL EXCEPTION" in l for l in b):
+        if not any("uiautomator" in l or "commands.uiautomator" in l for l in b):
+            bad = True
+for l in lines:
+    if "FATAL EXCEPTION" in l and block:
+        check(block); block = []
+    block.append(l)
+if block:
+    check(block)
+sys.exit(1 if bad else 0)
+PYEOF
+then echo "FAIL: app FATAL EXCEPTION in logcat"; fail=1; else echo "OK no app FATAL EXCEPTION"; fi
 if adb logcat -d 2>/dev/null | grep -q "ANR in $PKG"; then echo "FAIL: ANR in logcat"; fail=1; else echo "OK no ANR"; fi
 adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
 echo "EMULATOR WALK RESULT: fail=$fail"

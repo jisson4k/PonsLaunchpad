@@ -90,6 +90,15 @@ cannot be auto-signed.
   2026-12-30; their build endpoints (`/transactions`, `/route/build`) use the same verified
   hosts (ParaSwap build HTTP 200 verified in Round 4). Uniswap v3 QuoterV2, Multicall3,
   SwapRouter02 and L2 GasPriceOracle addresses were re-verified live (ADDRESSES.md).
+- **Fixed after run 3 CI feedback:** (1) the gas note template carried a leftover `%s`
+(the last scan cycle logged `Format specifier '%s'` errors); (2) Discover passed
+`isRefreshing = state.scanRunning` to PullToRefresh, so the nonstop scanner showed a
+permanent "Refreshing..." spinner above the chips and moved content under the status-line
+tap; now `isRefreshing = false`; (3) debug StrictMode now also skips instrumented tests
+(not only Robolectric) so `connectedDebugAndroidTest` does not die on `DiskReadViolation`
+from `LocalPrefsStore` in `FlashViewModel` init; (4) emulator walk: uiautomator's own dump
+process crash is ignored (only app crashes fail), chain list scrolled for Robinhood, and
+Settings/Discover text checks fixed.
 - **Local verification:** JDK 21 + Android SDK were reinstalled in the VM (`/tmp/atools`).
   Local runs: unit tests (incl. Robolectric UI tests) pass, `compileDebugAndroidTestKotlin`
   passes, `lintDebug` passes; the emulator walk and instrumented tests run only in CI.

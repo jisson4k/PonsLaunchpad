@@ -282,7 +282,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             effectiveWei = effectiveWei,
             gwei = gwei,
             l2ExtraUsd = l2Extra,
-            note = "${"%.4f".format(Locale.US, gwei)} gwei × %d gas%s (est.)"
+            note = "${"%.4f".format(Locale.US, gwei)} gwei × %d gas" +
+                (if (l2Extra > 0.0) " + L2 data fee (est.)" else " (est.)")
         )
         gasCache[chain.id] = now to info
         return info

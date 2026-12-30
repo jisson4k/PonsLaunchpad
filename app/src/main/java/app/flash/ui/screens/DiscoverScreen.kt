@@ -95,7 +95,8 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
     val pairs = state.cycleStats?.pairsScanned ?: state.scanDeals.size
 
     PullToRefresh(
-        isRefreshing = state.scanRunning,
+        // The scanner runs nonstop, so the pull-to-refresh spinner must never sit on screen.
+        isRefreshing = false,
         onRefresh = { viewModel.runScanner() },
         modifier = Modifier.fillMaxSize().testTag("discover_screen"),
         contentPadding = PaddingValues(top = 0.dp)
