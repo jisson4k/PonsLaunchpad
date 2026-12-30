@@ -33,7 +33,6 @@ import app.flash.ui.theme.PonsFlashTheme
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
@@ -62,11 +61,23 @@ class PonsFlashRobolectricUiTest {
         @JvmStatic @AfterClass fun goOnline() { FlashViewModel.offlineMode = false }
     }
 
-    @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    private val clearStateRule = object : org.junit.rules.ExternalResource() {
+        override fun before() {
+            // Must run before the activity (and its ViewModel) is created.
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            ctx.getSharedPreferences("pons_flash_prefs_v2", Context.MODE_PRIVATE).edit().clear().commit()
+            ctx.getSharedPreferences("pons_flash_api_keys", Context.MODE_PRIVATE).edit().clear().commit()
+            ctx.getSharedPreferences("pons_key_vault_v1", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
 
-    @Before
-    fun clearState() {
+    private val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @get:Rule
+    val rule: org.junit.rules.RuleChain = org.junit.rules.RuleChain.outerRule(clearStateRule).around(composeRule)
+
+    @org.junit.After
+    fun clearStateAfter() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         ctx.getSharedPreferences("pons_flash_prefs_v2", Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("pons_flash_api_keys", Context.MODE_PRIVATE).edit().clear().commit()
@@ -76,7 +87,7 @@ class PonsFlashRobolectricUiTest {
     private fun hasTag(tag: String): Boolean =
         composeRule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
-    private fun waitTag(tag: String, timeout: Long = 8000) {
+    private fun waitTag(tag: String, timeout: Long = 6000) {
         composeRule.waitUntil(timeout) { hasTag(tag) }
         composeRule.onNodeWithTag(tag, useUnmergedTree = true).assertExists()
     }
@@ -134,7 +145,7 @@ class PonsFlashRobolectricUiTest {
         waitTag("discover_screen")
         waitTag("strategy_chip_arbitrage")
         waitTag("strategy_chip_triangular")
-        waitTag("strategy_chip_liquidations")
+        waitTag("strategy_chip_liquidation")
         waitTag("auto_flash_pill")
         waitTag("status_line")
         waitTag("discover_no_wallet")
@@ -221,13 +232,26 @@ class PonsFlashRobolectricUiTest {
         composeRule.waitForIdle()
         waitTag("send_error")
         assertTrue(!hasTag("swap_button") && !hasTag("swap_card"))
+        // Remove the wallet again so the next test starts from the empty state.
+        if (hasTag("send_submit_button")) {
+            composeRule.onAllNodesWithText("Cancel", useUnmergedTree = true)[0].performClick()
+            composeRule.waitForIdle()
+        }
+        openSettingsPage("wallets")
+        waitTag("settings_wallets")
+        click("wallet_open_detail")
+        waitTag("settings_wallet_detail")
+        scrollTo("settings_wallet_detail", "wallet_remove_button")
+        click("wallet_remove_button")
+        composeRule.waitForIdle()
     }
 
     @Test
     fun walletImportPrivateKeyAndSwitch() {
         click("tab_wallet")
-        waitTag("wallet_create_button")
-        click("wallet_create_button")
+        waitTag("wallet_screen")
+        if (hasTag("wallet_create_button")) click("wallet_create_button")
+        else click("wallet_open_import")
         composeRule.waitUntil(5000) { hasTag("wallet_import_input") }
         composeRule.onNodeWithTag("wallet_nickname_input", useUnmergedTree = true).performTextInput("Imported")
         composeRule.onNodeWithTag("wallet_import_input", useUnmergedTree = true)
@@ -358,6 +382,7 @@ class PonsFlashRobolectricUiTest {
         scrollTo("settings_about", "settings_addresses_button")
         click("settings_addresses_button")
         waitTag("addresses_dialog")
+        scrollTo("addresses_dialog", "addresses_close")
         click("addresses_close")
         composeRule.waitForIdle()
         assertTrue(!hasTag("addresses_dialog"))
@@ -381,6 +406,9 @@ class PonsFlashRobolectricUiTest {
         scrollTo("settings_wallet_detail", "wallet_export_seed")
         scrollTo("settings_wallet_detail", "wallet_remove_button")
         assertAlive("wallet_name_input")
+        // Leave no wallet behind for the next test.
+        click("wallet_remove_button")
+        composeRule.waitForIdle()
     }
 }
 
@@ -434,11 +462,11 @@ class DealCardUiTest {
         )
         composeRule.setContent { PonsFlashTheme { DiscoverScreen(state = state, viewModel = vm) } }
         composeRule.waitForIdle()
-        // 3 lines of the card.
-        composeRule.onNodeWithText("Base · WETH/USDC", substring = true).assertExists()
+        // 3 lines of the card (both cards are the same pair, so two nodes carry the pair line).
+        assertEquals(2, composeRule.onAllNodesWithText("Base · WETH/USDC", substring = true).fetchSemanticsNodes().size)
         composeRule.onNodeWithText("+$2.81").assertExists()
-        composeRule.onNodeWithText("1 WETH · ParaSwap → Kyber · Balancer V2 Vault 0%", substring = true).assertExists()
-        composeRule.onNodeWithText("Gross +$2.87 · Gas $0.04", substring = true).assertExists()
+        assertEquals(2, composeRule.onAllNodesWithText("1 WETH · ParaSwap → Kyber · Balancer V2 Vault 0%", substring = true).fetchSemanticsNodes().size)
+        assertEquals(2, composeRule.onAllNodesWithText("Gross +$2.87 · Gas $0.04", substring = true).fetchSemanticsNodes().size)
         // Red card shows negative net unless a badge replaces it; badge on red replaces its net.
         composeRule.onNodeWithText("Skipped", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("Sent").assertExists()
@@ -447,13 +475,13 @@ class DealCardUiTest {
         // Tap the green card to expand.
         composeRule.onNodeWithTag("deal_card_base_WETH_USDC").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("deal_expanded_base_WETH_USDC").assertExists()
-        composeRule.onNodeWithText("Lender:", substring = true).assertExists()
-        composeRule.onNodeWithText("Gas: est. 320k gas", substring = true).assertExists()
-        composeRule.onNodeWithText("Sizes").assertExists()
-        composeRule.onNodeWithTag("deal_size_row_base_WETH_USDC_1000").assertExists()
-        composeRule.onNodeWithTag("deal_flash_base_WETH_USDC").assertExists()
-        composeRule.onNodeWithText("⚡ Execute").assertExists()
+        composeRule.onNodeWithTag("deal_expanded_base_WETH_USDC", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("Lender:", substring = true, useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("Gas: est. 320k gas", substring = true, useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("Sizes", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("deal_size_row_base_WETH_USDC_1000", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("deal_flash_base_WETH_USDC", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("⚡ Execute", useUnmergedTree = true).assertExists()
     }
 
     @Test

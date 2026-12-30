@@ -1,186 +1,57 @@
-# Flash — Project Manifest (Round 5)
+# Flash — Project Manifest (Round 6, v1.2.0)
 
-Generated: `2026-12-29T21:10:00Z`  
-Excludes build outputs (`build/`), `.gradle/`, `MANIFEST.md` and `BUILD_STAMP.txt` (which carry the totals). Binary files (images, jars, keystores, bytecode) are listed as `binary`.
+Generated: `2026-12-30` · branch `pons-flash` · package/namespace `app.flash` · app name **Flash**
+Version: `versionName "1.2.0"`, `versionCode 8` (release tag `flash-v1.2.0`, APK names `Flash-v1.2.0*.apk`).
 
-**Files:** 176 | **Total text lines:** 17078
+## What ships
 
-| File | Lines |
-|---|---:|
-| `.github/workflows/ci.yml` | 308 |
-| `.gitignore` | 21 |
-| `ADDRESSES.md` | 106 |
-| `CHANGELOG.md` | 44 |
-| `HANDOFF.md` | 44 |
-| `README.md` | 22 |
-| `TEST_REPORT.md` | 129 |
-| `app/.gitignore` | 1 |
-| `app/build.gradle.kts` | 131 |
-| `app/proguard-rules.pro` | 38 |
-| `app/src/androidTest/java/app/flash/PonsFlashUiTest.kt` | 461 |
-| `app/src/main/AndroidManifest.xml` | 83 |
-| `app/src/main/assets/ADDRESSES.md` | 106 |
-| `app/src/main/assets/flash_executor.bin` | binary |
-| `app/src/main/assets/flash_executor.sha256` | 1 |
-| `app/src/main/java/app/flash/MainActivity.kt` | 30 |
-| `app/src/main/java/app/flash/PonsFlashApplication.kt` | 11 |
-| `app/src/main/java/app/flash/crypto/ApiKeyStore.kt` | 183 |
-| `app/src/main/java/app/flash/crypto/Base58.kt` | 47 |
-| `app/src/main/java/app/flash/crypto/ChainRegistry.kt` | 541 |
-| `app/src/main/java/app/flash/crypto/DexAggregatorClient.kt` | 339 |
-| `app/src/main/java/app/flash/crypto/EvmCrypto.kt` | 160 |
-| `app/src/main/java/app/flash/crypto/EvmRpcClient.kt` | 293 |
-| `app/src/main/java/app/flash/crypto/FlashAbi.kt` | 310 |
-| `app/src/main/java/app/flash/crypto/FlashStrategyBuilder.kt` | 462 |
-| `app/src/main/java/app/flash/crypto/KeyVault.kt` | 105 |
-| `app/src/main/java/app/flash/crypto/LendingApiClient.kt` | 228 |
-| `app/src/main/java/app/flash/crypto/LoanSizing.kt` | 88 |
-| `app/src/main/java/app/flash/crypto/MultiChainKeys.kt` | 59 |
-| `app/src/main/java/app/flash/crypto/Slip10Ed25519.kt` | 60 |
-| `app/src/main/java/app/flash/crypto/SolanaFlashBuilder.kt` | 125 |
-| `app/src/main/java/app/flash/crypto/SolanaRpcClient.kt` | 133 |
-| `app/src/main/java/app/flash/crypto/SolanaSigner.kt` | 36 |
-| `app/src/main/java/app/flash/crypto/SolanaTxBuilder.kt` | 170 |
-| `app/src/main/java/app/flash/crypto/SuiFlashBuilder.kt` | 136 |
-| `app/src/main/java/app/flash/crypto/SuiGraphQlClient.kt` | 79 |
-| `app/src/main/java/app/flash/crypto/SuiSigner.kt` | 61 |
-| `app/src/main/java/app/flash/crypto/SwapEngine.kt` | 159 |
-| `app/src/main/java/app/flash/crypto/TradeAbi.kt` | 257 |
-| `app/src/main/java/app/flash/data/Bip39Words.kt` | 343 |
-| `app/src/main/java/app/flash/data/ChainConfig.kt` | 90 |
-| `app/src/main/java/app/flash/data/LocalPrefsStore.kt` | 270 |
-| `app/src/main/java/app/flash/data/Models.kt` | 339 |
-| `app/src/main/java/app/flash/data/PriceService.kt` | 73 |
-| `app/src/main/java/app/flash/scanner/FamilyContext.kt` | 157 |
-| `app/src/main/java/app/flash/scanner/FlashScanner.kt` | 611 |
-| `app/src/main/java/app/flash/scanner/ScanModels.kt` | 118 |
-| `app/src/main/java/app/flash/scanner/Suggestions.kt` | 80 |
-| `app/src/main/java/app/flash/ui/components/EmptyState.kt` | 35 |
-| `app/src/main/java/app/flash/ui/components/FlashHeader.kt` | 160 |
-| `app/src/main/java/app/flash/ui/components/Formatters.kt` | 46 |
-| `app/src/main/java/app/flash/ui/components/QrCode.kt` | 58 |
-| `app/src/main/java/app/flash/ui/components/SafeDropdown.kt` | 37 |
-| `app/src/main/java/app/flash/ui/navigation/PonsFlashApp.kt` | 95 |
-| `app/src/main/java/app/flash/ui/screens/ActivityScreen.kt` | 169 |
-| `app/src/main/java/app/flash/ui/screens/DiscoverScreen.kt` | 534 |
-| `app/src/main/java/app/flash/ui/screens/FlashScreen.kt` | 359 |
-| `app/src/main/java/app/flash/ui/screens/PositionsScreen.kt` | 317 |
-| `app/src/main/java/app/flash/ui/screens/SettingsScreen.kt` | 929 |
-| `app/src/main/java/app/flash/ui/screens/WalletScreen.kt` | 438 |
-| `app/src/main/java/app/flash/ui/state/FlashBackend.kt` | 86 |
-| `app/src/main/java/app/flash/ui/state/FlashViewModel.kt` | 2185 |
-| `app/src/main/java/app/flash/ui/theme/Theme.kt` | 33 |
-| `app/src/main/java/app/flash/util/AppIconManager.kt` | 53 |
-| `app/src/main/java/app/flash/util/CrashReporter.kt` | 100 |
-| `app/src/main/res/drawable-hdpi/ic_flash_mark.png` | binary |
-| `app/src/main/res/drawable-mdpi/ic_flash_mark.png` | binary |
-| `app/src/main/res/drawable-xhdpi/ic_flash_mark.png` | binary |
-| `app/src/main/res/drawable-xxhdpi/ic_flash_mark.png` | binary |
-| `app/src/main/res/drawable-xxxhdpi/ic_flash_mark.png` | binary |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_ice.xml` | 6 |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_ice_round.xml` | 6 |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_midnight.xml` | 6 |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_midnight_round.xml` | 6 |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_navy.xml` | 6 |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_navy_round.xml` | 6 |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_silver.xml` | 6 |
-| `app/src/main/res/mipmap-anydpi-v26/ic_launcher_silver_round.xml` | 6 |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_ice.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_ice_foreground.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_ice_round.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_midnight.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_midnight_foreground.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_midnight_round.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_monochrome.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_navy.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_navy_foreground.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_navy_round.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_silver.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_silver_foreground.png` | binary |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_silver_round.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_ice.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_ice_foreground.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_ice_round.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_midnight.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_midnight_foreground.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_midnight_round.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_monochrome.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_navy.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_navy_foreground.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_navy_round.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_silver.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_silver_foreground.png` | binary |
-| `app/src/main/res/mipmap-mdpi/ic_launcher_silver_round.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_ice.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_ice_foreground.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_ice_round.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_midnight.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_midnight_foreground.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_midnight_round.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_monochrome.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_navy.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_navy_foreground.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_navy_round.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_silver.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_silver_foreground.png` | binary |
-| `app/src/main/res/mipmap-xhdpi/ic_launcher_silver_round.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_ice.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_ice_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_ice_round.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_midnight.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_midnight_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_midnight_round.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_monochrome.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_navy.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_navy_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_navy_round.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_silver.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_silver_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxhdpi/ic_launcher_silver_round.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_ice.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_ice_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_ice_round.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_midnight.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_midnight_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_midnight_round.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_monochrome.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_navy.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_navy_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_navy_round.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_silver.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_silver_foreground.png` | binary |
-| `app/src/main/res/mipmap-xxxhdpi/ic_launcher_silver_round.png` | binary |
-| `app/src/main/res/values/colors.xml` | 4 |
-| `app/src/main/res/values/ic_launcher_variants.xml` | 7 |
-| `app/src/main/res/values/strings.xml` | 51 |
-| `app/src/main/res/values/themes.xml` | 5 |
-| `app/src/main/res/xml/backup_rules.xml` | 9 |
-| `app/src/main/res/xml/data_extraction_rules.xml` | 18 |
-| `app/src/test/java/app/flash/FlashAbiTest.kt` | 113 |
-| `app/src/test/java/app/flash/FlashStrategyBuilderTest.kt` | 151 |
-| `app/src/test/java/app/flash/LiveScanProofTest.kt` | 288 |
-| `app/src/test/java/app/flash/MultiChainSignerTest.kt` | 77 |
-| `app/src/test/java/app/flash/PonsFlashRobolectricUiTest.kt` | 581 |
-| `app/src/test/java/app/flash/Round4LogicTest.kt` | 353 |
-| `app/src/test/java/app/flash/ScannerLogicTest.kt` | 238 |
-| `app/src/test/java/app/flash/scanner/BaselineScanner.kt` | 129 |
-| `app/src/test/resources/robolectric.properties` | 2 |
-| `build.gradle.kts` | 5 |
-| `ci/emulator_boot.sh` | 81 |
-| `ci/emulator_check.sh` | 317 |
-| `ci/ui.py` | 205 |
-| `contracts/foundry.toml` | 8 |
-| `contracts/src/FlashExecutor.sol` | 264 |
-| `contracts/test/FlashExecutor.t.sol` | 473 |
-| `gradle.properties` | 26 |
-| `gradle/libs.versions.toml` | 61 |
-| `gradle/wrapper/gradle-wrapper.jar` | binary |
-| `gradle/wrapper/gradle-wrapper.properties` | 7 |
-| `gradlew` | 248 |
-| `settings.gradle.kts` | 27 |
+- **3 tabs:** Discover, Wallet, Activity. Settings gear in the header (8 cards: Wallets, Contracts & Deploy, Auto Flash, API keys, App icon, Appearance, Diagnostics, About).
+- **Discover:** strategy chips (Arbitrage, Triangular, Liquidations), Auto Flash pill, one status line + status sheet (per-chain times, source health), streaming deal cards (stable ids, `animateItem`, colored net, state badges, tap-to-expand with legs/size table/lender/gas/manual ⚡), Chains section last and collapsed by default (ETH/Base/Arb on; OP/Poly/BNB/Avax off; Robinhood disabled with reason). 2 dp progress line while scanning; no spinner overlay.
+- **Wallet:** wallet switcher, native gas balances per enabled chain with Low gas badge, Receive (QR + copy), native-coin Send (the only address input), realized profit today/total. Create/import seed or private key, names, per-wallet page, remove.
+- **Activity:** every auto/manual trade with time, chain, pair, net, status, tx link.
+- **Scanner (`app.flash.scanner`):** streaming `ScanEngine.scan(Flow<Deal>)`, full size ladder (1 whole wrapped token + $1k/$3k/$10k/$30k/$100k, capped by lender liquidity), nonstop loop (2 s min gap), ParaSwap/KyberSwap/Uniswap v3 Quoter routes, cross-venue + triangular, shared OkHttp, bounded pools, Multicall3, caches, token-bucket rate limiters with SecureRandom jitter backoff, EIP-1559 feeHistory, L2 oracle, named lender fees.
+- **Execution (`app.flash.execution`):** `ExecutionEngine.execute(deal)`, re-quote/build, stale abort, `eth_estimateGas` +20% with decoded revert, per-chain `NonceManager`, EIP-1559 signing, Flashbots Protect on Ethereum, receipt polling, realized net from Transfer logs; `AutoFlashController` pure rules; `AutoFlashService` foreground service (`dataSync`) with notifications and Stop action.
+- **Deploy:** Settings › Contracts & Deploy only (per chain + "Deploy on all enabled chains", estimate first, persisted address + explorer link). `FlashExecutor` bytecode + sha256 embedded from `contracts/out` in CI; allowlist = verified lenders/routers per chain; constructor owner = deploying wallet.
+- **Kept:** `FlashExecutor.sol` protections (constructor allowlist, reentrancy guard, profit check + minProfit), crash catcher (`last_crash.txt` + handled log), `CoroutineExceptionHandler` on every launch, `collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)`, 4 icon variants with activity-alias picker, header mark `ic_flash_mark`, Debug StrictMode (network/disk on main crash, skipped under Robolectric).
 
+## What is cut (gone from code, UI, tests, strings)
+
+Sui (all), Solana (all; "next" in HANDOFF), Pons v3 buy/sell, token Swap, SPL/Sui send, manual **Flash** tab + Collateral Swap/Debt Swap/Refinance/Leverage/Close Position/Custom, **Positions** tab, scanner dashboard card, "Hot now", per-chain timestamp wall, long sentences, Settings pages for per-chain lenders/DEX details and loan-size presets. Dead files removed: Sui*/Solana*, Base58, Slip10Ed25519, FlashScreen.kt, PositionsScreen.kt, SafeDropdown.kt, Suggestions.kt, FlashBackend.kt, FamilyContext.kt, LendingApiClient.kt, test BaselineScanner.kt.
+
+## Source layout (app/src/main/java/app/flash)
+
+- `data/` Models, ChainConfig (ScanSizes ladder), LocalPrefsStore, ChainRegistry (EVM chains, lenders, QuoterV2/Multicall3), MultiChainKeys, FlashStrategyBuilder, DexAggregatorClient, ApiKeyStore, PriceService, TokenSpec/ChainSpec.
+- `crypto/` EvmCrypto, EvmRpcClient, FlashAbi, TradeAbi, SwapEngine, UniswapV3, ApiKeyStore, ChainRegistry, KeyVault.
+- `net/` Http (shared OkHttp), RateLimiter (TokenBucket, SourceRateLimiter).
+- `scanner/` ScanModels (Deal, ScanOpportunity, ScanRequest, CycleStats, RouteKind), ScanEngine, FlashScanner.
+- `execution/` ExecutionModels, ExecutionEngine, FlashExecutionEngine, NonceManager, AutoFlashController, AutoFlashService.
+- `ui/` state/FlashViewModel, navigation/PonsFlashApp, screens/{Discover,Wallet,Activity,Settings}Screen, components/FlashHeader (+ QR, formatting, EmptyState), theme.
+- `util/` AppIconManager, CrashReporter.
+
+## Tests and CI
+
+- `app/src/test`: `Round4LogicTest` (crash catcher, settings defaults, ladder, chains, API key catalog, EVM address/ABI encoding), `FlashAbiTest`, `FlashStrategyBuilderTest`, `MultiChainSignerTest` (EIP-1559 signing vectors), `ScannerLogicTest` (token bucket backoff/skip, scan request), `ExecutionLogicTest` (NonceManager concurrency, Auto Flash rules), `PonsFlashRobolectricUiTest` (3 tabs, Discover sections, chains collapsed/expanded, status sheet, wallet create/import/receive/send validation, all Settings pages, cut-string guard, Deploy only in Settings), `DealCardUiTest` (3-line card, badges, expand, list stays populated during refresh), `LiveScanProofTest` (10-min live scan, opt-in `LIVE_SCAN=1`), `E2ESigningForkTest` (anvil Base fork, opt-in `E2E_RPC_URL`).
+- `app/src/androidTest`: `PonsFlashUiTest` (3 tabs, Discover sections, collapsed Chains with ETH/Base/Arb on, status sheet, no cut UI, Settings cards, Deploy only in Contracts).
+- `contracts/`: `FlashExecutor.sol` unchanged; `FlashExecutor.t.sol` 16 tests (7 local + 9 fork) run in CI job `contracts`.
+- `.github/workflows/ci.yml`: `contracts` → `e2e-fork` (E2E signing on fork), `build` (unit tests + lint + debug + R8 release APKs), `live-scan` (10 min live proof, `continue-on-error`), `emulator` (API 30 AVD, release APK walk via `ci/emulator_check.sh` + `connectedDebugAndroidTest`), `release` (only on `[release]` commit/workflow_dispatch; never run this round).
+- `ci/emulator_check.sh` walks: Discover (chips, Auto Flash pill, status line, status sheet, no Deploy, Chains collapsed→expanded→collapsed), Wallet (empty state → create → Receive/Send/Gas balance), Activity, every Settings card (Contracts deploy button, Auto Flash master switch), fails on FATAL EXCEPTION/ANR/missing nodes.
+
+## Build & verify locally
+
+```bash
+export JAVA_HOME=/path/to/jdk21 PATH=$JAVA_HOME/bin:$PATH
+./gradlew --no-daemon :app:testDebugUnitTest
+./gradlew --no-daemon :app:compileDebugAndroidTestKotlin
+./gradlew --no-daemon :app:lintDebug
+# live scanner proof:
+LIVE_SCAN=1 LIVE_SCAN_SECONDS=600 ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.LiveScanProofTest'
+cd contracts && forge test -vvv
+```
+
+## Docs in repo
+
+`TEST_REPORT.md` (run URL, counts, APK sizes, E2E tx hashes, live-proof summary vs Round 5), `ADDRESSES.md` (live checks + off reasons), `CHANGELOG.md` (1.2.0), `HANDOFF.md` (cuts, new, Solana status, gaps, next), `MANIFEST.md`, `BUILD_STAMP.txt` ("Round 6"). `app/src/main/assets/ADDRESSES.md` is a copy shown in Settings › About.
+
+## Still off
+
+Liquidations scanning (asset resolution/encoding not live-verified), 0x/1inch routes (need key; build endpoints not live-verified), Robinhood Chain (no verified quote source), Odos (shut down), Birdeye (stored only), Solana (next). See HANDOFF.md and ADDRESSES.md.

@@ -12,6 +12,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.util.Locale
 
@@ -21,6 +24,8 @@ import java.util.Locale
  * summary.json and summary.md. Skipped unless LIVE_SCAN=1. Never fails on a quiet market
  * and never fakes a green. Round-5 baseline for comparison: 48 cycles in 10 min, 24.7% quote failures.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class LiveScanProofTest {
 
     private data class CycleRow(

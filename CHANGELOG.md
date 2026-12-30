@@ -1,5 +1,38 @@
 # Flash — CHANGELOG
 
+## 1.2.0 (Round 6) — 2026-12-30
+
+Package `app.flash` · versionName `1.2.0` · versionCode `8` · app name **Flash**.
+
+### Pure flash-loan app (cuts)
+- Cut completely (code, UI, tests, strings): Sui (all files/signer/scanner/settings/rows), Pons v3 buy/sell, token Swap, SPL token send, Sui send/swap, the manual **Flash** tab and its loan-management strategies (Collateral Swap, Debt Swap, Refinance, Leverage Up/Down, Close Position, Custom Steps), the **Positions** tab, the Discover scanner dashboard card (sizes text, min net box, loan size line, scan depth, auto-refresh buttons), the "Hot now" strip, the per-chain timestamp wall, long explanatory sentences, and the Settings pages for per-chain lenders/DEX details and loan-size presets.
+- Solana removed from the scanner and UI for this release (no live-verified single-transaction borrow+swap+repay flash execution passing simulation); listed as "next" in HANDOFF.md.
+- Tabs are now **Discover**, **Wallet**, **Activity**. Settings has exactly 8 cards: Wallets, Contracts & Deploy, Auto Flash, API keys, App icon, Appearance, Diagnostics, About.
+
+### Discover (streaming, auto-signing list)
+- Header unchanged (mark + "Flash", wallet name + short address, chain chip, gear) with a 2 dp progress line that moves while a cycle runs; never a spinner overlay or refreshing block.
+- Strategy chips (Arbitrage, Triangular, Liquidations; multi-select, all on), Auto Flash pill ("Auto Flash ON · N chains armed" / "Auto Flash OFF" / "Deploy to arm"), one status line ("N pairs · N green · 4.1s cycle · updated 2s ago") that opens a sheet with per-chain times and source health.
+- Streaming deal cards (3 lines: chain·pair + net colored green/grey/red; size · route · lender fee; Gross · Gas · age) with stable keys and `animateItem`, state badges (Signing… → Sent → +$2.81 ✓ or Skipped with one-word reason) and tap-to-expand (legs, size table, lender, gas detail, manual ⚡).
+- Chains section is last and collapsed by default. Defaults ON: Ethereum, Base, Arbitrum One. Listed OFF: Optimism, Polygon, BNB Chain, Avalanche. Robinhood Chain listed disabled ("no verified quote source").
+
+### Scanner (Lane B)
+- Scans every enabled chain and strategy at the full ladder: 1 whole wrapped token + $1,000 / $3,000 / $10,000 / $30,000 / $100,000 (capped by lender liquidity). Never reads owner execution settings.
+- Nonstop loop with 2 s minimum gap; pull-to-refresh forces a cycle; background foreground service keeps it running when the app is closed.
+- Routes: ParaSwap ↔ ParaSwap round trips, cross-venue ParaSwap/KyberSwap/Uniswap v3 Quoter legs, triangular WETH→X→USDC→WETH, liquidations chip present but off (reason on card/ADDRESSES). 0x/1inch only with a stored key and still off (build endpoints not live-verified).
+- Shared OkHttp (HTTP/2, gzip, 4 s call timeout), bounded parallel pools, Multicall3 batching, 10 s price/gas cache, per-source token-bucket rate limiters with SecureRandom jitter backoff and skip-on-429, EIP-1559 fees from `eth_feeHistory`, L2 gas oracle, named lender fees.
+
+### Execution and Auto Flash (Lanes C and E)
+- One `ExecutionEngine.execute(deal)` for Auto Flash and manual ⚡: parallel re-quote/build of both legs (ParaSwap /transactions, Kyber route/build), stale abort when fresh net < min or old quote cannot re-quote, FlashExecutor call build, `eth_estimateGas` +20% with decoded revert, per-chain `NonceManager`, EIP-1559 fees, Flashbots Protect on Ethereum, receipt polling with realized net from Transfer logs.
+- `AutoFlashController` rules: one in-flight trade per chain, 30 s pair cooldown after a send, skip when a newer better quote exists, never resend a failed quote without a fresh one, min net / max gas / daily gas cap / gas floor enforcement.
+- `AutoFlashService` foreground service (`dataSync`) with persistent "Flash scanning · Auto ON" notification, trade notifications ("+$2.81 on Base"), Stop action, POST_NOTIFICATIONS request on Android 13+.
+
+### Tests and CI (Lane D and F)
+- Foundry build + 16 fork tests unchanged (`FlashExecutor.sol` protections untouched: constructor allowlist, reentrancy guard, profit check + minProfit).
+- New CI job **E2E signing on fork**: anvil fork of Base, deploys FlashExecutor from the anvil test key, signs/sends/mines a real FlashExecutor.run transaction; tx hashes in TEST_REPORT.md.
+- Unit tests rewritten for the new scanner/execution/auto-flash rules and EVM signing vectors; Robolectric + instrumented UI tests cover 3 tabs, collapsed Chains, status sheet, card expand, cut-string/cut-screen guards, and Deploy only in Settings. Emulator walk updated for the new UI and fails on crash/ANR.
+- Live scan proof job now runs the new scanner for 10 minutes and compares with Round-5 numbers (48 cycles, 24.7% quote failures).
+
+
 ## 1.1.0 (Round 5) — 2026-12-29
 
 Package `app.flash` · versionName `1.1.0` · versionCode `6` · app name **Flash** everywhere.

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,19 +107,20 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
         ) {
             // 2dp progress line; moves while a cycle runs. Never a spinner overlay.
             item(key = "progress") {
-                val transition = rememberInfiniteTransition(label = "scan")
-                val frac by transition.animateFloat(
-                    initialValue = 0.15f,
-                    targetValue = 0.9f,
-                    animationSpec = if (state.scanRunning) infiniteRepeatable(tween(700), RepeatMode.Reverse) else infiniteRepeatable(tween(1), RepeatMode.Reverse),
-                    label = "scanFraction"
-                )
                 Box(
                     modifier = Modifier.fillMaxWidth().height(2.dp)
                         .background(MiuixTheme.colorScheme.surfaceVariant)
                         .testTag("scan_progress_line")
                 ) {
                     if (state.scanRunning) {
+                        // Only animate while a cycle runs; an always-on infinite transition keeps Compose busy.
+                        val transition = rememberInfiniteTransition(label = "scan")
+                        val frac by transition.animateFloat(
+                            initialValue = 0.15f,
+                            targetValue = 0.9f,
+                            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                            label = "scanFraction"
+                        )
                         Box(modifier = Modifier.fillMaxWidth(frac).height(2.dp).background(MiuixTheme.colorScheme.primary))
                     }
                 }
@@ -125,7 +128,7 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
 
             // 1. Strategy chips (multi-select, all on by default).
             item(key = "chips") {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("strategy_chips_row")) {
                     FlashStrategy.entries.forEach { strategy ->
                         val on = strategy in state.strategyFilter
                         Box(

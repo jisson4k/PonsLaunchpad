@@ -1,15 +1,17 @@
 package app.flash.ui.navigation
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import kotlinx.coroutines.Dispatchers
 import app.flash.data.AppTab
 import app.flash.ui.components.FlashHeader
@@ -18,7 +20,6 @@ import app.flash.ui.screens.DiscoverScreen
 import app.flash.ui.screens.SettingsScreen
 import app.flash.ui.screens.WalletScreen
 import app.flash.ui.state.FlashViewModel
-import app.flash.ui.state.SettingsPage
 import app.flash.ui.theme.PonsFlashTheme
 import app.flash.util.CrashReporter
 import top.yukonga.miuix.kmp.basic.NavigationBar
@@ -39,12 +40,12 @@ fun PonsFlashApp(viewModel: FlashViewModel) {
         CrashReporter.currentScreen = if (state.settingsOpen) "Settings/${state.settingsPage.name}" else state.selectedTab.name
     }
 
-    BackHandler(enabled = state.settingsOpen) {
-        if (state.settingsPage == SettingsPage.HOME) viewModel.setSettingsOpen(false)
-        else viewModel.setSettingsPage(SettingsPage.HOME)
-    }
+    // MIUIX dialogs install a back handler in their popup window; make sure an owner always exists there.
+    val navParent = LocalNavigationEventDispatcherOwner.current
+    val navOwner = rememberNavigationEventDispatcherOwner(parent = navParent)
 
     PonsFlashTheme(themeMode = state.settings.themeMode) {
+      CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides (navParent ?: navOwner)) {
         Scaffold(
             topBar = { FlashHeader(state = state, viewModel = viewModel) },
             bottomBar = {
@@ -80,5 +81,6 @@ fun PonsFlashApp(viewModel: FlashViewModel) {
                 }
             }
         }
+      }
     }
 }

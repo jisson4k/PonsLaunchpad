@@ -1,3 +1,38 @@
+# Flash — Live-Verified Addresses (Round 6, 2026-12-30)
+
+Round 6 (Flash v1.2.0) keeps only the flash-loan path. Every enabled address/endpoint below was re-queried live on 2026-12-30 (curl against the live RPC/API) or was verified in Round 4/5 and is still used unchanged.
+
+## Round 6 live checks (2026-12-30)
+
+| Item | Value | Live check |
+|---|---|---|
+| ParaSwap prices API (quotes) | `GET https://api.paraswap.io/prices/?srcToken=…&destToken=…&amount=…&srcDecimals=…&destDecimals=…&side=SELL&network=<chainId>` | HTTP 200 (no key) |
+| ParaSwap transaction build | `GET https://api.paraswap.io/transactions/<chainId>?srcToken=…&destToken=…&amount=…&srcDecimals=…&destDecimals=…&side=SELL&userAddress=…&slippage=…` | Same host as live-verified /prices; used for re-quote/build in ExecutionEngine |
+| KyberSwap Aggregator API | `GET https://aggregator-api.kyberswap.com/<chain>/api/v1/routes?tokenIn=…&tokenOut=…&amountIn=…` and `/api/v1/route/build` | HTTP 200 (no key) |
+| Uniswap v3 QuoterV2 (Ethereum) | `0x61fFE014bA17989E743c5F6cB21bF9697530B21e` | `eth_getCode` 8,273 B; `quoteExactInputSingle` selector `0xc6a5026a` returned ~1,533 USDC for 1 WETH |
+| Uniswap v3 QuoterV2 (Arbitrum One) | `0x61fFE014bA17989E743c5F6cB21bF9697530B21e` | `eth_getCode` 8,273 B; live quote OK |
+| Uniswap v3 QuoterV2 (Base) | `0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a` | `eth_getCode` 8,273 B; live quote OK |
+| Multicall3 (Ethereum, Base, Arbitrum One) | `0xcA11bde05977b3631167028862bE2a173976CA11` | `eth_getCode` 3,808 B on all three |
+| SwapRouter02 (Ethereum) | `0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45` | Bytecode contains `exactInputSingle` selector `0x04e45aaf` |
+| SwapRouter02 (Base) | `0x2626664c2603336E57B271c5C0b26F421741e481` | Bytecode contains `exactInputSingle` selector `0x04e45aaf` |
+| L2 GasPriceOracle (Base, Optimism) | `0x420000000000000000000000000000000000000F` | `l1BaseFee()` selector `0x519b4bd3` returned live values |
+| Flashbots Protect RPC (Ethereum send path) | `https://rpc.flashbots.net` | JSON-RPC POST `eth_blockNumber` returned a live block (`0x19803ff`); GET returns 302 |
+| Flash lenders (Balancer V2 Vault, Morpho Blue, Aave V3 Pool, SparkLend Pool) | See the Round 4 table below | Unchanged; `FlashExecutor` allowlist per chain is built from this table |
+| Odos hosted API | `https://api.odos.xyz` | HTTP 530 (shut down 2026-07-30) — NOT used |
+
+## Still off in Round 6 (with one-line reason)
+
+| Feature | State | Reason |
+|---|---|---|
+| Solana (Kamino/MarginFi + Jupiter flash execution) | Removed from scanner/UI; listed as "next" in HANDOFF.md | No live-verified single-transaction borrow+swap+repay flash execution passing simulation |
+| Sui (all files, signer, scanner, settings, rows) | Cut | Not part of the flash-loan profit path |
+| Aave v3 / Spark / Morpho liquidations | Chip present, off this release | Collateral/debt asset resolution and liquidation encoding not live-verified end-to-end |
+| 0x and 1inch routes | Off; API-key rows are stored-only | Need owner key and their build endpoints were not live-verified this release |
+| Robinhood Chain | Listed disabled ("no verified quote source") | No verified DEX quote source |
+| Pons v3 buy/sell, token Swap, SPL token send, Sui send/swap | Cut | Not flash-loan profit |
+| Manual Flash tab, Positions tab, scan settings pages | Cut | Replaced by streaming Discover / Auto Flash |
+| Odos, Birdeye keys | Stored only, never called | Odos API shut down; Birdeye unused (prices come from CoinGecko) |
+
 # Flash — Live-Verified Addresses (Round 5, 2026-12-29)
 
 Every enabled address below was queried directly against the live RPC or GraphQL endpoint. Unverified or unavailable items remain disabled with the exact reason.

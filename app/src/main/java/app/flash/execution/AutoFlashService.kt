@@ -45,6 +45,7 @@ class AutoFlashService : Service() {
     }
 
     private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < 26) return
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_SCAN) == null) {
             nm.createNotificationChannel(
@@ -101,7 +102,7 @@ class AutoFlashService : Service() {
         /** Posts one notification per executed trade, e.g. "+$2.81 on Base". */
         fun notifyTrade(context: Context, text: String) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            if (nm.getNotificationChannel(CHANNEL_TRADE) == null) {
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_TRADE) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(CHANNEL_TRADE, "Executed trades", NotificationManager.IMPORTANCE_DEFAULT)
                 )

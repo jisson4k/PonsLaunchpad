@@ -72,6 +72,17 @@ enum class SettingsPage {
     HOME, WALLETS, WALLET_DETAIL, CONTRACTS, AUTO_FLASH, API_KEYS, APP_ICON, APPEARANCE, DIAGNOSTICS, ABOUT
 }
 
+private fun utcDayString(nowMs: Long = System.currentTimeMillis()): String =
+    java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        .format(java.util.Date(nowMs))
+
+private fun utcStartOfTodayMs(): Long = runCatching {
+    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+    fmt.parse(utcDayString())?.time ?: 0L
+}.getOrDefault(0L)
+
 data class FlashUiState(
     val selectedTab: AppTab = AppTab.DISCOVER,
     val settingsPage: SettingsPage = SettingsPage.HOME,
@@ -123,7 +134,7 @@ data class FlashUiState(
 
     val realizedTodayUsd: Double
         get() {
-            val start = LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            val start = utcStartOfTodayMs()
             return activity.filter { it.timestampMillis >= start }.mapNotNull { it.realizedNetUsd }.sum()
         }
 
@@ -160,7 +171,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     private val autoLock = Any()
     private var autoState = AutoFlashState()
     private val inFlightChains = mutableSetOf<String>()
-    private var gasDay: String = LocalDate.now(ZoneOffset.UTC).toString()
+    private var gasDay: String = utcDayString()
 
     private val crashHandler = CoroutineExceptionHandler { _, error ->
         runCatching { CrashReporter.noteHandled(getApplication(), error) }
@@ -197,7 +208,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrDefault("ADDRESSES.md asset missing.")
             val (hasBin, hashOk) = checkExecutorAssets()
             val (savedDay, savedGas) = prefs.loadGasSpend()
-            gasDay = LocalDate.now(ZoneOffset.UTC).toString()
+            gasDay = utcDayString()
             val gasToday = if (savedDay == gasDay) savedGas else 0.0
             val p = if (offlineMode) emptyMap() else runCatching { prices.fetchNativePricesUsd() }.getOrDefault(emptyMap())
             _uiState.update {
@@ -742,7 +753,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     autoState = autoState.copy(lastFailedQuoteAtMsByDeal = autoState.lastFailedQuoteAtMsByDeal + (deal.id to opp.quotedAtMs))
                 }
                 if (outcome.txHash.isNotBlank() && outcome.gasPaidUsd > 0.0) {
-                    val today = LocalDate.now(ZoneOffset.UTC).toString()
+                    val today = utcDayString()
                     val spent = if (gasDay == today) _uiState.value.dailyGasSpentUsd else 0.0
                     gasDay = today
                     val next = spent + outcome.gasPaidUsd

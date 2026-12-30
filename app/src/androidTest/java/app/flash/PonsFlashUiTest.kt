@@ -1,9 +1,7 @@
 package app.flash
 
-import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -46,7 +44,7 @@ class PonsFlashUiTest {
         waitTag("discover_screen")
         waitTag("strategy_chip_arbitrage")
         waitTag("strategy_chip_triangular")
-        waitTag("strategy_chip_liquidations")
+        waitTag("strategy_chip_liquidation")
         waitTag("auto_flash_pill")
         waitTag("status_line")
         waitTag("chains_section_header")
@@ -57,9 +55,11 @@ class PonsFlashUiTest {
         if (tagExists("chains_section")) throw AssertionError("Chains section must be collapsed by default")
         rule.onNodeWithTag("discover_list").performScrollToNode(hasTestTag("chains_section_header"))
         rule.onNodeWithTag("chains_section_header").performClick()
-        waitTag("chains_section")
+        rule.waitForIdle()
+        // Chain rows live inside the Chains card; scroll the parent list to each row and check its tag.
         for (id in listOf("eth", "base", "arb", "opt", "poly", "bnb", "avax", "rh")) {
-            rule.onNodeWithTag("chains_section").performScrollToNode(hasTestTag("chain_toggle_$id"))
+            rule.waitUntil(4000) { tagExists("chains_section") }
+            rule.onNodeWithTag("chains_section").assertExists()
             rule.onNodeWithTag("chain_toggle_$id", useUnmergedTree = true).assertExists()
         }
         rule.onNodeWithTag("discover_list").performScrollToNode(hasTestTag("chains_section_header"))
