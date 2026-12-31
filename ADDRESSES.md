@@ -1,6 +1,6 @@
 # Flash — Live-Verified Addresses (Round 6, 2026-12-30)
 
-Round 6 (Flash v1.2.0) keeps only the flash-loan path. Every enabled address/endpoint below was re-queried live on 2026-12-30 (curl against the live RPC/API) or was verified in Round 4/5 and is still used unchanged.
+Round 7 (Flash v1.3.0) keeps only the flash-loan path and adds executor rediscovery (CREATE address scan, runtime code hash) and Base/Arbitrum L1 gas oracles already listed below. Every enabled address/endpoint below was re-queried live on 2026-12-30 (curl against the live RPC/API) or was verified in Round 4/5 and is still used unchanged.
 
 ## Round 6 live checks (2026-12-30)
 

@@ -1,5 +1,83 @@
 # Flash — CHANGELOG
 
+## 1.3.0 (Round 7) — 2026-12-31
+
+Package `app.flash` · versionName `1.3.0` · versionCode `20` · app name **Flash**.
+
+Every green deal must land and pay on-chain; if it cannot land, it is not green.
+
+### A — Blockers
+- **A1 Executor rediscovery.** New `crypto/ExecutorDiscovery.kt`: reads `eth_getTransactionCount(wallet)`,
+  derives CREATE addresses for nonces 0..count-1 (`keccak256(rlp([wallet, nonce]))[12:]`), batches
+  `eth_getCode` (JSON-RPC batch, max 50), accepts an address only when it has code, `owner()` returns
+  the wallet, and keccak256 of the runtime code (owner immutable word zeroed) equals the build-time
+  runtime hash embedded from the compiled artifact (earlier released hashes listed in
+  `PRIOR_RUNTIME_CODE_HASHES`). Highest nonce wins. Shows "Executor found on-chain" per chain. Reads
+  `allowedTargets(router)` for every router; missing routers offer one "Allow routers (1 tx)"
+  `setAllowedTargets` transaction (never deploys a new executor). No address input. Runs on import,
+  wallet switch, app start and pull-to-refresh. Assets `flash_executor_runtime.bin`/`.keccak` are
+  embedded in CI from `contracts/out` (`cast keccak`).
+- **A2 Second-leg sizing (Option 1, no contract change).** New `execution/ExecutionMath.kt`; every
+  next leg is sized on the previous leg's minimum guaranteed output (quote × (1 − slippage)), not the
+  quoted output. Dust loss is counted in net, slippage is 10 bps in Auto (5–10 bps on majors), and
+  the scanner prices deals exactly as the executor runs them (same sizing, slippage, routers).
+  Decoded reverts: `StepFailed`, `InsufficientProfit`, `TargetNotAllowed`, router errors; unknown
+  selectors show "Router refused (code 0x…)".
+- **A3 Gas priced in native USD.** Gas USD = gasUnits × effectiveGasPrice / 1e18 × live native-token
+  USD price (never token-in price). Base adds GasPriceOracle `getL1Fee(bytes)`; Arbitrum adds
+  NodeInterface `gasEstimateComponents` L1 cost. `eth_estimateGas` on the real executor call is the
+  final number; the fixed model is only the scanner pre-filter.
+- **A4 Sanity gates.** Drops and logs any row where net > 2% of size, decimals differ from the token
+  registry, or quote srcToken/destToken differ from the request; reasons appear in the status sheet.
+  Regression test covers the old $1,447-on-$1,575 case.
+- **A5 Pending receipt polling.** Automatic `eth_getTransactionReceipt` polling every 2 s on
+  Base/Arbitrum and 6 s on Ethereum until mined or 10 minutes; after 10 minutes marks "Dropped" with
+  the reason (usually low gas balance). Resumes all pending txs on app start.
+
+### B — One send pipeline
+- **B1 `FlashExecutionEngine.execute`** (manual tap and Auto Flash): parallel fresh re-quote of all legs
+  (rejects quotes older than 3 s), A2 calldata, net = out − in − loan fee − gas − dust, exact
+  `eth_call` simulation (revert decoded, nothing sent, one retry with a fresh quote), `minProfit` =
+  expected net − small safety margin, send via Flashbots Protect on Ethereum and sequencer RPC on
+  Base/Arbitrum, receipt tracking, Activity with real expected net, actual profit and gas paid. One
+  transaction per chain in flight.
+- **B2 Profit rule:** any net > $0 after loan fee and gas is green and sendable; no floor, no caps. A
+  positive net that fails simulation is not green.
+- **B3 Auto Flash** is ON by default on chains with a verified executor; one master Stop switch in
+  Settings; the red "Auto Flash OFF" chip only appears when the owner turned it off, and tapping it
+  turns Auto Flash back on.
+- **B4 Card truth** after every attempt: Sent (tx link), Landed (+$ actual), Reverted (decoded reason,
+  gas cost), Skipped (reason with fresh numbers); stale green refreshed with the fresh re-quote.
+
+### C — UI decisions
+- **C1** Top-right chain selector removed from Discover (wallet screens pick the chain inline).
+- **C2** Liquidations chip and all Positions/liquidation scanning code removed. Chips are All,
+  Arbitrage, Triangular: exactly one selected, filters immediately, persists across restarts, and
+  Auto Flash only fires on the strategies currently shown.
+- **C3** One Auto/Manual menu next to the Deals header. Manual sets flash-wide loan size, slippage and
+  optional min net; all other loan-size/slippage/min-net controls removed.
+- **C4** Star button on each card; starred deals pinned at the top, persisted, rescanned every cycle,
+  and a local notification fires when a starred deal turns green (POST_NOTIFICATIONS asked once).
+- **C5** Chain toggles moved to a collapsed section at the bottom of Discover; default Ethereum, Base,
+  Arbitrum.
+
+### D — Speed and stability
+- **D1** ~12 s per-cycle deadline with partial results kept; watchdog cancels and restarts a stuck
+  scan job.
+- **D2** `callTimeout` ~20 s on every OkHttp client (RPC, aggregators, lending, prices).
+- **D3** Last deals, prices, liquidity and lender caches persisted to disk; cold start shows cards
+  immediately (with age) and refreshes in the background.
+- **D4** Rescan on network reconnect/switch via ConnectivityManager; "Offline"/"Slow network" states;
+  quotes older than 15 s greyed out.
+- **D5** 429 backoff honours `Retry-After`; one throttled source never blocks a cycle.
+
+### Tests and proof (CI)
+- New `Round7LogicTest` (A1 CREATE vectors, A2 min-out/dust/net, A3 gas USD, A4 gates, B2 rule),
+  `ExecutorDiscoveryForkTest` (Base anvil fork: fresh key, deploy at nonce 3, prefs wipe, import,
+  rediscovered from chain), 4 Foundry fork route tests (ETH/Base 2-leg and 3-leg through the executor
+  with no StepFailed, minProfit revert), E2E Base-fork sign→send→receipt pipeline, 10-minute live scan
+  with `eth_call` simulation of every green deal, emulator walk updated for the Round 7 UI.
+
 ## 1.2.0 (Round 6) — 2026-12-30
 
 Package `app.flash` · versionName `1.2.0` · versionCode `8` · app name **Flash**.

@@ -1,16 +1,16 @@
-# Flash — Project Manifest (Round 6, v1.2.0)
+# Flash — Project Manifest (Round 7, v1.3.0)
 
-Generated: `2026-12-30` · branch `pons-flash` · package/namespace `app.flash` · app name **Flash**
-Version: `versionName "1.2.0"`, `versionCode 8` (release tag `flash-v1.2.0`, APK names `Flash-v1.2.0*.apk`).
+Generated: `2026-12-31` · branch `pons-flash` · package/namespace `app.flash` · app name **Flash**
+Version: `versionName "1.3.0"`, `versionCode 20` (release tag `flash-v1.3.0`, APK names `Flash-v1.3.0*.apk`).
 
 ## What ships
 
 - **3 tabs:** Discover, Wallet, Activity. Settings gear in the header (8 cards: Wallets, Contracts & Deploy, Auto Flash, API keys, App icon, Appearance, Diagnostics, About).
-- **Discover:** strategy chips (Arbitrage, Triangular, Liquidations), Auto Flash pill, one status line + status sheet (per-chain times, source health), streaming deal cards (stable ids, `animateItem`, colored net, state badges, tap-to-expand with legs/size table/lender/gas/manual ⚡), Chains section last and collapsed by default (ETH/Base/Arb on; OP/Poly/BNB/Avax off; Robinhood disabled with reason). 2 dp progress line while scanning; no spinner overlay.
+- **Discover:** single-select strategy chips (All, Arbitrage, Triangular), Auto/Manual menu next to Deals header, star per card, Auto Flash pill, one status line + status sheet (per-chain times, source health), streaming deal cards (stable ids, `animateItem`, colored net, state badges, tap-to-expand with legs/size table/lender/gas/manual ⚡), Chains section last and collapsed by default (ETH/Base/Arb on; OP/Poly/BNB/Avax off; Robinhood disabled with reason). 2 dp progress line while scanning; no spinner overlay.
 - **Wallet:** wallet switcher, native gas balances per enabled chain with Low gas badge, Receive (QR + copy), native-coin Send (the only address input), realized profit today/total. Create/import seed or private key, names, per-wallet page, remove.
 - **Activity:** every auto/manual trade with time, chain, pair, net, status, tx link.
 - **Scanner (`app.flash.scanner`):** streaming `ScanEngine.scan(Flow<Deal>)`, full size ladder (1 whole wrapped token + $1k/$3k/$10k/$30k/$100k, capped by lender liquidity), nonstop loop (2 s min gap), ParaSwap/KyberSwap/Uniswap v3 Quoter routes, cross-venue + triangular, shared OkHttp, bounded pools, Multicall3, caches, token-bucket rate limiters with SecureRandom jitter backoff, EIP-1559 feeHistory, L2 oracle, named lender fees.
-- **Execution (`app.flash.execution`):** `ExecutionEngine.execute(deal)`, re-quote/build, stale abort, `eth_estimateGas` +20% with decoded revert, per-chain `NonceManager`, EIP-1559 signing, Flashbots Protect on Ethereum, receipt polling, realized net from Transfer logs; `AutoFlashController` pure rules; `AutoFlashService` foreground service (`dataSync`) with notifications and Stop action.
+- **Execution (`app.flash.execution`):** `FlashExecutionEngine.execute(deal)` single pipeline (fresh parallel re-quote, A2 min-guaranteed leg sizing, A3 native-USD gas + L1 fee, exact `eth_call` simulation with decoded revert and one retry, `minProfit`, Flashbots Protect on Ethereum, receipt tracking, Activity expected/actual/gas); `ExecutionMath`; `NonceManager`; `AutoFlashController`; `AutoFlashService`. A1 `ExecutorDiscovery` (CREATE address scan + runtime hash + allowedTargets, "Allow routers (1 tx)").
 - **Deploy:** Settings › Contracts & Deploy only (per chain + "Deploy on all enabled chains", estimate first, persisted address + explorer link). `FlashExecutor` bytecode + sha256 embedded from `contracts/out` in CI; allowlist = verified lenders/routers per chain; constructor owner = deploying wallet.
 - **Kept:** `FlashExecutor.sol` protections (constructor allowlist, reentrancy guard, profit check + minProfit), crash catcher (`last_crash.txt` + handled log), `CoroutineExceptionHandler` on every launch, `collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)`, 4 icon variants with activity-alias picker, header mark `ic_flash_mark`, Debug StrictMode (network/disk on main crash, skipped under Robolectric).
 
