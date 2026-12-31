@@ -131,10 +131,26 @@ expect_text "Ethereum" "02_chains_open" "Ethereum chain row"
 expect_text "Base" "02_chains_open" "Base chain row"
 expect_text "Arbitrum One" "02_chains_open" "Arbitrum chain row"
 # Scroll the expanded chain list to reach the disabled rows at the bottom.
-adb shell input swipe 540 1900 540 700 300 </dev/null; sleep 1
-expect_text "Robinhood Chain" "02_chains_bottom" "Robinhood chain row"
+# Retry the swipe (up to 5 times) so a slow frame does not make the walk flaky.
+found_robinhood=0
+for try in 1 2 3 4 5; do
+  adb shell input swipe 540 1900 540 700 300 </dev/null; sleep 1
+  dump_ui "02_chains_bottom"
+  if has_text "Robinhood Chain" "02_chains_bottom"; then found_robinhood=1; break; fi
+done
+if [ "$found_robinhood" = "1" ]; then
+  echo "OK Robinhood chain row ('Robinhood Chain')"
+else
+  echo "MISSING Robinhood chain row ('Robinhood Chain') at 02_chains_bottom"
+  fail=1
+fi
 expect_text "no verified quote source" "02_chains_bottom" "Robinhood disabled note"
-adb shell input swipe 540 700 540 1900 300 </dev/null; sleep 1
+# Scroll back to the top so the Chains header is visible again.
+for try in 1 2 3 4; do
+  adb shell input swipe 540 700 540 1900 300 </dev/null; sleep 1
+  dump_ui "02_chains_top"
+  if has_text "Chains" "02_chains_top"; then break; fi
+done
 tap_label "Chains" "03_chains_closed" contains
 if has_text "Robinhood Chain" "03_chains_closed"; then echo "FAIL: Chains did not collapse"; fail=1; else echo "OK Chains collapsed again"; fi
 
