@@ -22,5 +22,5 @@
     <string name="wallet_empty_body">Keys stay only on this device with Android Keystore encryption.</string>
     <string name="activity_empty">No trades yet. Auto and manual trades appear here.</string>
     <string name="settings_addresses_viewer">Verified Addresses (ADDRESSES.md)</string>
-    <string name="settings_about_version">Version 1.3.0 (20)</string>
+    <string name="settings_about_version">Version 1.4.0 (21)</string>
 </resources>

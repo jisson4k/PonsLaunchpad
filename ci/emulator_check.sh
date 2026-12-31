@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Emulator walk-through for Flash v1.3.0 (release APK first, to catch R8 problems).
+# Emulator walk-through for Flash v1.4.0 (release APK first, to catch R8 problems).
 # Fresh install -> 3 tabs, Discover (chips, Auto Flash pill, status sheet, Chains expand/collapse),
 # wallet create/import dialog, every Settings card, Activity -> screenshots + UI dumps -> fail on
 # FATAL EXCEPTION, ANR, missing tab, missing Settings card, or Deploy outside Settings.

@@ -80,6 +80,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     private val _sourceHealth = MutableStateFlow<Map<String, String>>(emptyMap())
     override val sourceHealth: StateFlow<Map<String, String>> = _sourceHealth.asStateFlow()
     private val cycleCounter = AtomicInteger(0)
+    private val chainCursor = ConcurrentHashMap<String, AtomicInteger>()
 
     private data class GasInfo(
         val nativeUsd: Double,
@@ -217,51 +218,88 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             notes[chain.id] = "${chain.name}: no verified DEX quote source"
             return 0
         }
-        val lender = ChainRegistry.lendersForChain(chain.id)
-            .firstOrNull { it.verified && it.feeBps != null }
-        if (lender == null) {
-            notes[chain.id] = "${chain.name}: no verified flash lender"
-            return 0
-        }
         val gas = gasFor(chain, rpcUrl, nativePrice)
         if (gas == null) {
             errors[chain.id] = "${chain.name}: gas fee read failed"
             return 0
         }
-        val tokens = ChainRegistry.tokensForChain(chain.id)
-        val wrapped = tokens.firstOrNull { !it.isStable } ?: return 0
-        val stables = tokens.filter { it.address != wrapped.address && it.isStable }
-        var emitted = 0
-
-        if (FlashStrategy.ARBITRAGE in request.strategies) {
-            emitted += coroutineScope {
-                stables.map { stable ->
-                    async(Dispatchers.IO) {
-                        pairSem.withPermit {
-                            try {
-                                val deal = scanPair(chain, rpcUrl, request, spot, wrapped, stable, lender, gas, sources, errors, notes, dropped)
-                                if (deal != null) {
-                                    emit(deal)
-                                    1
-                                } else 0
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                errors["${chain.id}_${stable.symbol}"] = "${chain.name} ${wrapped.symbol}/${stable.symbol}: ${e.message ?: e::class.simpleName}"
-                                0
-                            }
-                        }
-                    }
-                }.awaitAll().sum()
-            }
+        // A4: small liquid token set per chain (wrapped native + up to two liquid stables), from the
+        // verified registry. Every ordered pair (loan asset = start token) and every 3-token loop over
+        // the set is generated; nothing is hardcoded to one path.
+        val tokens = liquidTokens(chain, spot)
+        if (tokens.size < 2) {
+            notes[chain.id] = "${chain.name}: fewer than two liquid tokens with a live price"
+            return 0
         }
-
-        // Triangular: WETH -> USDT -> USDC -> WETH on chains with enough verified tokens.
-        if (FlashStrategy.TRIANGULAR in request.strategies) {
-            val tri = scanTriangular(chain, rpcUrl, request, spot, tokens, lender, gas, notes, dropped)
-            tri?.let { emit(it); emitted += 1 }
+        val pairs = if (FlashStrategy.ARBITRAGE in request.strategies) {
+            tokens.flatMap { a -> tokens.filter { b -> b.address != a.address }.map { b -> a to b } }
+        } else emptyList()
+        val loops = if (FlashStrategy.TRIANGULAR in request.strategies && tokens.size >= 3) {
+            mutableListOf<Triple<TokenSpec, TokenSpec, TokenSpec>>().apply {
+                for (a in tokens) for (b in tokens) for (c in tokens) {
+                    if (a.address == b.address || b.address == c.address || a.address == c.address) continue
+                    add(Triple(a, b, c))
+                }
+            }
+        } else emptyList()
+        // Fair rotation: one job per chain per cycle, pairs and loops interleaved. The source rate
+        // limits (RPC + aggregators) cannot serve every pair and every loop inside one 12 s cycle,
+        // so each cycle scans the next job and the following cycles cover the rest. Every deal
+        // emitted is freshly quoted in this cycle; nothing stale is re-emitted.
+        val jobs = mutableListOf<Any>()
+        val maxJobs = maxOf(pairs.size, loops.size)
+        for (i in 0 until maxJobs) {
+            pairs.getOrNull(i)?.let { jobs += it }
+            loops.getOrNull(i)?.let { jobs += it }
+        }
+        if (jobs.isEmpty()) return 0
+        val cursor = chainCursor.getOrPut(chain.id) { AtomicInteger(0) }
+        val job = jobs[Math.floorMod(cursor.getAndIncrement(), jobs.size)]
+        var emitted = 0
+        try {
+            if (job is Pair<*, *>) {
+                @Suppress("UNCHECKED_CAST")
+                val (a, b) = job as Pair<TokenSpec, TokenSpec>
+                val deal = scanPair(chain, rpcUrl, request, spot, a, b, gas, sources, errors, notes, dropped)
+                if (deal != null) {
+                    emit(deal)
+                    emitted = 1
+                }
+            } else if (job is Triple<*, *, *>) {
+                @Suppress("UNCHECKED_CAST")
+                val (a, b, c) = job as Triple<TokenSpec, TokenSpec, TokenSpec>
+                val deal = scanOneLoop(chain, rpcUrl, request, spot, a, b, c, gas, sources, notes, dropped)
+                if (deal != null) {
+                    emit(deal)
+                    emitted = 1
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errors["${chain.id}_job"] = "${chain.name}: ${e.message ?: e::class.simpleName}"
         }
         return emitted
+    }
+
+    /** Price of a registry token in USD from live spot prices (wrapped native = chain native price). */
+    private fun tokenPriceUsd(chain: ChainSpec, token: TokenSpec, spot: Map<String, Double>): Double? {
+        if (token.address.equals(chain.wrappedNative, ignoreCase = true)) return spot[chain.id]?.takeIf { it > 0.0 }
+        if (token.symbol == "WETH") return spot["eth"]?.takeIf { it > 0.0 }
+        if (token.isStable) return 1.0
+        return null
+    }
+
+    /** Small liquid token set: wrapped native + up to two liquid stablecoins (USDC, USDT, DAI, GHO). */
+    private fun liquidTokens(chain: ChainSpec, spot: Map<String, Double>): List<TokenSpec> {
+        val all = ChainRegistry.tokensForChain(chain.id)
+        val wrapped = all.firstOrNull { it.address.equals(chain.wrappedNative, true) && tokenPriceUsd(chain, it, spot) != null }
+            ?: all.firstOrNull { !it.isStable && tokenPriceUsd(chain, it, spot) != null }
+            ?: return emptyList()
+        val stables = listOf("USDC", "USDT", "DAI", "GHO").mapNotNull { sym ->
+            all.firstOrNull { it.isStable && it.symbol == sym && !it.address.equals(wrapped.address, true) }
+        }.take(2)
+        return (listOf(wrapped) + stables).distinctBy { it.address.lowercase(Locale.US) }
     }
 
     private fun sourcesFor(chain: ChainSpec): List<String> {
@@ -387,36 +425,49 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         return requested.distinctBy { it.raw.toString() }
     }
 
+    /** Zero-fee lenders first; the loan asset must really be held by the lender on this chain. */
+    private suspend fun lenderForAsset(
+        chain: ChainSpec,
+        rpcUrl: String,
+        asset: TokenSpec
+    ): Pair<app.flash.data.FlashLenderSpec, BigInteger>? {
+        for (l in ChainRegistry.lendersForChain(chain.id)) {
+            if (!l.verified || l.feeBps == null) continue
+            val bal = lenderLiquidity(chain, rpcUrl, l, asset)
+            if (bal.signum() > 0) return l to bal
+        }
+        return null
+    }
+
     private suspend fun scanPair(
         chain: ChainSpec,
         rpcUrl: String,
         request: ScanRequest,
         spot: Map<String, Double>,
-        wrapped: TokenSpec,
-        stable: TokenSpec,
-        lender: app.flash.data.FlashLenderSpec,
+        tokenA: TokenSpec,
+        tokenB: TokenSpec,
         gas: GasInfo,
         sources: List<String>,
         errors: ConcurrentHashMap<String, String>,
         notes: ConcurrentHashMap<String, String>,
         dropped: ConcurrentHashMap<String, String>
     ): Deal? {
-        val priceIn = if (wrapped.isStable) 1.0 else spot[chain.id] ?: 0.0
-        if (priceIn <= 0.0) return null
-        val available = lenderLiquidity(chain, rpcUrl, lender, wrapped)
-        if (available.signum() <= 0) {
-            notes["${chain.id}_liq_${stable.symbol}"] = "${chain.name}: ${lender.name} holds no ${wrapped.symbol} liquidity"
+        val priceA = tokenPriceUsd(chain, tokenA, spot) ?: return null
+        val priceB = tokenPriceUsd(chain, tokenB, spot) ?: return null
+        val lenderPair = lenderForAsset(chain, rpcUrl, tokenA) ?: run {
+            notes["${chain.id}_liq_${tokenA.symbol}_${tokenB.symbol}"] = "${chain.name}: no verified lender holds ${tokenA.symbol}"
             return null
         }
-        val inDec = decimalsOf(chain, rpcUrl, wrapped)
-        val outDec = decimalsOf(chain, rpcUrl, stable)
-        val sizes = sizeInputs(priceIn, inDec, available, request)
+        val (lender, available) = lenderPair
+        val inDec = tokenA.decimals
+        val outDec = tokenB.decimals
+        val sizes = sizeInputs(priceA, inDec, available, request)
         if (sizes.isEmpty()) return null
 
         val sizeOpps = coroutineScope {
             sizes.map { size ->
                 async(Dispatchers.IO) {
-                    scanSize(chain, rpcUrl, spot, wrapped, stable, lender, gas, sources, priceIn, inDec, outDec, size, request.slippageBps, dropped)
+                    scanSize(chain, rpcUrl, spot, tokenA, tokenB, priceA, priceB, lender, gas, sources, size, request.slippageBps, dropped)
                 }
             }.awaitAll()
         }
@@ -425,14 +476,14 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         val best = all.maxByOrNull { it.netProfitUsd } ?: return null
         val bySize = all.groupBy { it.sizeUsd }.map { (_, l) -> l.maxByOrNull { it.netProfitUsd }!! }.sortedBy { it.sizeUsd }
         return Deal(
-            id = "${chain.id}_${wrapped.symbol}_${stable.symbol}",
+            id = "${chain.id}_${tokenA.symbol}_${tokenB.symbol}",
             chainId = chain.id,
             chainName = chain.name,
             family = ChainFamily.EVM,
-            pairLabel = "${wrapped.symbol}/${stable.symbol}",
-            strategy = best.strategy,
-            tokenInSymbol = wrapped.symbol,
-            tokenOutSymbol = stable.symbol,
+            pairLabel = "${tokenA.symbol}/${tokenB.symbol}",
+            strategy = FlashStrategy.ARBITRAGE,
+            tokenInSymbol = tokenA.symbol,
+            tokenOutSymbol = tokenB.symbol,
             best = best,
             bySize = bySize,
             updatedAtMs = best.quotedAtMs,
@@ -445,231 +496,301 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         chain: ChainSpec,
         rpcUrl: String,
         spot: Map<String, Double>,
-        wrapped: TokenSpec,
-        stable: TokenSpec,
+        tokenA: TokenSpec,
+        tokenB: TokenSpec,
+        priceA: Double,
+        priceB: Double,
         lender: app.flash.data.FlashLenderSpec,
         gas: GasInfo,
         sources: List<String>,
-        priceIn: Double,
-        inDec: Int,
-        outDec: Int,
         size: SizeInput,
         slippageBps: Int,
         dropped: ConcurrentHashMap<String, String>
     ): List<ScanOpportunity> {
         val t0 = System.currentTimeMillis()
+        val inDec = tokenA.decimals
+        val outDec = tokenB.decimals
         val amountHuman = LoanSizing.rawToHuman(size.raw, inDec)
         if (amountHuman <= 0.0) return emptyList()
 
         val buys: List<Pair<String, SwapQuoteResult>> = coroutineScope {
             sources.map { src ->
                 async(Dispatchers.IO) {
-                    quoteOn(src, chain, rpcUrl, wrapped.address, inDec, stable.address, outDec, size.raw)?.let { src to it }
+                    quoteOn(src, chain, rpcUrl, tokenA.address, inDec, tokenB.address, outDec, size.raw)?.let { src to it }
                 }
             }.awaitAll().filterNotNull()
         }
         if (buys.isEmpty()) return emptyList()
 
-        val results = coroutineScope {
-            buys.map { buy ->
+        // Best DEX per leg: quote every source for the buy leg, take the best output, then quote
+        // every source for the sell leg at that output (Uniswap V3 sells the full balance; the
+        // other sources sell the minOut amount with real dust). 6 quotes per size keeps a pair
+        // inside the per-cycle deadline and the per-source rate limits.
+        val buy = buys.maxByOrNull { it.second.amountOutRaw } ?: return emptyList()
+        val minBuyRaw = ExecutionMath.minOut(buy.second.amountOutRaw, slippageBps)
+        if (minBuyRaw.signum() <= 0) return emptyList()
+        val minBuyHuman = LoanSizing.rawToHuman(minBuyRaw, outDec)
+        val results: List<ScanOpportunity> = coroutineScope {
+            sources.map { sellSrc ->
                 async(Dispatchers.IO) {
-                    // A2: the sell leg is sized on the BUY leg's minimum guaranteed output,
-                    // not on its quoted output. The (quoted - minimum) dust stays in the executor.
-                    val minBuyRaw = ExecutionMath.minOut(buy.second.amountOutRaw, slippageBps)
-                    if (minBuyRaw.signum() <= 0) return@async null
-                    val minBuyHuman = LoanSizing.rawToHuman(minBuyRaw, outDec)
-                    val dustUsd = (buy.second.amountOutHuman - minBuyHuman) * 1.0
-                    val sellSources = listOf(buy.first) + sources.filter { it != buy.first }
-                    sellSources.mapNotNull { sellSrc ->
-                        val sell = quoteOn(sellSrc, chain, rpcUrl, stable.address, outDec, wrapped.address, inDec, minBuyRaw)
-                            ?: return@mapNotNull null
-                        val kind = if (sellSrc == buy.first) RouteKind.ROUND_TRIP else RouteKind.CROSS_VENUE
-                        val gasUnits = if (kind == RouteKind.ROUND_TRIP) 320_000L else 380_000L
-                        val gasUsd = gas.costUsd(gasUnits)
-                        val feeBps = lender.feeBps ?: 0
-                        val netUsd = ExecutionMath.netUsd(
-                            finalOutHuman = sell.amountOutHuman,
-                            amountInHuman = amountHuman,
-                            tokenPriceUsd = priceIn,
-                            loanFeeBps = feeBps,
-                            gasUsd = gasUsd,
-                            dustLossUsd = dustUsd
-                        )
-                        val grossUsd = (sell.amountOutHuman - amountHuman) * priceIn
-                        val gate = ExecutionMath.sanityFailure(
-                            netUsd = netUsd,
-                            grossUsd = grossUsd,
-                            sizeUsd = size.sizeUsd,
-                            tokenInDecimals = inDec,
-                            tokenOutDecimals = outDec,
-                            registryInDecimals = wrapped.decimals.takeIf { it > 0 },
-                            registryOutDecimals = stable.decimals.takeIf { it > 0 },
-                            quoteTokensMatch = true
-                        )
-                        if (gate != null) {
-                            dropped["${chain.id}_${wrapped.symbol}_${stable.symbol}_${buy.first}_$sellSrc"] =
-                                "${chain.name} ${wrapped.symbol}/${stable.symbol} ${ScanSizes.format(size.sizeUsd)}: dropped ($gate)"
-                            return@mapNotNull null
-                        }
-                        val loanFeeUsd = ExecutionMath.loanFeeTokens(amountHuman, feeBps) * priceIn
-                        val label = if (kind == RouteKind.ROUND_TRIP) "${sourceName(buy.first)} round trip"
-                        else "${sourceName(buy.first)} → ${sourceName(sellSrc)}"
-                        ScanOpportunity(
-                            id = "${chain.id}_${wrapped.symbol}_${stable.symbol}_${size.sizeUsd.toInt()}_${buy.first}_${sellSrc}",
-                            chainId = chain.id,
-                            pairLabel = "${wrapped.symbol}/${stable.symbol}",
-                            strategy = FlashStrategy.ARBITRAGE,
-                            tokenInAddress = wrapped.address,
-                            tokenInSymbol = wrapped.symbol,
-                            tokenInDecimals = inDec,
-                            tokenOutAddress = stable.address,
-                            tokenOutSymbol = stable.symbol,
-                            tokenOutDecimals = outDec,
-                            sizeUsd = size.sizeUsd,
-                            amountInHuman = amountHuman,
-                            amountInRaw = size.raw.toString(),
-                            routeLabel = label,
-                            routeKind = kind,
-                            legs = listOf(
-                                RouteLeg(sourceName(buy.first), wrapped.symbol, stable.symbol, buy.second.amountOutHuman),
-                                RouteLeg(sourceName(sellSrc), stable.symbol, wrapped.symbol, sell.amountOutHuman)
-                            ),
-                            grossDiffUsd = grossUsd,
-                            loanFeeBps = feeBps,
-                            lenderId = lender.id,
-                            lenderName = lender.name,
-                            loanFeeLabel = if (feeBps == 0) "${lender.name} 0%" else "${lender.name} ${feeBps / 100.0}%",
-                            loanFeeUsd = loanFeeUsd,
-                            dexFeeNote = "DEX fees are inside the quoted amounts",
-                            gasUsd = gasUsd,
-                            gasNote = gas.note.format(gasUnits),
-                            netProfitUsd = netUsd,
-                            quoteTimeMs = 0L,
-                            quotedAtMs = System.currentTimeMillis(),
-                            source = listOf(sourceName(buy.first), sourceName(sellSrc)).distinct().joinToString(" + "),
-                            liquidityCapped = size.capped,
-                            buySourceId = buy.first,
-                            sellSourceId = sellSrc,
-                            dustLossUsd = dustUsd,
-                            slippageBps = slippageBps
-                        )
+                    val fullBalance = ExecutionMath.supportsFullBalance(sellSrc)
+                    val sellAmountRaw = if (fullBalance) buy.second.amountOutRaw else minBuyRaw
+                    val sell = quoteOn(sellSrc, chain, rpcUrl, tokenB.address, outDec, tokenA.address, inDec, sellAmountRaw)
+                        ?: return@async null
+                    val dustUsd = if (fullBalance) 0.0 else (buy.second.amountOutHuman - minBuyHuman) * priceB
+                    val kind = if (sellSrc == buy.first) RouteKind.ROUND_TRIP else RouteKind.CROSS_VENUE
+                    val gasUnits = if (buy.first == "uni" && sellSrc == "uni") 300_000L else 380_000L
+                    val gasUsd = gas.costUsd(gasUnits)
+                    val feeBps = lender.feeBps ?: 0
+                    val netUsd = ExecutionMath.netUsd(
+                        finalOutHuman = sell.amountOutHuman,
+                        amountInHuman = amountHuman,
+                        tokenPriceUsd = priceA,
+                        loanFeeBps = feeBps,
+                        gasUsd = gasUsd,
+                        dustLossUsd = dustUsd
+                    )
+                    val grossUsd = (sell.amountOutHuman - amountHuman) * priceA
+                    val gate = ExecutionMath.sanityFailure(
+                        netUsd = netUsd,
+                        grossUsd = grossUsd,
+                        sizeUsd = size.sizeUsd,
+                        tokenInDecimals = inDec,
+                        tokenOutDecimals = outDec,
+                        registryInDecimals = tokenA.decimals.takeIf { it > 0 },
+                        registryOutDecimals = tokenB.decimals.takeIf { it > 0 },
+                        quoteTokensMatch = true
+                    )
+                    if (gate != null) {
+                        dropped["${chain.id}_${tokenA.symbol}_${tokenB.symbol}_${buy.first}_$sellSrc"] =
+                            "${chain.name} ${tokenA.symbol}/${tokenB.symbol} ${ScanSizes.format(size.sizeUsd)}: dropped ($gate)"
+                        return@async null
                     }
+                    val loanFeeUsd = ExecutionMath.loanFeeTokens(amountHuman, feeBps) * priceA
+                    val label = if (kind == RouteKind.ROUND_TRIP) "${sourceName(buy.first)} round trip"
+                    else "${sourceName(buy.first)} → ${sourceName(sellSrc)}"
+                    ScanOpportunity(
+                        id = "${chain.id}_${tokenA.symbol}_${tokenB.symbol}_${size.sizeUsd.toInt()}_${buy.first}_${sellSrc}",
+                        chainId = chain.id,
+                        pairLabel = "${tokenA.symbol}/${tokenB.symbol}",
+                        strategy = FlashStrategy.ARBITRAGE,
+                        tokenInAddress = tokenA.address,
+                        tokenInSymbol = tokenA.symbol,
+                        tokenInDecimals = inDec,
+                        tokenOutAddress = tokenB.address,
+                        tokenOutSymbol = tokenB.symbol,
+                        tokenOutDecimals = outDec,
+                        sizeUsd = size.sizeUsd,
+                        amountInHuman = amountHuman,
+                        amountInRaw = size.raw.toString(),
+                        routeLabel = label,
+                        routeKind = kind,
+                        legs = listOf(
+                            RouteLeg(sourceName(buy.first), tokenA.symbol, tokenB.symbol, buy.second.amountOutHuman),
+                            RouteLeg(sourceName(sellSrc), tokenB.symbol, tokenA.symbol, sell.amountOutHuman)
+                        ),
+                        grossDiffUsd = grossUsd,
+                        loanFeeBps = feeBps,
+                        lenderId = lender.id,
+                        lenderName = lender.name,
+                        loanFeeLabel = if (feeBps == 0) "${lender.name} 0%" else "${lender.name} ${feeBps / 100.0}%",
+                        loanFeeUsd = loanFeeUsd,
+                        dexFeeNote = "DEX fees are inside the quoted amounts",
+                        gasUsd = gasUsd,
+                        gasNote = gas.note.format(gasUnits),
+                        netProfitUsd = netUsd,
+                        quoteTimeMs = 0L,
+                        quotedAtMs = System.currentTimeMillis(),
+                        source = listOf(sourceName(buy.first), sourceName(sellSrc)).distinct().joinToString(" + "),
+                        liquidityCapped = size.capped,
+                        buySourceId = buy.first,
+                        sellSourceId = sellSrc,
+                        dustLossUsd = dustUsd,
+                        slippageBps = slippageBps,
+                        legSourceIds = listOf(buy.first, sellSrc),
+                        fullBalanceLegs = listOf(false, fullBalance)
+                    )
                 }
-            }.awaitAll().filterNotNull().flatten()
+            }.awaitAll().filterNotNull()
         }
         val elapsed = System.currentTimeMillis() - t0
         return results.map { it.copy(quoteTimeMs = elapsed) }
     }
 
-    private suspend fun scanTriangular(
+    /** A4: one 3-token loop (ordered rotation) over the liquid token set, best DEX per leg mixed. */
+    private suspend fun scanOneLoop(
         chain: ChainSpec,
         rpcUrl: String,
         request: ScanRequest,
         spot: Map<String, Double>,
-        tokens: List<TokenSpec>,
-        lender: app.flash.data.FlashLenderSpec,
+        a: TokenSpec,
+        b: TokenSpec,
+        c: TokenSpec,
         gas: GasInfo,
+        sources: List<String>,
         notes: ConcurrentHashMap<String, String>,
         dropped: ConcurrentHashMap<String, String>
     ): Deal? {
-        val weth = tokens.firstOrNull { it.symbol == "WETH" } ?: return null
-        val usdt = tokens.firstOrNull { it.symbol == "USDT" } ?: return null
-        val usdc = tokens.firstOrNull { it.symbol == "USDC" } ?: return null
-        if (chain.quoterV2.isBlank() && chain.kyberChainSlug.isBlank()) return null
-        val priceIn = spot[chain.id] ?: return null
-        val sourceId = if (chain.chainId in setOf(1L, 10L, 56L, 137L, 8453L, 42161L, 43114L)) "paraswap" else "kyber"
-        val available = lenderLiquidity(chain, rpcUrl, lender, weth)
-        if (available.signum() <= 0) return null
-        val inDec = weth.decimals
-        val sizes = sizeInputs(priceIn, inDec, available, request)
-        val slippageBps = request.slippageBps
-        val opps = sizes.mapNotNull { size ->
-            val a1 = quoteOn(sourceId, chain, rpcUrl, weth.address, inDec, usdt.address, usdt.decimals, size.raw) ?: return@mapNotNull null
-            // A2: chain each leg on the previous leg's minimum guaranteed output.
-            val m1 = ExecutionMath.minOut(a1.amountOutRaw, slippageBps)
-            val a2 = quoteOn(sourceId, chain, rpcUrl, usdt.address, usdt.decimals, usdc.address, usdc.decimals, m1) ?: return@mapNotNull null
-            val m2 = ExecutionMath.minOut(a2.amountOutRaw, slippageBps)
-            val a3 = quoteOn(sourceId, chain, rpcUrl, usdc.address, usdc.decimals, weth.address, inDec, m2) ?: return@mapNotNull null
-            val amountHuman = LoanSizing.rawToHuman(size.raw, inDec)
-            val m1Human = LoanSizing.rawToHuman(m1, usdt.decimals)
-            val m2Human = LoanSizing.rawToHuman(m2, usdc.decimals)
-            val dustUsd = (a1.amountOutHuman - m1Human) * 1.0 + (a2.amountOutHuman - m2Human) * 1.0
-            val feeBps = lender.feeBps ?: 0
-            val gasUsd = gas.costUsd(520_000L)
-            val netUsd = ExecutionMath.netUsd(a3.amountOutHuman, amountHuman, priceIn, feeBps, gasUsd, dustUsd)
-            val grossUsd = (a3.amountOutHuman - amountHuman) * priceIn
-            val gate = ExecutionMath.sanityFailure(
-                netUsd = netUsd,
-                grossUsd = grossUsd,
-                sizeUsd = size.sizeUsd,
-                tokenInDecimals = inDec,
-                tokenOutDecimals = weth.decimals,
-                registryInDecimals = weth.decimals,
-                registryOutDecimals = weth.decimals,
-                quoteTokensMatch = true
-            )
-            if (gate != null) {
-                dropped["${chain.id}_TRI_${size.sizeUsd.toInt()}"] =
-                    "${chain.name} ${weth.symbol}/${usdt.symbol}/${usdc.symbol} ${ScanSizes.format(size.sizeUsd)}: dropped ($gate)"
-                return@mapNotNull null
-            }
-            ScanOpportunity(
-                id = "${chain.id}_TRI_${weth.symbol}_${usdt.symbol}_${usdc.symbol}_${size.sizeUsd.toInt()}",
-                chainId = chain.id,
-                pairLabel = "${weth.symbol}/${usdt.symbol}/${usdc.symbol}",
-                strategy = FlashStrategy.TRIANGULAR,
-                tokenInAddress = weth.address,
-                tokenInSymbol = weth.symbol,
-                tokenInDecimals = inDec,
-                tokenOutAddress = weth.address,
-                tokenOutSymbol = weth.symbol,
-                tokenOutDecimals = inDec,
-                sizeUsd = size.sizeUsd,
-                amountInHuman = amountHuman,
-                amountInRaw = size.raw.toString(),
-                routeLabel = "${sourceName(sourceId)} triangle",
-                routeKind = RouteKind.TRIANGULAR,
-                legs = listOf(
-                    RouteLeg(sourceName(sourceId), weth.symbol, usdt.symbol, a1.amountOutHuman),
-                    RouteLeg(sourceName(sourceId), usdt.symbol, usdc.symbol, a2.amountOutHuman),
-                    RouteLeg(sourceName(sourceId), usdc.symbol, weth.symbol, a3.amountOutHuman)
-                ),
-                grossDiffUsd = grossUsd,
-                loanFeeBps = feeBps,
-                lenderId = lender.id,
-                lenderName = lender.name,
-                loanFeeLabel = if (feeBps == 0) "${lender.name} 0%" else "${lender.name} ${feeBps / 100.0}%",
-                loanFeeUsd = ExecutionMath.loanFeeTokens(amountHuman, feeBps) * priceIn,
-                dexFeeNote = "DEX fees are inside the quoted amounts",
-                gasUsd = gasUsd,
-                gasNote = gas.note.format(520_000L),
-                netProfitUsd = netUsd,
-                quoteTimeMs = 0L,
-                quotedAtMs = System.currentTimeMillis(),
-                source = sourceName(sourceId),
-                liquidityCapped = size.capped,
-                buySourceId = sourceId,
-                sellSourceId = sourceId,
-                dustLossUsd = dustUsd,
-                slippageBps = slippageBps
-            )
+        val priceA = tokenPriceUsd(chain, a, spot) ?: return null
+        val priceB = tokenPriceUsd(chain, b, spot) ?: return null
+        val priceC = tokenPriceUsd(chain, c, spot) ?: return null
+        val lenderPair = lenderForAsset(chain, rpcUrl, a) ?: run {
+            notes["${chain.id}_liq_${a.symbol}_${b.symbol}_${c.symbol}"] = "${chain.name}: no verified lender holds ${a.symbol}"
+            return null
+        }
+        val (lender, available) = lenderPair
+        val sizes = sizeInputs(priceA, a.decimals, available, request).take(4)
+        if (sizes.isEmpty()) return null
+        val opps = coroutineScope {
+            sizes.map { size ->
+                async(Dispatchers.IO) {
+                    scanLoopSize(chain, rpcUrl, a, b, c, priceA, priceB, priceC, lender, gas, sources, size, request.slippageBps, dropped)
+                }
+            }.awaitAll().filterNotNull()
         }
         if (opps.isEmpty()) return null
         val best = opps.maxByOrNull { it.netProfitUsd } ?: return null
         return Deal(
-            id = "${chain.id}_TRI_${weth.symbol}_${usdt.symbol}_${usdc.symbol}",
+            id = "${chain.id}_LOOP_${a.symbol}_${b.symbol}_${c.symbol}",
             chainId = chain.id,
             chainName = chain.name,
             family = ChainFamily.EVM,
-            pairLabel = "${weth.symbol}/${usdt.symbol}/${usdc.symbol}",
+            pairLabel = "${a.symbol}/${b.symbol}/${c.symbol}",
             strategy = FlashStrategy.TRIANGULAR,
-            tokenInSymbol = weth.symbol,
-            tokenOutSymbol = weth.symbol,
+            tokenInSymbol = a.symbol,
+            tokenOutSymbol = a.symbol,
             best = best,
             bySize = opps.sortedBy { it.sizeUsd },
             updatedAtMs = best.quotedAtMs,
             sizesFound = opps.size,
             totalQuotes = opps.size
+        )
+    }
+
+    private suspend fun scanLoopSize(
+        chain: ChainSpec,
+        rpcUrl: String,
+        a: TokenSpec,
+        b: TokenSpec,
+        c: TokenSpec,
+        priceA: Double,
+        priceB: Double,
+        priceC: Double,
+        lender: app.flash.data.FlashLenderSpec,
+        gas: GasInfo,
+        sources: List<String>,
+        size: SizeInput,
+        slippageBps: Int,
+        dropped: ConcurrentHashMap<String, String>
+    ): ScanOpportunity? {
+        val amountHuman = LoanSizing.rawToHuman(size.raw, a.decimals)
+        if (amountHuman <= 0.0) return null
+        val t0 = System.currentTimeMillis()
+        suspend fun bestQuote(tokenIn: TokenSpec, tokenOut: TokenSpec, amountIn: BigInteger): Pair<String, SwapQuoteResult>? =
+            coroutineScope {
+                sources.map { src ->
+                    async(Dispatchers.IO) {
+                        quoteOn(src, chain, rpcUrl, tokenIn.address, tokenIn.decimals, tokenOut.address, tokenOut.decimals, amountIn)?.let { src to it }
+                    }
+                }.awaitAll().filterNotNull().maxByOrNull { it.second.amountOutRaw }
+            }
+        val leg1 = bestQuote(a, b, size.raw) ?: return null
+        val q1 = leg1.second.amountOutRaw
+        val min1 = ExecutionMath.minOut(q1, slippageBps)
+        if (min1.signum() <= 0) return null
+        // Leg 2: Uniswap V3 spends the full balance leg 1 delivered (no haircut); other sources use minOut.
+        val leg2Candidates = coroutineScope {
+            sources.map { src ->
+                async(Dispatchers.IO) {
+                    val amt = if (ExecutionMath.supportsFullBalance(src)) q1 else min1
+                    quoteOn(src, chain, rpcUrl, b.address, b.decimals, c.address, c.decimals, amt)?.let { src to it }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        val leg2 = leg2Candidates.maxByOrNull { it.second.amountOutRaw } ?: return null
+        val full2 = ExecutionMath.supportsFullBalance(leg2.first)
+        val q2 = leg2.second.amountOutRaw
+        val min2 = ExecutionMath.minOut(q2, slippageBps)
+        if (min2.signum() <= 0) return null
+        val leg3Candidates = coroutineScope {
+            sources.map { src ->
+                async(Dispatchers.IO) {
+                    val amt = if (ExecutionMath.supportsFullBalance(src)) q2 else min2
+                    quoteOn(src, chain, rpcUrl, c.address, c.decimals, a.address, a.decimals, amt)?.let { src to it }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        val leg3 = leg3Candidates.maxByOrNull { it.second.amountOutRaw } ?: return null
+        val full3 = ExecutionMath.supportsFullBalance(leg3.first)
+        val q1Human = LoanSizing.rawToHuman(q1, b.decimals)
+        val q2Human = LoanSizing.rawToHuman(q2, c.decimals)
+        val dustUsd = ExecutionMath.routeDustLossUsd(
+            quotedOutsHuman = listOf(q1Human, q2Human),
+            slippageBps = slippageBps,
+            pricesUsd = listOf(priceB, priceC),
+            fullBalanceNext = listOf(full2, full3)
+        )
+        val feeBps = lender.feeBps ?: 0
+        val allUni = leg1.first == "uni" && leg2.first == "uni" && leg3.first == "uni"
+        val gasUnits = if (allUni) 480_000L else 560_000L
+        val gasUsd = gas.costUsd(gasUnits)
+        val netUsd = ExecutionMath.netUsd(leg3.second.amountOutHuman, amountHuman, priceA, feeBps, gasUsd, dustUsd)
+        val grossUsd = (leg3.second.amountOutHuman - amountHuman) * priceA
+        val gate = ExecutionMath.sanityFailure(
+            netUsd = netUsd, grossUsd = grossUsd, sizeUsd = size.sizeUsd,
+            tokenInDecimals = a.decimals, tokenOutDecimals = a.decimals,
+            registryInDecimals = a.decimals, registryOutDecimals = a.decimals,
+            quoteTokensMatch = true
+        )
+        if (gate != null) {
+            dropped["${chain.id}_LOOP_${a.symbol}_${b.symbol}_${c.symbol}_${size.sizeUsd.toInt()}"] =
+                "${chain.name} ${a.symbol}/${b.symbol}/${c.symbol} ${ScanSizes.format(size.sizeUsd)}: dropped ($gate)"
+            return null
+        }
+        val srcNames = listOf(leg1.first, leg2.first, leg3.first)
+        val routeLabel = if (srcNames.distinct().size == 1) "${sourceName(srcNames[0])} loop"
+        else srcNames.joinToString(" → ") { sourceName(it) }
+        return ScanOpportunity(
+            id = "${chain.id}_LOOP_${a.symbol}_${b.symbol}_${c.symbol}_${size.sizeUsd.toInt()}_${srcNames.joinToString("-")}",
+            chainId = chain.id,
+            pairLabel = "${a.symbol}/${b.symbol}/${c.symbol}",
+            strategy = FlashStrategy.TRIANGULAR,
+            tokenInAddress = a.address,
+            tokenInSymbol = a.symbol,
+            tokenInDecimals = a.decimals,
+            tokenOutAddress = a.address,
+            tokenOutSymbol = a.symbol,
+            tokenOutDecimals = a.decimals,
+            sizeUsd = size.sizeUsd,
+            amountInHuman = amountHuman,
+            amountInRaw = size.raw.toString(),
+            routeLabel = routeLabel,
+            routeKind = RouteKind.TRIANGULAR,
+            legs = listOf(
+                RouteLeg(sourceName(leg1.first), a.symbol, b.symbol, leg1.second.amountOutHuman),
+                RouteLeg(sourceName(leg2.first), b.symbol, c.symbol, leg2.second.amountOutHuman),
+                RouteLeg(sourceName(leg3.first), c.symbol, a.symbol, leg3.second.amountOutHuman)
+            ),
+            grossDiffUsd = grossUsd,
+            loanFeeBps = feeBps,
+            lenderId = lender.id,
+            lenderName = lender.name,
+            loanFeeLabel = if (feeBps == 0) "${lender.name} 0%" else "${lender.name} ${feeBps / 100.0}%",
+            loanFeeUsd = ExecutionMath.loanFeeTokens(amountHuman, feeBps) * priceA,
+            dexFeeNote = "DEX fees are inside the quoted amounts",
+            gasUsd = gasUsd,
+            gasNote = gas.note.format(gasUnits),
+            netProfitUsd = netUsd,
+            quoteTimeMs = System.currentTimeMillis() - t0,
+            quotedAtMs = System.currentTimeMillis(),
+            source = srcNames.map { sourceName(it) }.distinct().joinToString(" + "),
+            liquidityCapped = size.capped,
+            buySourceId = leg1.first,
+            sellSourceId = leg3.first,
+            dustLossUsd = dustUsd,
+            slippageBps = slippageBps,
+            legSourceIds = srcNames,
+            fullBalanceLegs = listOf(false, full2, full3)
         )
     }
 
@@ -768,13 +889,24 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         if (chain.quoterV2.isBlank()) return Result.failure(IllegalArgumentException("Uniswap v3 not verified on ${chain.name}"))
         var bestOut: BigInteger? = null
         var bestFee = 0
-        for (fee in UniswapV3.FEE_TIERS) {
-            val data = UniswapV3.quoterCallData(tokenIn, tokenOut, amountIn, fee)
-            val res = deps.evmRpc.ethCall(rpcUrl, chain.quoterV2, data).getOrNull() ?: continue
-            val out = UniswapV3.decodeQuote(res) ?: continue
+        // One JSON-RPC batch for all fee tiers instead of one round trip per tier.
+        val tiers = UniswapV3.FEE_TIERS
+        val batch = deps.evmRpc.ethCallBatch(
+            rpcUrl,
+            tiers.map { fee -> chain.quoterV2 to UniswapV3.quoterCallData(tokenIn, tokenOut, amountIn, fee) }
+        ).getOrNull()
+        val responses: List<String?> = if (batch != null && batch.size == tiers.size) {
+            batch
+        } else {
+            tiers.map { fee ->
+                deps.evmRpc.ethCall(rpcUrl, chain.quoterV2, UniswapV3.quoterCallData(tokenIn, tokenOut, amountIn, fee)).getOrNull()
+            }
+        }
+        for (i in tiers.indices) {
+            val out = UniswapV3.decodeQuote(responses.getOrNull(i)) ?: continue
             if (out.signum() > 0 && (bestOut == null || out > bestOut)) {
                 bestOut = out
-                bestFee = fee
+                bestFee = tiers[i]
             }
         }
         val outRaw = bestOut ?: return Result.failure(IllegalStateException("Uniswap v3: no pool for fee tiers"))

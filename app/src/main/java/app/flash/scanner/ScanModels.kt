@@ -52,10 +52,17 @@ data class ScanOpportunity(
     val buySourceId: String = "",
     val sellSourceId: String = "",
     val dustLossUsd: Double = 0.0,
-    val slippageBps: Int = FlashSettings.AUTO_SLIPPAGE_BPS
+    val slippageBps: Int = FlashSettings.AUTO_SLIPPAGE_BPS,
+    /** A3: per-leg quote source ids in order (uni, paraswap, kyber). */
+    val legSourceIds: List<String> = emptyList(),
+    /** A1: per-leg full-balance flag (true = executor patches amountIn from balanceOf). */
+    val fullBalanceLegs: List<Boolean> = emptyList()
 ) {
     /** B2: green when net after loan fee, gas and dust loss is above $0. */
     val isGreen: Boolean get() = app.flash.execution.ExecutionMath.isGreen(netProfitUsd)
+
+    /** Net in basis points of the loan size (positive = profit, negative = cost). */
+    val netBps: Double get() = if (sizeUsd > 0.0 && sizeUsd.isFinite()) netProfitUsd / sizeUsd * 10_000.0 else 0.0
 }
 
 /** One pair: its best live opportunity now plus the size table. Stable id across cycles. */

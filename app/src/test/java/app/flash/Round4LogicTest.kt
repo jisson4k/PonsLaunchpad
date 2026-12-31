@@ -29,8 +29,8 @@ class Round4LogicTest {
         val dir = File(System.getProperty("java.io.tmpdir"), "pons-crash-test-${System.nanoTime()}").apply { mkdirs() }
         val file = File(dir, CrashReporter.FILE_NAME)
         assertNull(CrashReporter.readReport(file))
-        val report = CrashReporter.buildReport(IllegalStateException("boom from test"), "main", 1_700_000_000_000L, "1.3.0", 20, "Discover")
-        assertTrue(report.contains("version: 1.3.0 (20)"))
+        val report = CrashReporter.buildReport(IllegalStateException("boom from test"), "main", 1_700_000_000_000L, "1.4.0", 21, "Discover")
+        assertTrue(report.contains("version: 1.4.0 (21)"))
         assertTrue(report.contains("screen: Discover"))
         assertTrue(report.contains("thread: main"))
         assertTrue(report.contains("time: 2023-11-14"))
@@ -45,7 +45,7 @@ class Round4LogicTest {
 
     @Test
     fun crashReporterSurvivesBadInput() {
-        val report = CrashReporter.buildReport(RuntimeException(), "worker", 0L, "1.3.0", 20, "Wallet")
+        val report = CrashReporter.buildReport(RuntimeException(), "worker", 0L, "1.4.0", 21, "Wallet")
         assertTrue(report.contains("screen: Wallet"))
         assertFalse(CrashReporter.writeCrashFile(File("/proc/definitely/not/writable/x.txt"), "x"))
         assertNull(CrashReporter.readReport(File("/nonexistent/none.txt")))
@@ -54,8 +54,8 @@ class Round4LogicTest {
     @Test
     fun settingsDefaultsMatchRound7Spec() {
         val s = FlashSettings()
-        assertEquals("1.3.0", FlashSettings.APP_VERSION)
-        assertEquals(20, FlashSettings.VERSION_CODE)
+        assertEquals("1.4.0", FlashSettings.APP_VERSION)
+        assertEquals(21, FlashSettings.VERSION_CODE)
         assertEquals(setOf("eth", "base", "arb"), s.enabledChainIds)
         assertTrue(s.autoFlashEnabled)
         assertTrue(s.backgroundMode)
@@ -126,7 +126,7 @@ class Round4LogicTest {
             steps = listOf(FlashAbi.ExecutorStep(target = target, dataHex = "0x12345678")),
             minProfit = BigInteger.valueOf(1_000_000L)
         )
-        val expectedSel = EvmCrypto.functionSelectorHex("run(address,uint8,address,uint256,(address,address,address,uint256,bytes)[],uint256)")
+        val expectedSel = EvmCrypto.functionSelectorHex("run(address,uint8,address,uint256,(address,address,address,uint256,bool,uint256,bytes)[],uint256)")
         assertTrue(run.startsWith(expectedSel))
         // Balanced parentheses, 20-byte address words, and run is deterministic.
         assertEquals(run, FlashAbi.executorRun(

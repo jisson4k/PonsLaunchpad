@@ -19,8 +19,22 @@ import java.util.Locale
  * CREATE address rule: Ethereum Yellow Paper, section 7 (contract creation).
  */
 object ExecutorDiscovery {
-    /** Runtime bytecode keccak256 hashes of earlier released FlashExecutor builds (lowercase 0x-hex). */
-    val PRIOR_RUNTIME_CODE_HASHES: List<String> = emptyList()
+    /**
+     * Runtime bytecode keccak256 hashes of earlier released FlashExecutor builds (lowercase 0x-hex),
+     * rebuilt with the exact compiler settings (solc 0.8.24, optimizer 200 runs, evm cancun) and
+     * owner immutable word zeroed:
+     * - 0x3c674924…89561b: flash-v1.3.0 / flash-v1.2.0 (contracts/src/FlashExecutor.sol at 14680ca;
+     *   deployed by the owner on Base/Arbitrum in v1.3.0; the same contract file from flash-v1.2.0).
+     * Older Hark tags are not present in this repository's git history, so no hash is invented for them.
+     */
+    val PRIOR_RUNTIME_CODE_HASHES: List<String> = listOf(
+        "0x3c674924e35a1af987b9656fa969dec216db106a0be7386daa084db64289561b" // flash-v1.3.0, flash-v1.2.0
+    )
+
+    /** B2 fallback: function selectors present in every FlashExecutor runtime (sweep, setAllowedTargets,
+     *  allowedTargets, run v1 0xba58b4a0 / run v2 0xe5f40d89). */
+    private val LEGACY_REQUIRED_SELECTORS = listOf("b8dc491b", "01e2ae55", "b8fe8d5f")
+    private val RUN_SELECTORS = listOf("ba58b4a0", "e5f40d89")
 
     private const val CODE_BATCH = 50
 
@@ -31,8 +45,15 @@ object ExecutorDiscovery {
         val candidatesWithCode: Int,
         val allowedTargets: List<String> = emptyList(),
         val missingTargets: List<String> = emptyList(),
-        val note: String = ""
-    )
+        val note: String = "",
+        /** B4: on-chain executorVersion() (2 = full-balance build); legacy executors without it = 1. */
+        val version: Int = 0,
+        /** True when the runtime hash was unknown but the owner + function selectors matched (B2). */
+        val isLegacy: Boolean = false
+    ) {
+        /** B4 human label: "v2" for the full-balance build, "v1 (older)" for earlier executors. */
+        val versionLabel: String get() = if (version >= 2) "v$version" else "v1 (older)"
+    }
 
     // ---------- RLP + CREATE address (pure) ----------
 
@@ -96,6 +117,14 @@ object ExecutorDiscovery {
 
     fun normalizeHash(hash: String): String = "0x" + hash.trim().removePrefix("0x").removePrefix("0X").lowercase(Locale.US)
 
+    /** B2: runtime bytecode carries the executor's externally callable selectors. */
+    fun hasExecutorSelectors(codeHex: String): Boolean {
+        val clean = codeHex.trim().removePrefix("0x").removePrefix("0X").lowercase(Locale.US)
+        if (clean.length < 64) return false
+        if (!LEGACY_REQUIRED_SELECTORS.all { clean.contains(it) }) return false
+        return RUN_SELECTORS.any { clean.contains(it) }
+    }
+
     // ---------- On-chain discovery ----------
 
     suspend fun discover(
@@ -142,19 +171,27 @@ object ExecutorDiscovery {
                 owners[addr.lowercase(Locale.US)] = owner
             }
         }
-        var best: Pair<Int, String>? = null
+        var best: Triple<Int, String, Boolean>? = null // nonce, address, legacy
         for ((nonce, addr) in withCode) {
             val owner = owners[addr.lowercase(Locale.US)].orEmpty()
             if (!owner.equals(wallet, ignoreCase = true)) continue
             val code = codes[addr.lowercase(Locale.US)].orEmpty()
             val hashOk = runCatching { runtimeCodeKeccak(code, owner) in accepted }.getOrDefault(false)
-            if (!hashOk) continue
-            if (best == null || nonce > best!!.first) best = nonce to addr
+            // B2 fallback: unknown hash but owner matches and the runtime has the executor selectors.
+            val selectorsOk = !hashOk && hasExecutorSelectors(code)
+            if (!hashOk && !selectorsOk) continue
+            if (best == null || nonce > best!!.first) best = Triple(nonce, addr, selectorsOk)
         }
         val found = best?.second
         if (found == null) {
             return DiscoveryResult(chainId, null, count, withCode.size, missingTargets = routers, note = "Not deployed")
         }
+        val isLegacy = best!!.third
+        // B4: executor version from the chain (executorVersion()); legacy builds do not have it -> 1.
+        val version = runCatching {
+            val res = rpc.ethCall(rpcUrl, found, FlashAbi.executorVersion()).getOrNull()
+            TradeAbi.words(res).firstOrNull()?.toInt()?.takeIf { it > 0 } ?: 1
+        }.getOrDefault(1)
         // Read allowedTargets(router) for every router this build uses.
         val targetCalls = routers.map { r -> found to FlashAbi.executorAllowedTargets(r) }
         val allowed = mutableListOf<String>()
@@ -173,7 +210,9 @@ object ExecutorDiscovery {
             candidatesWithCode = withCode.size,
             allowedTargets = allowed,
             missingTargets = missing,
-            note = "Executor found on-chain"
+            note = if (isLegacy) "Older executor found" else "Executor found on-chain",
+            version = version,
+            isLegacy = isLegacy
         )
     }
 }

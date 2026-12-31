@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 interface IERC20 {
     function balanceOf(address account) external view returns (uint256);
+    function allowance(address owner, address spender) external view returns (uint256);
     function transfer(address to, uint256 value) external returns (bool);
     function approve(address spender, uint256 value) external returns (bool);
 }
@@ -55,11 +56,23 @@ contract FlashExecutor {
         UNIV4_POOL_MANAGER
     }
 
+    /// @notice One call made by the executor. When useFullBalance is true the executor reads
+    ///         balanceOf(approveToken) of itself right before the call and writes that amount as a
+    ///         32-byte word into data at amountOffset, so the leg spends exactly what the previous
+    ///         leg delivered (no minimum-output haircut, no leftover dust). amountOffset is the byte
+    ///         offset from the start of data (selector included). Verified router offsets:
+    ///         - Uniswap V3 SwapRouter02 exactInputSingle: amountIn word index 4 -> 4 + 4*32 = 132
+    ///           (Uniswap/swap-router-contracts IV3SwapRouter.sol ExactInputSingleParams)
+    ///         - Uniswap V3 SwapRouter02 exactInput((bytes,address,uint256,uint256)): selector 4 +
+    ///           outer tuple offset 32 + path offset 32 + recipient 32 = 100 (selector 0xb858183f,
+    ///           present in live SwapRouter02 bytecode; IV3SwapRouter.sol ExactInputParams)
     struct Step {
         address target;
         address approveToken;
         address approveSpender;
         uint256 approveAmount;
+        bool useFullBalance;
+        uint256 amountOffset;
         bytes data;
     }
 
@@ -75,12 +88,20 @@ contract FlashExecutor {
     error InvalidInitiator();
     error ZeroAmount();
     error TargetNotAllowed(address target);
+    error InvalidAmountOffset();
+    error ZeroBalance();
     error StepFailed(uint256 index, bytes reason);
     error InsufficientProfit(uint256 actual, uint256 minRequired);
     error TransferFailed();
 
     event TargetAllowed(address indexed target, bool allowed);
     event FlashExecuted(address indexed lender, LenderKind kind, address indexed asset, uint256 amount, uint256 profit);
+
+    /// @notice Executor ABI version. Legacy builds without this function are version 1;
+    ///         version 2 adds the per-step full-balance sizing flag.
+    function executorVersion() external pure returns (uint256) {
+        return 2;
+    }
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -230,15 +251,28 @@ contract FlashExecutor {
             Step memory s = steps[i];
             if (!allowedTargets[s.target]) revert TargetNotAllowed(s.target);
 
-            bool hasApprove = s.approveToken != address(0) && s.approveSpender != address(0) && s.approveAmount > 0;
-            if (hasApprove) {
-                _resetAndApprove(s.approveToken, s.approveSpender, s.approveAmount);
+            bytes memory data = s.data;
+            uint256 amount = s.approveAmount;
+            if (s.useFullBalance) {
+                if (s.approveToken == address(0)) revert ZeroBalance();
+                amount = IERC20(s.approveToken).balanceOf(address(this));
+                if (amount == 0) revert ZeroBalance();
+                if (s.amountOffset + 32 > data.length) revert InvalidAmountOffset();
+                uint256 off = s.amountOffset;
+                assembly {
+                    mstore(add(add(data, 32), off), amount)
+                }
             }
 
-            (bool ok, bytes memory reason) = s.target.call(s.data);
-            if (hasApprove) {
-                _safeApprove(s.approveToken, s.approveSpender, 0);
+            // B6: approve max once per router/token, then reuse the allowance on later runs.
+            if (s.approveToken != address(0) && s.approveSpender != address(0) && amount > 0) {
+                uint256 current = IERC20(s.approveToken).allowance(address(this), s.approveSpender);
+                if (current < amount) {
+                    _safeApprove(s.approveToken, s.approveSpender, type(uint256).max);
+                }
             }
+
+            (bool ok, bytes memory reason) = s.target.call(data);
             if (!ok) revert StepFailed(i, reason);
         }
     }

@@ -394,7 +394,7 @@ class PonsFlashRobolectricUiTest {
 
         openSettingsPage("about")
         waitTag("settings_about")
-        composeRule.onNodeWithText("Flash 1.3.0 (versionCode 20)").assertExists()
+        composeRule.onNodeWithText("Flash 1.4.0 (versionCode 21)").assertExists()
         scrollTo("settings_about", "settings_addresses_button")
         click("settings_addresses_button")
         waitTag("addresses_dialog")

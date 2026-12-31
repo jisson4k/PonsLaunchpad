@@ -24,7 +24,11 @@ object FlashAbi {
         val approveToken: String = TradeAbi.ZERO,
         val approveSpender: String = TradeAbi.ZERO,
         val approveAmount: BigInteger = BigInteger.ZERO,
-        val dataHex: String = "0x"
+        val dataHex: String = "0x",
+        /** A1 v2: executor reads balanceOf(approveToken) and writes it into data at [amountOffset]. */
+        val useFullBalance: Boolean = false,
+        /** Byte offset of the amountIn word in [dataHex], selector included (see UniswapV3 offsets). */
+        val amountOffset: Int = 0
     )
 
     // Aave V3 Borrow event topic0: Borrow(address,address,address,uint256,uint8,uint256,uint16)
@@ -176,6 +180,9 @@ object FlashAbi {
     // ---------- FlashExecutor.sol encoders ----------
     fun executorOwner(): String = "0x" + TradeAbi.sel("owner()")
 
+    /** v2 returns 2; legacy v1 executors revert (no such function) and are treated as version 1. */
+    fun executorVersion(): String = "0x" + TradeAbi.sel("executorVersion()")
+
     fun executorAllowedTargets(target: String): String =
         "0x" + TradeAbi.sel("allowedTargets(address)") + TradeAbi.wordAddr(target)
 
@@ -208,14 +215,17 @@ object FlashAbi {
         steps: List<ExecutorStep>,
         minProfit: BigInteger
     ): String {
-        // tuple[] tail for Step(address target, address approveToken, address approveSpender, uint256 approveAmount, bytes data)
+        // tuple[] tail for Step(address target, address approveToken, address approveSpender,
+        // uint256 approveAmount, bool useFullBalance, uint256 amountOffset, bytes data)
         val encodedSteps = steps.map { s ->
             val dataTail = TradeAbi.bytesTail(s.dataHex)
             TradeAbi.wordAddr(s.target) +
                 TradeAbi.wordAddr(s.approveToken) +
                 TradeAbi.wordAddr(s.approveSpender) +
                 TradeAbi.word(s.approveAmount) +
-                TradeAbi.word(5L * 32) +
+                TradeAbi.wordBool(s.useFullBalance) +
+                TradeAbi.word(s.amountOffset.toLong()) +
+                TradeAbi.word(7L * 32) +
                 dataTail
         }
         val stepsSb = StringBuilder(TradeAbi.word(encodedSteps.size.toLong()))
@@ -227,7 +237,7 @@ object FlashAbi {
         encodedSteps.forEach { stepsSb.append(it) }
         val stepsTail = stepsSb.toString()
 
-        val sig = "run(address,uint8,address,uint256,(address,address,address,uint256,bytes)[],uint256)"
+        val sig = "run(address,uint8,address,uint256,(address,address,address,uint256,bool,uint256,bytes)[],uint256)"
         return "0x" + TradeAbi.sel(sig) +
             TradeAbi.wordAddr(lender) +
             TradeAbi.word(kind.id.toLong()) +
@@ -252,6 +262,8 @@ object FlashAbi {
             "InvalidInitiator()" to "Aave callback initiator did not match FlashExecutor.",
             "ZeroAmount()" to "Borrow amount must be greater than zero.",
             "TargetNotAllowed(address)" to "Target contract is not allowlisted on FlashExecutor.",
+            "InvalidAmountOffset()" to "Full-balance step has an invalid amount offset.",
+            "ZeroBalance()" to "Full-balance step found zero input balance.",
             "InsufficientProfit(uint256,uint256)" to "Result is below the contract's minimum profit.",
             "TransferFailed()" to "ERC-20 transfer or approve returned false."
         ).associate { (sig, msg) -> TradeAbi.sel(sig) to msg }

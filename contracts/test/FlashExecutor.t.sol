@@ -35,6 +35,13 @@ interface ISwapRouter02 {
     }
     function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut);
     function exactOutputSingle(ExactOutputSingleParams calldata params) external payable returns (uint256 amountIn);
+    struct ExactInputParams {
+        bytes path;
+        address recipient;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+    }
+    function exactInput(ExactInputParams calldata params) external payable returns (uint256 amountOut);
 }
 
 interface IQuoterV2 {
@@ -152,6 +159,9 @@ contract FlashExecutorTest {
     address internal constant QUOTER_V2_BASE = 0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a;
     address internal constant USDC_BASE = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
     address internal constant USDT_BASE = 0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2;
+    address internal constant USDC_ARB = 0xaf88d065e77c8cC2239327C5EDb3A432268e5831;
+    address internal constant USDT_ARB = 0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9;
+    address internal constant QUOTER_V2_ARB = 0x61fFE014bA17989E743c5F6cB21bF9697530B21e;
 
     /// Forks to the block pinned by CI env (ETH_FORK_BLOCK, ...). Falls back to the latest block locally.
     function _fork(string memory urlEnv, string memory defaultUrl, string memory blockEnv) internal {
@@ -227,6 +237,8 @@ contract FlashExecutorTest {
             approveToken: address(0),
             approveSpender: address(0),
             approveAmount: 0,
+            useFullBalance: false,
+            amountOffset: 0,
             data: ""
         });
         vm.expectRevert(abi.encodeWithSelector(FlashExecutor.TargetNotAllowed.selector, address(0xDEAD)));
@@ -267,6 +279,8 @@ contract FlashExecutorTest {
             approveToken: address(0),
             approveSpender: address(0),
             approveAmount: 0,
+            useFullBalance: false,
+            amountOffset: 0,
             data: abi.encodeWithSignature("earn(address,uint256)", address(token), 0.5 ether)
         });
 
@@ -300,6 +314,8 @@ contract FlashExecutorTest {
             approveToken: address(0),
             approveSpender: address(0),
             approveAmount: 0,
+            useFullBalance: false,
+            amountOffset: 0,
             data: abi.encodeWithSignature("earn(address,uint256)", address(token), 0.25 ether)
         });
 
@@ -357,6 +373,8 @@ contract FlashExecutorTest {
             approveToken: WETH_ETH,
             approveSpender: SWAP_ROUTER02,
             approveAmount: 1 ether,
+            useFullBalance: false,
+            amountOffset: 0,
             data: abi.encodeWithSelector(
                 ISwapRouter02.exactInputSingle.selector,
                 ISwapRouter02.ExactInputSingleParams({
@@ -376,6 +394,8 @@ contract FlashExecutorTest {
             approveToken: USDC_ETH,
             approveSpender: SWAP_ROUTER02,
             approveAmount: type(uint256).max,
+            useFullBalance: false,
+            amountOffset: 0,
             data: abi.encodeWithSelector(
                 ISwapRouter02.exactOutputSingle.selector,
                 ISwapRouter02.ExactOutputSingleParams({
@@ -417,6 +437,8 @@ contract FlashExecutorTest {
             approveToken: address(0),
             approveSpender: address(0),
             approveAmount: 0,
+            useFullBalance: false,
+            amountOffset: 0,
             data: ""
         });
         vm.expectRevert(abi.encodeWithSelector(FlashExecutor.TargetNotAllowed.selector, address(0xDEAD)));
@@ -526,6 +548,8 @@ contract FlashExecutorTest {
             approveToken: tokenIn,
             approveSpender: router,
             approveAmount: amountIn,
+            useFullBalance: false,
+            amountOffset: 0,
             data: abi.encodeWithSelector(
                 ISwapRouter02.exactInputSingle.selector,
                 ISwapRouter02.ExactInputSingleParams({
@@ -613,5 +637,294 @@ contract FlashExecutorTest {
 
     function testForkBaseThreeLegRouteNoStepFailed() public {
         _runRoute(RouteTest("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK", WETH_BASE, USDC_BASE, USDT_BASE, SWAP_ROUTER02_BASE, QUOTER_V2_BASE, 3));
+    }
+
+    // ---------- Round 8: per-step full-balance sizing (A1) ----------
+    // ExactInputSingle calldata layout (Uniswap SwapRouter02 IV3SwapRouter.sol):
+    //   4-byte selector, then 7 ABI words: tokenIn, tokenOut, fee, recipient, amountIn, amountOutMinimum,
+    //   sqrtPriceLimitX96. amountIn is word index 4 -> byte offset 4 + 4*32 = 132.
+    uint256 internal constant EXACT_INPUT_SINGLE_AMOUNT_OFFSET = 132;
+
+    function _fullBalanceSwapStep(
+        address router,
+        address tokenIn,
+        address tokenOut,
+        uint24 fee,
+        uint256 amountOutMinimum,
+        address executor
+    ) internal pure returns (FlashExecutor.Step memory) {
+        return FlashExecutor.Step({
+            target: router,
+            approveToken: tokenIn,
+            approveSpender: router,
+            approveAmount: 0,
+            useFullBalance: true,
+            amountOffset: EXACT_INPUT_SINGLE_AMOUNT_OFFSET,
+            data: abi.encodeWithSelector(
+                ISwapRouter02.exactInputSingle.selector,
+                ISwapRouter02.ExactInputSingleParams({
+                    tokenIn: tokenIn,
+                    tokenOut: tokenOut,
+                    fee: fee,
+                    recipient: executor,
+                    amountIn: 0, // overwritten by FlashExecutor with balanceOf(executor)
+                    amountOutMinimum: amountOutMinimum,
+                    sqrtPriceLimitX96: 0
+                })
+            )
+        });
+    }
+
+    function _bestQuote(address quoter, address tokenIn, address tokenOut, uint256 amountIn)
+        internal
+        returns (uint256 bestOut, uint24 bestFee)
+    {
+        uint24[4] memory tiers = [uint24(100), uint24(500), uint24(3000), uint24(10000)];
+        for (uint256 i = 0; i < 4; i++) {
+            try IQuoterV2(quoter).quoteExactInputSingle(
+                IQuoterV2.QuoteExactInputSingleParams({
+                    tokenIn: tokenIn, tokenOut: tokenOut, amountIn: amountIn, fee: tiers[i], sqrtPriceLimitX96: 0
+                })
+            ) returns (uint256 out, uint160, uint32, uint256) {
+                if (out > bestOut) { bestOut = out; bestFee = tiers[i]; }
+            } catch {}
+        }
+    }
+
+    /// @dev 2-leg full-balance route for any loan asset on any chain: leg 1 fixed loan amount,
+    ///      leg 2 spends the exact balance leg 1 delivered (no minOut haircut). Asserts no StepFailed
+    ///      and that the owner receives the swept result.
+    function _runFullBalanceTwoLeg(RouteTest memory r, address asset, uint256 loanAmount, address lender, FlashExecutor.LenderKind kind) internal {
+        _fork(r.urlEnv, r.defaultUrl, r.blockEnv);
+        address[] memory allow = new address[](1);
+        allow[0] = r.router;
+        FlashExecutor ex = new FlashExecutor(allow);
+        _fundToken(asset, address(ex), loanAmount / 50);
+
+        FlashExecutor.Step[] memory steps = _fullBalanceSteps(r, asset, loanAmount, address(ex));
+        uint256 ownerBefore = IERC20(asset).balanceOf(address(this));
+        ex.run(lender, kind, asset, loanAmount, steps, 0);
+        require(IERC20(asset).balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        require(IERC20(r.weth).balanceOf(address(ex)) < 10_000 && IERC20(r.usdc).balanceOf(address(ex)) < 10_000, "unexpected intermediate dust after full-balance leg");
+        require(IERC20(asset).balanceOf(address(this)) > ownerBefore, "buffer must be swept back to owner");
+    }
+
+    function _fullBalanceSteps(RouteTest memory r, address asset, uint256 loanAmount, address executor)
+        internal
+        returns (FlashExecutor.Step[] memory steps)
+    {
+        // Pair the loan asset with WETH (for a stable loan) or with USDC (for a WETH loan).
+        address mid = (asset == r.weth) ? r.usdc : r.weth;
+        (uint256 q1, uint24 fee1) = _bestQuote(r.quoter, asset, mid, loanAmount);
+        require(q1 > 0, "no quote leg1");
+        (uint256 q2, uint24 fee2) = _bestQuote(r.quoter, mid, asset, q1);
+        require(q2 > 0, "no quote leg2");
+        steps = new FlashExecutor.Step[](2);
+        steps[0] = _swapStep(r.router, asset, mid, fee1, loanAmount, _minOut(q1), executor);
+        steps[1] = _fullBalanceSwapStep(r.router, mid, asset, fee2, _minOut(q2), executor);
+    }
+
+    function _fundToken(address token, address to, uint256 amount) internal {
+        if (token == WETH_ETH || token == WETH_BASE || token == WETH_ARB) {
+            _fundWethByDeposit(token, to, amount);
+            return;
+        }
+        // Pull from a live holder on the fork (Balancer Vault holds the loan asset), then transfer.
+        // Low-level call: USDT transfer returns no data (non-standard ABI).
+        address whale = BALANCER_V2;
+        vm.prank(whale);
+        (bool ok, bytes memory ret) = token.call(abi.encodeWithSelector(IERC20.transfer.selector, to, amount));
+        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "whale transfer failed");
+    }
+
+    function testForkEthFullBalanceTwoLegWeth() public {
+        _runFullBalanceTwoLeg(RouteTest("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK", WETH_ETH, USDC_ETH, USDT_ETH, SWAP_ROUTER02, QUOTER_V2_ETH, 2), WETH_ETH, 1 ether, BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2);
+    }
+
+    function testForkBaseFullBalanceTwoLegWeth() public {
+        _runFullBalanceTwoLeg(RouteTest("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK", WETH_BASE, USDC_BASE, USDT_BASE, SWAP_ROUTER02_BASE, QUOTER_V2_BASE, 2), WETH_BASE, 0.5 ether, BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2);
+    }
+
+    function testForkArbFullBalanceTwoLegWeth() public {
+        _runFullBalanceTwoLeg(RouteTest("ARB_RPC_URL", "https://arb1.arbitrum.io/rpc", "ARB_FORK_BLOCK", WETH_ARB, USDC_ARB, USDT_ARB, SWAP_ROUTER02, QUOTER_V2_ARB, 2), WETH_ARB, 0.5 ether, BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2);
+    }
+
+    function _runFullBalanceUsdt(RouteTest memory r) internal {
+        _fork(r.urlEnv, r.defaultUrl, r.blockEnv);
+        address[] memory allow = new address[](1);
+        allow[0] = r.router;
+        FlashExecutor ex = new FlashExecutor(allow);
+        _fundToken(r.usdt, address(ex), 2e6);
+        (uint256 q1, uint24 fee1) = _bestQuote(r.quoter, r.usdt, r.weth, 100e6);
+        require(q1 > 0, "no USDT leg1");
+        (uint256 q2, uint24 fee2) = _bestQuote(r.quoter, r.weth, r.usdt, q1);
+        require(q2 > 0, "no USDT leg2");
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](2);
+        steps[0] = _swapStep(r.router, r.usdt, r.weth, fee1, 100e6, _minOut(q1), address(ex));
+        steps[1] = _fullBalanceSwapStep(r.router, r.weth, r.usdt, fee2, _minOut(q2), address(ex));
+        uint256 before = IERC20(r.usdt).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, r.usdt, 100e6, steps, 0);
+        require(IERC20(r.usdt).balanceOf(address(ex)) == 0, "USDT executor not empty");
+        require(IERC20(r.usdt).balanceOf(address(this)) > before, "USDT buffer not swept");
+    }
+
+    function testForkEthFullBalanceMultiAssetLoans() public {
+        _runFullBalanceTwoLeg(RouteTest("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK", WETH_ETH, USDC_ETH, USDT_ETH, SWAP_ROUTER02, QUOTER_V2_ETH, 2), USDC_ETH, 100e6, BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2);
+        _runFullBalanceUsdt(RouteTest("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK", WETH_ETH, USDC_ETH, USDT_ETH, SWAP_ROUTER02, QUOTER_V2_ETH, 2));
+    }
+
+    function testForkBaseFullBalanceMultiAssetLoanUsdc() public {
+        _runFullBalanceTwoLeg(RouteTest("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK", WETH_BASE, USDC_BASE, USDT_BASE, SWAP_ROUTER02_BASE, QUOTER_V2_BASE, 2), USDC_BASE, 100e6, BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2);
+    }
+
+    function testForkArbFullBalanceMultiAssetLoans() public {
+        _runFullBalanceTwoLeg(RouteTest("ARB_RPC_URL", "https://arb1.arbitrum.io/rpc", "ARB_FORK_BLOCK", WETH_ARB, USDC_ARB, USDT_ARB, SWAP_ROUTER02, QUOTER_V2_ARB, 2), USDC_ARB, 100e6, BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2);
+        _runFullBalanceUsdt(RouteTest("ARB_RPC_URL", "https://arb1.arbitrum.io/rpc", "ARB_FORK_BLOCK", WETH_ARB, USDC_ARB, USDT_ARB, SWAP_ROUTER02, QUOTER_V2_ARB, 2));
+    }
+
+    /// @dev 3-leg full-balance route: WETH -> USDC (fixed), USDC -> USDT (full balance),
+    ///      USDT -> WETH (full balance). Asserts no StepFailed and no intermediate dust.
+    function _runFullBalanceThreeLeg(RouteTest memory r) internal {
+        _fork(r.urlEnv, r.defaultUrl, r.blockEnv);
+        address[] memory allow = new address[](1);
+        allow[0] = r.router;
+        FlashExecutor ex = new FlashExecutor(allow);
+        _fundWethByDeposit(r.weth, address(ex), 0.05 ether);
+        (uint256 q1, uint24 fee1) = _bestQuote(r.quoter, r.weth, r.usdc, 1 ether);
+        require(q1 > 0, "no tri leg1");
+        (uint256 q2, uint24 fee2) = _bestQuote(r.quoter, r.usdc, r.usdt, q1);
+        require(q2 > 0, "no tri leg2");
+        (uint256 q3, uint24 fee3) = _bestQuote(r.quoter, r.usdt, r.weth, q2);
+        require(q3 > 0, "no tri leg3");
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](3);
+        steps[0] = _swapStep(r.router, r.weth, r.usdc, fee1, 1 ether, _minOut(q1), address(ex));
+        steps[1] = _fullBalanceSwapStep(r.router, r.usdc, r.usdt, fee2, _minOut(q2), address(ex));
+        steps[2] = _fullBalanceSwapStep(r.router, r.usdt, r.weth, fee3, _minOut(q3), address(ex));
+        uint256 before = IERC20(r.weth).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, r.weth, 1 ether, steps, 0);
+        require(IERC20(r.weth).balanceOf(address(ex)) == 0, "tri executor not empty");
+        require(IERC20(r.usdc).balanceOf(address(ex)) < 10_000 && IERC20(r.usdt).balanceOf(address(ex)) < 10_000, "unexpected tri dust");
+        require(IERC20(r.weth).balanceOf(address(this)) > before, "tri buffer not swept");
+    }
+
+    function testForkEthFullBalanceThreeLeg() public {
+        _runFullBalanceThreeLeg(RouteTest("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK", WETH_ETH, USDC_ETH, USDT_ETH, SWAP_ROUTER02, QUOTER_V2_ETH, 3));
+    }
+
+    function testForkBaseFullBalanceThreeLeg() public {
+        _runFullBalanceThreeLeg(RouteTest("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK", WETH_BASE, USDC_BASE, USDT_BASE, SWAP_ROUTER02_BASE, QUOTER_V2_BASE, 3));
+    }
+
+    function testForkArbFullBalanceThreeLeg() public {
+        _runFullBalanceThreeLeg(RouteTest("ARB_RPC_URL", "https://arb1.arbitrum.io/rpc", "ARB_FORK_BLOCK", WETH_ARB, USDC_ARB, USDT_ARB, SWAP_ROUTER02, QUOTER_V2_ARB, 3));
+    }
+
+    /// @dev Leg 1 deliberately delivers LESS than its quote (price moved by a trade between quote and
+    ///      run; minOut still satisfied). The full-balance leg 2 spends exactly what arrived, so no
+    ///      StepFailed and the route completes.
+    function testForkEthFullBalanceLeg1DeliversLessThanQuoted() public {
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
+        address[] memory allow = new address[](1);
+        allow[0] = SWAP_ROUTER02;
+        FlashExecutor ex = new FlashExecutor(allow);
+        _fundWethByDeposit(WETH_ETH, address(ex), 0.05 ether);
+        (uint256 q1, uint24 fee1) = _bestQuote(QUOTER_V2_ETH, WETH_ETH, USDC_ETH, 1 ether);
+        (uint256 q2, uint24 fee2) = _bestQuote(QUOTER_V2_ETH, USDC_ETH, WETH_ETH, q1);
+        require(q1 > 0 && q2 > 0, "quotes missing");
+
+        // Move the pool price before the run: sell 2 WETH into the same pool from the owner account.
+        _fundWethByDeposit(WETH_ETH, address(this), 2 ether);
+        IERC20(WETH_ETH).approve(SWAP_ROUTER02, 2 ether);
+        ISwapRouter02(SWAP_ROUTER02).exactInputSingle(
+            ISwapRouter02.ExactInputSingleParams({
+                tokenIn: WETH_ETH, tokenOut: USDC_ETH, fee: fee1, recipient: address(this),
+                amountIn: 2 ether, amountOutMinimum: 0, sqrtPriceLimitX96: 0
+            })
+        );
+        // With 10% slack on leg 1's minimum, leg 1 now delivers clearly less than the original quote
+        // (q1) but still fills. Leg 2 is a fixed-amount leg that would revert if sized on q1;
+        // the full-balance leg spends the real balance instead.
+        uint256 min1 = (q1 * 90) / 100;
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](2);
+        steps[0] = _swapStep(SWAP_ROUTER02, WETH_ETH, USDC_ETH, fee1, 1 ether, min1, address(ex));
+        steps[1] = _fullBalanceSwapStep(SWAP_ROUTER02, USDC_ETH, WETH_ETH, fee2, (q2 * 80) / 100, address(ex));
+        uint256 before = IERC20(WETH_ETH).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ETH, 1 ether, steps, 0);
+        require(IERC20(WETH_ETH).balanceOf(address(ex)) == 0, "executor not empty");
+        require(IERC20(USDC_ETH).balanceOf(address(ex)) < 10_000, "full balance leg must not leave USDC dust");
+        require(IERC20(WETH_ETH).balanceOf(address(this)) > before, "buffer not swept");
+    }
+
+    /// @dev exactInput full-balance offset test: SwapRouter02 exactInput amountIn word index 2 -> offset 68.
+    function testForkEthFullBalanceExactInputOffset() public {
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
+        address[] memory allow = new address[](1);
+        allow[0] = SWAP_ROUTER02;
+        FlashExecutor ex = new FlashExecutor(allow);
+        _fundWethByDeposit(WETH_ETH, address(ex), 0.05 ether);
+        (uint256 q1, uint24 fee1) = _bestQuote(QUOTER_V2_ETH, WETH_ETH, USDC_ETH, 1 ether);
+        (uint256 q2, ) = _bestQuote(QUOTER_V2_ETH, USDC_ETH, WETH_ETH, q1);
+        require(q1 > 0 && q2 > 0, "quotes missing");
+        bytes memory path = abi.encodePacked(USDC_ETH, uint24(fee1), WETH_ETH);
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](2);
+        steps[0] = _swapStep(SWAP_ROUTER02, WETH_ETH, USDC_ETH, fee1, 1 ether, _minOut(q1), address(ex));
+        steps[1] = FlashExecutor.Step({
+            target: SWAP_ROUTER02,
+            approveToken: USDC_ETH,
+            approveSpender: SWAP_ROUTER02,
+            approveAmount: 0,
+            useFullBalance: true,
+            // exactInput((bytes,address,uint256,uint256)): selector + [tuple offset, path offset,
+            // recipient, amountIn, amountOutMinimum, path]. amountIn = 4 + 3*32 = 100.
+            amountOffset: 100,
+            data: abi.encodeWithSelector(
+                ISwapRouter02.exactInput.selector,
+                ISwapRouter02.ExactInputParams({
+                    path: path,
+                    recipient: address(ex),
+                    amountIn: uint256(0),
+                    amountOutMinimum: _minOut(q2)
+                })
+            )
+        });
+        uint256 before = IERC20(WETH_ETH).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, WETH_ETH, 1 ether, steps, 0);
+        require(IERC20(USDC_ETH).balanceOf(address(ex)) < 10_000, "exactInput full balance left USDC dust");
+        require(IERC20(WETH_ETH).balanceOf(address(this)) > before, "buffer not swept");
+    }
+
+    // ---------- Round 8 local unit tests for the full-balance flag ----------
+    function testLocalFullBalanceValidatesOffsetAndBalance() public {
+        MockERC20 token = new MockERC20();
+        MockAavePool pool = new MockAavePool();
+        token.mint(address(pool), 100 ether);
+        address[] memory allow = new address[](1);
+        allow[0] = address(this);
+        FlashExecutor ex = new FlashExecutor(allow);
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](1);
+        steps[0] = FlashExecutor.Step({
+            target: address(this),
+            approveToken: address(token),
+            approveSpender: address(this),
+            approveAmount: 0,
+            useFullBalance: true,
+            amountOffset: 4,
+            data: abi.encodeWithSignature("swap(uint256)", uint256(0))
+        });
+        // Offset 4 + 32 > 36-byte calldata? data is 4 + 32 = 36 bytes, so valid range; use 8 to be out of range.
+        steps[0].amountOffset = 8;
+        vm.expectRevert(FlashExecutor.InvalidAmountOffset.selector);
+        ex.run(address(pool), FlashExecutor.LenderKind.AAVE_V3, address(token), 10 ether, steps, 0);
+
+        steps[0].amountOffset = 4;
+        // Zero balance case: a token the executor has none of.
+        MockERC20 other = new MockERC20();
+        steps[0].approveToken = address(other);
+        vm.expectRevert(FlashExecutor.ZeroBalance.selector);
+        ex.run(address(pool), FlashExecutor.LenderKind.AAVE_V3, address(token), 10 ether, steps, 0);
+    }
+
+    function swap(uint256 amountIn) external pure returns (uint256) {
+        return amountIn;
     }
 }

@@ -53,14 +53,20 @@ class FlashExecutionEngine(
         val tokenOutDecimals: Int,
         val amountIn: BigInteger,
         val minOut: BigInteger,
-        val fetchedAtMs: Long
+        val fetchedAtMs: Long,
+        /** A1 v2: executor patches amountIn from balanceOf(this) at [amountOffset]. */
+        val useFullBalance: Boolean = false,
+        val amountOffset: Int = 0
     )
 
     private data class QuoteBuild(
         val legs: List<BuiltLeg>,
         val finalOutHuman: Double,
+        val finalOutRaw: BigInteger,
         val dustLossUsd: Double,
-        val oldestQuoteAtMs: Long
+        val oldestQuoteAtMs: Long,
+        val quoteMs: Long = 0L,
+        val buildMs: Long = 0L
     )
 
     private fun swapRouter02(chainId: String): String = when (chainId) {
@@ -87,7 +93,8 @@ class FlashExecutionEngine(
         tokenOutDec: Int,
         amountIn: BigInteger,
         slippageBps: Int,
-        executor: String
+        executor: String,
+        useFullBalance: Boolean = false
     ): BuiltLeg {
         val fetchedAt = clock()
         val q = when (sourceId) {
@@ -122,59 +129,110 @@ class FlashExecutionEngine(
             "uni" -> {
                 val router = swapRouter02(chain.id)
                 require(router.isNotBlank()) { "Uniswap SwapRouter02 is not verified on ${chain.name}" }
-                val data = UniswapV3.exactInputSingleData(tokenIn, tokenOut, q.feeTier, executor, amountIn, minOut)
+                // A1 full-balance leg: amountIn word is overwritten by FlashExecutor from
+                // balanceOf(this); the placeholder is zero. Offset 132 (verified, see UniswapV3).
+                val data = UniswapV3.exactInputSingleData(
+                    tokenIn, tokenOut, q.feeTier, executor,
+                    if (useFullBalance) BigInteger.ZERO else amountIn, minOut
+                )
                 AggregatedSwapTx("Uniswap v3", router, data, BigInteger.ZERO, router)
             }
             else -> error("No builder for $sourceId")
         }
-        return BuiltLeg(q, tx, tokenIn, tokenInDec, tokenOut, tokenOutDec, amountIn, minOut, fetchedAt)
+        val full = useFullBalance && sourceId == "uni"
+        return BuiltLeg(
+            q, tx, tokenIn, tokenInDec, tokenOut, tokenOutDec, amountIn, minOut, fetchedAt,
+            useFullBalance = full,
+            amountOffset = if (full) UniswapV3.EXACT_INPUT_SINGLE_AMOUNT_OFFSET else 0
+        )
+    }
+
+    /** USD price of a route token: stables are $1, wrapped native/ETH uses the live native USD price. */
+    private fun tokenUsd(symbol: String, nativePriceUsd: Double): Double = when (symbol.uppercase(Locale.US)) {
+        "USDC", "USDT", "DAI", "GHO", "USDG" -> 1.0
+        else -> nativePriceUsd
     }
 
     private fun human(raw: BigInteger, decimals: Int): Double =
         raw.toBigDecimal().divide(BigDecimal.TEN.pow(decimals), MathContext.DECIMAL64).toDouble()
 
-    /** A2: every next leg is sized on the previous leg's minOut; dust on intermediate legs is valued. */
+    /**
+     * A1/A2/A3: fresh quotes + executor steps sized exactly the way the contract runs them.
+     * - If a leg is Uniswap V3 (verified amountIn offset), it spends the FULL balance the previous
+     *   leg delivered: useFullBalance = true and the previous intermediate carries no dust.
+     * - Every other source keeps Option 1: sized on the previous leg's minOut, with real dust
+     *   valued at the intermediate token's own USD price.
+     * Per-leg sources come from the scanner (legSourceIds), so mixed DEX routes run in one tx.
+     */
     private suspend fun buildFreshQuotes(opportunity: ScanOpportunity, ctx: ExecutionContext, registry: List<TokenSpec>): QuoteBuild {
+        val t0 = clock()
         val chain = ctx.chain
         val s = ctx.slippageBps
+        val nativeUsd = ctx.priceInUsd
         val legs = mutableListOf<BuiltLeg>()
         var dust = 0.0
+        val sourceIds: List<String>
+        val specs: List<TokenSpec>
         if (opportunity.routeKind == RouteKind.TRIANGULAR) {
-            val sourceId = opportunity.buySourceId.ifBlank { sourceIdFor(opportunity.source) }
+            val fallback = opportunity.buySourceId.ifBlank { sourceIdFor(opportunity.source) }
+            sourceIds = opportunity.legSourceIds.takeIf { it.size == 3 } ?: List(3) { fallback }
             val syms = listOf(opportunity.tokenInSymbol) + opportunity.legs.map { it.toSymbol }
             require(syms.size == 4) { "Triangular route needs 3 legs" }
-            val specs = syms.map { sym -> registry.firstOrNull { it.symbol == sym } ?: error("Unknown token $sym") }
-            var amount = opportunity.amountInRaw.toBigInteger()
-            for (i in 0 until 3) {
-                val leg = freshQuote(sourceId, chain, ctx.rpcUrl, specs[i].address, specs[i].decimals, specs[i + 1].address, specs[i + 1].decimals, amount, s, ctx.executorAddress)
-                legs += leg
-                // Intermediate output dust stays in the executor (stablecoins ~ $1).
-                if (i < 2) dust += (leg.quote.amountOutHuman - human(leg.minOut, specs[i + 1].decimals)) * 1.0
-                amount = leg.minOut
-            }
+            specs = syms.map { sym -> registry.firstOrNull { it.symbol == sym } ?: error("Unknown token $sym") }
         } else {
             val buySrc = opportunity.buySourceId.ifBlank { sourceIdFor(opportunity.source.substringBefore(" + ")) }
             val sellSrc = opportunity.sellSourceId.ifBlank { buySrc }
-            val amount = opportunity.amountInRaw.toBigInteger()
-            val buy = freshQuote(buySrc, chain, ctx.rpcUrl, opportunity.tokenInAddress, opportunity.tokenInDecimals, opportunity.tokenOutAddress, opportunity.tokenOutDecimals, amount, s, ctx.executorAddress)
-            legs += buy
-            dust += (buy.quote.amountOutHuman - human(buy.minOut, opportunity.tokenOutDecimals)) * 1.0
-            val sell = freshQuote(sellSrc, chain, ctx.rpcUrl, opportunity.tokenOutAddress, opportunity.tokenOutDecimals, opportunity.tokenInAddress, opportunity.tokenInDecimals, buy.minOut, s, ctx.executorAddress)
-            legs += sell
+            sourceIds = opportunity.legSourceIds.takeIf { it.size == 2 } ?: listOf(buySrc, sellSrc)
+            specs = listOf(
+                registry.firstOrNull { it.symbol == opportunity.tokenInSymbol } ?: error("Unknown token ${opportunity.tokenInSymbol}"),
+                registry.firstOrNull { it.symbol == opportunity.tokenOutSymbol } ?: error("Unknown token ${opportunity.tokenOutSymbol}"),
+                registry.firstOrNull { it.symbol == opportunity.tokenInSymbol } ?: error("Unknown token ${opportunity.tokenInSymbol}")
+            )
+        }
+        var amount = opportunity.amountInRaw.toBigInteger()
+        for (i in sourceIds.indices) {
+            val src = sourceIds[i]
+            val full = i > 0 && ExecutionMath.supportsFullBalance(src)
+            val leg = freshQuote(
+                src, chain, ctx.rpcUrl,
+                specs[i].address, specs[i].decimals,
+                specs[i + 1].address, specs[i + 1].decimals,
+                amount, s, ctx.executorAddress, useFullBalance = full
+            )
+            legs += leg
+            if (i < sourceIds.lastIndex) {
+                val nextFull = ExecutionMath.supportsFullBalance(sourceIds[i + 1])
+                if (!nextFull) {
+                    dust += (leg.quote.amountOutHuman - human(leg.minOut, specs[i + 1].decimals)) *
+                        tokenUsd(specs[i + 1].symbol, nativeUsd)
+                }
+                amount = if (nextFull) leg.quote.amountOutRaw else leg.minOut
+            }
         }
         val last = legs.last()
-        val finalOut = if (last.tokenOutDecimals == opportunity.tokenInDecimals && last.tokenOut.equals(opportunity.tokenInAddress, true)) {
-            last.quote.amountOutHuman
-        } else human(last.minOut, last.tokenOutDecimals)
-        return QuoteBuild(legs, finalOut, dust, legs.minOf { it.fetchedAtMs })
+        val finalOutHuman = human(last.quote.amountOutRaw, last.tokenOutDecimals)
+        val grouped = legs.groupBy { it.fetchedAtMs }
+        val quoteMs = (grouped.values.maxOfOrNull { g -> g.maxByOrNull { it.quote.amountOutRaw }!!.fetchedAtMs } ?: t0) - t0
+        val built = clock()
+        return QuoteBuild(
+            legs = legs,
+            finalOutHuman = finalOutHuman,
+            finalOutRaw = last.quote.amountOutRaw,
+            dustLossUsd = dust,
+            oldestQuoteAtMs = legs.minOf { it.fetchedAtMs },
+            quoteMs = quoteMs.coerceAtLeast(0L),
+            buildMs = (built - t0).coerceAtLeast(0L)
+        )
     }
 
     private fun stepFor(leg: BuiltLeg): FlashAbi.ExecutorStep = FlashAbi.ExecutorStep(
         target = leg.tx.toRouter,
         approveToken = leg.tokenIn,
         approveSpender = leg.tx.approvalSpender,
-        approveAmount = leg.amountIn,
-        dataHex = leg.tx.dataHex
+        approveAmount = if (leg.useFullBalance) BigInteger.ZERO else leg.amountIn,
+        dataHex = leg.tx.dataHex,
+        useFullBalance = leg.useFullBalance,
+        amountOffset = leg.amountOffset
     )
 
     /** A3: exact L1 data fee from verified predeploys (Base GasPriceOracle, Arbitrum NodeInterface). */
@@ -209,11 +267,52 @@ class FlashExecutionEngine(
         val netUsd: Double? = null,
         val gasUnits: Long? = null,
         val calldataBytes: Int = 0,
-        val raw: String = ""
+        val raw: String = "",
+        val calldata: String = "",
+        val expectedNetUsd: Double? = null,
+        val quoteMs: Long = 0L,
+        val buildMs: Long = 0L,
+        val simMs: Long = 0L,
+        val finalOutHuman: Double = 0.0
     )
 
+    /** Build the exact FlashExecutor.run calldata for a scanned opportunity (fresh quotes, A1 sizing,
+     *  minProfit guard). Shared by the live-scan proof and the fork execution proof. */
+    suspend fun buildExecutorCall(
+        opportunity: ScanOpportunity,
+        chain: ChainSpec,
+        rpcUrl: String,
+        nativePriceUsd: Double,
+        executor: String,
+        from: String,
+        slippageBps: Int
+    ): Result<Pair<FlashAbi.LenderKind, String>> = runCatching {
+        val ctx = ExecutionContext(
+            walletAddress = from, privateKeyHex = "", executorAddress = executor, chain = chain,
+            rpcUrl = rpcUrl, sendRpcUrl = rpcUrl, slippageBps = slippageBps, minNetUsd = 0.0,
+            priceInUsd = nativePriceUsd, isAuto = true
+        )
+        val registry = ChainRegistry.tokensForChain(chain.id)
+        val lender = ChainRegistry.lenderById(chain.id, opportunity.lenderId)
+            ?: ChainRegistry.lendersForChain(chain.id).firstOrNull { it.verified && it.feeBps != null }
+            ?: error("no lender")
+        val kind = when {
+            lender.name.contains("Balancer", true) -> FlashAbi.LenderKind.BALANCER_V2
+            lender.name.contains("Morpho", true) -> FlashAbi.LenderKind.MORPHO_BLUE
+            else -> FlashAbi.LenderKind.AAVE_V3
+        }
+        val feeBps = opportunity.loanFeeBps ?: lender.feeBps ?: 0
+        val amountInRaw = opportunity.amountInRaw.toBigInteger()
+        val amountInHuman = LoanSizing.rawToHuman(amountInRaw, opportunity.tokenInDecimals)
+        val build = buildFreshQuotes(opportunity, ctx, registry)
+        val minProfitRaw = ExecutionMath.contractMinProfitRaw(build.finalOutHuman, amountInHuman, feeBps, opportunity.tokenInDecimals)
+        val steps = build.legs.map { stepFor(it) }
+        val calldata = FlashAbi.executorRun(lender.address, kind, opportunity.tokenInAddress, amountInRaw, steps, minProfitRaw)
+        kind to calldata
+    }
+
     /**
-     * Runs the same B1 quote -> A2 calldata -> eth_call simulation as execute(), but never signs
+     * Runs the same B1 quote -> A1/A2 calldata -> eth_call simulation as execute(), but never signs
      * or sends. Used by the live scan proof to simulate every green deal with an eth_call.
      * [stateOverride] lets the proof place the executor runtime at [executor] with its
      * allowedTargets set (JSON-RPC eth_call state override), so no live deployment is needed.
@@ -260,13 +359,16 @@ class FlashExecutionEngine(
         val minProfitRaw = ExecutionMath.contractMinProfitRaw(build.finalOutHuman, amountInHuman, feeBps, opportunity.tokenInDecimals)
         val steps = build.legs.map { stepFor(it) }
         val calldata = FlashAbi.executorRun(lender.address, kind, opportunity.tokenInAddress, amountInRaw, steps, minProfitRaw)
+        val tokenPrice = tokenUsd(opportunity.tokenInSymbol, nativePriceUsd)
         val gasUsd = ExecutionMath.gasUsd(320_000L, BigInteger.valueOf(1_000_000_000L), nativePriceUsd)
-        val net = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, nativePriceUsd, feeBps, gasUsd, build.dustLossUsd)
+        val net = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenPrice, feeBps, gasUsd, build.dustLossUsd)
+        val simStart = clock()
         val call = evmRpc.ethCall(rpcUrl, executor, calldata, from = from, gasLimit = 25_000_000L, stateOverride = stateOverride)
+        val simMs = clock() - simStart
         return if (call.isSuccess) {
-            SimResult(true, "ok", net, 320_000L, (calldata.length - 2) / 2, call.getOrDefault(""))
+            SimResult(true, "ok", net, 320_000L, (calldata.length - 2) / 2, call.getOrDefault(""), calldata, net, build.quoteMs, build.buildMs, simMs, build.finalOutHuman)
         } else {
-            SimResult(false, call.exceptionOrNull()?.message?.take(200) ?: "Simulation reverted", net, 320_000L, (calldata.length - 2) / 2)
+            SimResult(false, call.exceptionOrNull()?.message?.take(200) ?: "Simulation reverted", net, 320_000L, (calldata.length - 2) / 2, "", calldata, net, build.quoteMs, build.buildMs, simMs, build.finalOutHuman)
         }
     }
 
@@ -294,6 +396,11 @@ class FlashExecutionEngine(
         val amountInRaw = opportunity.amountInRaw.toBigInteger()
         val amountInHuman = LoanSizing.rawToHuman(amountInRaw, opportunity.tokenInDecimals)
         val minNetUsd = ctx.minNetUsd
+        val tExecuteStart = clock()
+        var tQuoteBuild = tExecuteStart
+        var tSimulated = tExecuteStart
+        var tSigned = tExecuteStart
+        var tSent = tExecuteStart
 
         var lastRevert = ""
         // B1: if simulation fails, retry steps 1-4 once with a fresh quote, then give up.
@@ -309,6 +416,7 @@ class FlashExecutionEngine(
                 lastRevert = "Quote older than 3 s"
                 if (attempt == 0) continue else break
             }
+            tQuoteBuild = clock()
             // 3. Fees + net (gas model for the pre-check; exact gas after estimate).
             val fees: Eip1559Fees = evmRpc.getEip1559Fees(ctx.rpcUrl).getOrElse {
                 val gp = evmRpc.getGasPrice(ctx.rpcUrl).getOrElse {
@@ -325,13 +433,15 @@ class FlashExecutionEngine(
             }
             // A3: gas is always priced with the live native-token USD price (ETH), never tokenIn.
             val nativePriceUsd = ctx.priceInUsd
+            // A2: net math uses the loan token's own USD price; gas uses the native-token price.
+            val tokenInPriceUsd = tokenUsd(opportunity.tokenInSymbol, nativePriceUsd)
             val preGasUsd = ExecutionMath.gasUsd(modelGasUnits, effectivePrice, nativePriceUsd)
-            val preNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, nativePriceUsd, feeBps, preGasUsd, build.dustLossUsd)
+            val preNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenInPriceUsd, feeBps, preGasUsd, build.dustLossUsd)
             if (!preNetUsd.isFinite() || preNetUsd <= minNetUsd) {
                 phase(ExecPhase.SKIPPED, "Skipped (below min net)")
                 return ExecOutcome(
                     false, true, "below min",
-                    message = "Fresh net ${ScanSizesFormat.usd(preNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} (loan ${ScanSizesFormat.usd(amountInHuman * nativePriceUsd)})",
+                    message = "Fresh net ${ScanSizesFormat.usd(preNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} (loan ${ScanSizesFormat.usd(amountInHuman * tokenInPriceUsd)})",
                     expectedNetUsd = preNetUsd
                 )
             }
@@ -359,7 +469,7 @@ class FlashExecutionEngine(
             val l1Fee = l1FeeWei(chain, ctx.rpcUrl, executor, calldata)
             val gasUnits = gasEstimate.toLong()
             val gasUsd = ExecutionMath.gasUsd(gasUnits, effectivePrice, nativePriceUsd, l1Fee)
-            val freshNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, nativePriceUsd, feeBps, gasUsd, build.dustLossUsd)
+            val freshNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenInPriceUsd, feeBps, gasUsd, build.dustLossUsd)
             if (!freshNetUsd.isFinite() || freshNetUsd <= minNetUsd) {
                 phase(ExecPhase.SKIPPED, "Skipped (below min net)")
                 return ExecOutcome(
@@ -372,6 +482,7 @@ class FlashExecutionEngine(
                 lastRevert = "Quote older than 3 s at send time"
                 if (attempt == 0) continue else break
             }
+            tSimulated = clock()
             val gasLimit = gasEstimate.multiply(BigInteger.valueOf(120)).divide(BigInteger.valueOf(100))
 
             // 6. Nonce, sign with the active wallet key from Keystore, send.
@@ -397,11 +508,13 @@ class FlashExecutionEngine(
                 phase(ExecPhase.SKIPPED, "Skipped (sign failed)")
                 return ExecOutcome(false, true, "failed", message = "Signing failed: ${e.message}", expectedNetUsd = freshNetUsd)
             }
+            tSigned = clock()
             val txHash = evmRpc.sendRawTransaction(ctx.sendRpcUrl, signed).getOrElse { err ->
                 nonceManager.resync(chain.chainId, ctx.walletAddress)
                 phase(ExecPhase.SKIPPED, "Skipped (send failed)")
                 return ExecOutcome(false, true, "failed", message = "Send failed: ${err.message}", expectedNetUsd = freshNetUsd)
             }
+            tSent = clock()
             phase(ExecPhase.SENT, "Sent", txHash)
 
             // 7. Track the receipt (A5 continues in the background if this poll times out).
@@ -441,11 +554,20 @@ class FlashExecutionEngine(
             }
             val realizedUsd: Double? = if (realizedTokensRaw.signum() > 0) {
                 val tokens = LoanSizing.rawToHuman(realizedTokensRaw, opportunity.tokenInDecimals)
-                tokens * nativePriceUsd - gasPaidUsd
+                tokens * tokenInPriceUsd - gasPaidUsd
             } else null
             val label = if (realizedUsd != null) "Landed ${if (realizedUsd >= 0) "+" else ""}${ScanSizesFormat.usd(realizedUsd)} ✓" else "Landed ✓"
             phase(ExecPhase.DONE, label, txHash, realizedUsd)
-            return ExecOutcome(true, false, "done", txHash, explorer, realizedUsd, gasPaidUsd, "Confirmed", expectedNetUsd = freshNetUsd)
+            val tReceipt = clock()
+            val timings = linkedMapOf(
+                "quote_build" to (tQuoteBuild - tExecuteStart).coerceAtLeast(0L),
+                "simulate" to (tSimulated - tQuoteBuild).coerceAtLeast(0L),
+                "sign" to (tSigned - tSimulated).coerceAtLeast(0L),
+                "send" to (tSent - tSigned).coerceAtLeast(0L),
+                "receipt" to (tReceipt - tSent).coerceAtLeast(0L),
+                "quote_to_sent" to (tSent - tExecuteStart).coerceAtLeast(0L)
+            )
+            return ExecOutcome(true, false, "done", txHash, explorer, realizedUsd, gasPaidUsd, "Confirmed", expectedNetUsd = freshNetUsd, stageTimingsMs = timings)
         }
         // Simulation/re-quote failed on both attempts: give up on this deal for this block.
         val reason = lastRevert.ifBlank { "Simulation reverted" }

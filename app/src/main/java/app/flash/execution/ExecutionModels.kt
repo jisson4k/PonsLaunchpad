@@ -38,5 +38,7 @@ data class ExecOutcome(
     val realizedNetUsd: Double? = null,
     val gasPaidUsd: Double = 0.0,
     val message: String = "",
-    val expectedNetUsd: Double? = null
+    val expectedNetUsd: Double? = null,
+    /** A5: measured milliseconds per pipeline stage (quote_build, simulate, sign, send, receipt, quote_to_sent). */
+    val stageTimingsMs: Map<String, Long> = emptyMap()
 )

@@ -128,6 +128,8 @@ data class FlashUiState(
     val dailyGasSpentUsd: Double = 0.0,
     /** A1: per-chain rediscovery status, e.g. "Executor found on-chain". */
     val executorDiscovery: Map<String, String> = emptyMap(),
+    /** B4: on-chain executor version per chain (2 = full-balance build, 1 = older/legacy). */
+    val executorVersionByChain: Map<String, Int> = emptyMap(),
     /** A1: routers not yet allowlisted on the owner's executor, per chain. */
     val missingRoutersByChain: Map<String, List<String>> = emptyMap(),
     val networkOffline: Boolean = false,
@@ -623,7 +625,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val wallet = s.activeWallet ?: return
         if (offlineMode) return
         val runtimeHash = loadRuntimeCodeHashHex() ?: return
-        val chains = ChainRegistry.CHAINS.filter { it.id in s.settings.enabledChainIds }
+        // B3: discover on ALL supported chains, in parallel, not only the enabled ones.
+        val chains = ChainRegistry.CHAINS.filter { it.family == app.flash.data.ChainFamily.EVM && it.id != "rh" }
         if (chains.isEmpty()) return
         launchSafe {
             val results = supervisorScope {
@@ -646,15 +649,19 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             val discovery = _uiState.value.executorDiscovery.toMutableMap()
             val missing = _uiState.value.missingRoutersByChain.toMutableMap()
             val executors = _uiState.value.executorsByChain.toMutableMap()
+            val versions = _uiState.value.executorVersionByChain.toMutableMap()
             results.forEach { r ->
                 discovery[r.chainId] = r.note
                 if (r.foundAddress != null) {
                     executors["${wallet.id}_${r.chainId}"] = r.foundAddress
+                    versions[r.chainId] = r.version
+                } else {
+                    versions.remove(r.chainId)
                 }
                 if (r.missingTargets.isNotEmpty()) missing[r.chainId] = r.missingTargets else missing.remove(r.chainId)
             }
             prefs.saveExecutors(executors)
-            _uiState.update { it.copy(executorDiscovery = discovery, missingRoutersByChain = missing, executorsByChain = executors) }
+            _uiState.update { it.copy(executorDiscovery = discovery, missingRoutersByChain = missing, executorsByChain = executors, executorVersionByChain = versions) }
             updateArmedChains()
             updateForegroundService()
         }
@@ -1037,7 +1044,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deployFlashExecutor(chainId: String) {
+    fun deployFlashExecutor(chainId: String, skipDiscoveryCheck: Boolean = false) {
         val wallet = _uiState.value.activeWallet ?: return
         val chain = ChainRegistry.chainById(chainId)
         val bytecode = loadVerifiedExecutorBytecodeHex()
@@ -1062,6 +1069,31 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
         launchSafe {
             runCatching {
+                // B5: before any deploy, run discovery; block the deploy if a valid executor already exists.
+                if (!skipDiscoveryCheck) {
+                    val runtimeHash = loadRuntimeCodeHashHex()
+                    if (runtimeHash != null) {
+                        val existing = runCatching {
+                            ExecutorDiscovery.discover(
+                                rpc = evmRpc, chainId = chainId, rpcUrl = url, wallet = wallet.evmAddress,
+                                runtimeCodeKeccakHex = runtimeHash, routers = ChainRegistry.routersForChain(chainId)
+                            )
+                        }.getOrNull()
+                        if (existing?.foundAddress != null) {
+                            _uiState.update {
+                                it.copy(
+                                    walletBusy = false,
+                                    deployInProgressChainId = null,
+                                    executorDiscovery = it.executorDiscovery + (chainId to existing.note),
+                                    executorVersionByChain = it.executorVersionByChain + (chainId to existing.version),
+                                    walletEditMessage = "Executor already exists on ${chain.name} (${existing.versionLabel}); deploy blocked.",
+                                    walletActionMessage = "Executor already exists on ${chain.name}"
+                                )
+                            }
+                            return@runCatching
+                        }
+                    }
+                }
                 val pk = runCatching { vault.getPrivateKey(wallet.id) }.getOrNull() ?: error("No EVM private key found for this wallet.")
                 when (val res = evmRpc.sendSignedDeployment(chain, url, pk, wallet.evmAddress, initCode)) {
                     is EvmTxResult.Sent -> {
@@ -1084,6 +1116,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                     walletBusy = false,
                                     deployInProgressChainId = null,
                                     executorDiscovery = it.executorDiscovery + (chainId to "Executor found on-chain"),
+                                    executorVersionByChain = it.executorVersionByChain + (chainId to 2),
                                     missingRoutersByChain = it.missingRoutersByChain - chainId,
                                     walletEditMessage = "Deployed $deployed on ${chain.name} (${targets.size} targets allowlisted)",
                                     walletActionMessage = "Deployed $deployed on ${chain.name}"
@@ -1111,6 +1144,71 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(walletBusy = false, deployInProgressChainId = null, walletEditMessage = "Deploy failed on ${chain.name}: ${err.message ?: "unknown error"}", walletActionMessage = "Deploy failed: ${err.message ?: "unknown error"}")
                 }
             }
+        }
+    }
+
+    /**
+     * B4: one-tap upgrade for an older executor on a chain. Sweeps every token the old executor still
+     * holds to the owner (one tx per non-zero balance), then deploys the current build once and keeps
+     * the old executor listed in discovery. Old executors still work for Option 1 routes.
+     */
+    fun upgradeExecutor(chainId: String) {
+        val s = _uiState.value
+        val wallet = s.activeWallet ?: return
+        val old = s.executorFor(chainId)
+        if (old == null) {
+            deployFlashExecutor(chainId)
+            return
+        }
+        if (offlineMode) {
+            _uiState.update { it.copy(walletActionMessage = "Offline test mode: network is disabled") }
+            return
+        }
+        val chain = ChainRegistry.chainById(chainId)
+        val url = rpcUrlFor(chain)
+        _uiState.update {
+            it.copy(
+                walletBusy = true,
+                deployInProgressChainId = chainId,
+                walletEditMessage = "Sweeping old executor on ${chain.name}…",
+                walletActionMessage = "Upgrade executor on ${chain.name}: sweeping old one first…"
+            )
+        }
+        launchSafe {
+            runCatching {
+                val pk = runCatching { vault.getPrivateKey(wallet.id) }.getOrNull() ?: error("No EVM private key found for this wallet.")
+                var swept = 0
+                for (tok in ChainRegistry.tokensForChain(chainId)) {
+                    val bal = runCatching {
+                        TradeAbi.words(evmRpc.ethCall(url, tok.address, TradeAbi.erc20BalanceOf(old)).getOrNull()).firstOrNull() ?: BigInteger.ZERO
+                    }.getOrDefault(BigInteger.ZERO)
+                    if (bal.signum() > 0) {
+                        val data = FlashAbi.executorSweep(tok.address, wallet.evmAddress)
+                        when (val res = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, old, data, BigInteger.ZERO)) {
+                            is EvmTxResult.Sent -> {
+                                swept++
+                                for (attempt in 0 until 20) {
+                                    val r = evmRpc.getTransactionReceipt(url, res.txHash).getOrNull()
+                                    if (r != null) break
+                                    delay(1500L)
+                                }
+                            }
+                            is EvmTxResult.Error -> { /* keep going: sweep is best effort, deploy is still valid */ }
+                        }
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        walletBusy = false,
+                        deployInProgressChainId = null,
+                        executorVersionByChain = it.executorVersionByChain - chainId,
+                        walletEditMessage = "Old executor swept ($swept tx) on ${chain.name}; deploying new executor…"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(walletEditMessage = "Sweep warning on ${chain.name}: ${err.message ?: "unknown"}") }
+            }
+            deployFlashExecutor(chainId, skipDiscoveryCheck = true)
         }
     }
 

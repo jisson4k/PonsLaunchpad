@@ -4,13 +4,15 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.flash.crypto.ChainRegistry
 import app.flash.crypto.EvmCrypto
+import app.flash.crypto.EvmRpcClient
 import app.flash.crypto.TradeAbi
 import app.flash.data.FlashSettings
-import app.flash.data.PriceService
-import app.flash.execution.FlashExecutionEngine
 import app.flash.data.FlashStrategy
+import app.flash.data.PriceService
 import app.flash.data.ScanSizes
+import app.flash.execution.FlashExecutionEngine
 import app.flash.scanner.FlashScanner
+import app.flash.scanner.ScanOpportunity
 import app.flash.scanner.ScanRequest
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -25,10 +27,19 @@ import java.io.File
 import java.util.Locale
 
 /**
- * CI "Live scan proof" job: runs the real streaming scanner against live endpoints for
- * LIVE_SCAN_SECONDS (default 600 s) on the 3 default chains and writes scan-proof.csv,
- * summary.json and summary.md. Skipped unless LIVE_SCAN=1. Never fails on a quiet market
- * and never fakes a green. Round-5 baseline for comparison: 48 cycles in 10 min, 24.7% quote failures.
+ * CI "Live scan proof" job (Round 8, v1.4.0): runs the real streaming scanner against live
+ * endpoints for LIVE_SCAN_SECONDS (default 3600 s; CI) on the 3 default chains and writes
+ * scan-proof.csv, summary.json and summary.md. Skipped unless LIVE_SCAN=1. Never fails on a quiet
+ * market and never fakes a green. Stops early after LIVE_SCAN_STOP_GREENS unique green deals (10).
+ *
+ * For EVERY green found:
+ *  1. eth_call the exact FlashExecutor.run tx on live state (state override places the deployed
+ *     runtime at 0x…c0de with allowedTargets set).
+ *  2. Execute it for real on an anvil fork pinned at the block where the green was found
+ *     (ForkGreenExecutor): deploy executor, build exact calldata, eth_call, send, receipt, measure
+ *     the owner wallet's actual profit and gas.
+ *
+ * Also reports the top 10 near-miss deals by net (in $ and bps) and p50/p95 stage timings.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -37,7 +48,6 @@ class LiveScanProofTest {
     private data class CycleRow(
         val number: Int,
         val durationMs: Long,
-        val startedAtMs: Long,
         val deals: List<app.flash.scanner.Deal>,
         val pairs: Int,
         val greens: Int,
@@ -51,7 +61,8 @@ class LiveScanProofTest {
     @Test
     fun liveScanProof() = runBlocking {
         assumeTrue("Set LIVE_SCAN=1 to run the live scan proof", System.getenv("LIVE_SCAN") == "1")
-        val seconds = System.getenv("LIVE_SCAN_SECONDS")?.toLongOrNull()?.coerceIn(10L, 3600L) ?: 600L
+        val seconds = System.getenv("LIVE_SCAN_SECONDS")?.toLongOrNull()?.coerceIn(10L, 4000L) ?: 600L
+        val stopGreens = System.getenv("LIVE_SCAN_STOP_GREENS")?.toIntOrNull()?.coerceAtLeast(1) ?: 10
         val rawOut = System.getenv("LIVE_SCAN_OUT") ?: "build/scan-proof"
         val outDir = (if (File(rawOut).isAbsolute) File(rawOut) else File(repoRoot(), rawOut)).apply { mkdirs() }
         val windowMs = seconds * 1000L
@@ -59,6 +70,7 @@ class LiveScanProofTest {
         val end = start + windowMs
 
         val scanner = FlashScanner()
+        val rpc = EvmRpcClient()
         val settings = FlashSettings()
         val request = ScanRequest(
             enabledChainIds = settings.enabledChainIds,
@@ -67,12 +79,16 @@ class LiveScanProofTest {
         )
         val cycles = mutableListOf<CycleRow>()
         val csv = StringBuilder()
-        csv.appendLine("cycle,time_iso,chain,pair,strategy,size_usd,amount_in,route,route_kind,source,buy_source,sell_source,quote_ms,gross_usd,loan_fee_label,loan_fee_usd,gas_usd,net_usd,green,liquidity_capped")
-        val greensEver = linkedMapOf<String, app.flash.scanner.ScanOpportunity>()
+        csv.appendLine("cycle,time_iso,chain,pair,strategy,size_usd,amount_in,route,route_kind,source,buy_source,sell_source,leg_sources,full_balance,quote_ms,gross_usd,loan_fee_label,loan_fee_usd,gas_usd,net_usd,net_bps,green,liquidity_capped")
+        val greensEver = linkedMapOf<String, ScanOpportunity>()
+        val greenBlockById = HashMap<String, Long>()
+        val allOpps = HashMap<String, ScanOpportunity>()
         val cycleDurations = mutableListOf<Long>()
+        val quoteDurations = mutableListOf<Long>()
+        var stoppedEarly = false
 
         var number = 0
-        while (System.currentTimeMillis() < end) {
+        while (System.currentTimeMillis() < end && !stoppedEarly) {
             number++
             val t0 = System.currentTimeMillis()
             val deals = runCatching { scanner.scan(request).toList() }.getOrElse { err ->
@@ -85,7 +101,6 @@ class LiveScanProofTest {
             val row = CycleRow(
                 number = number,
                 durationMs = dur,
-                startedAtMs = t0,
                 deals = deals,
                 pairs = actualStats?.pairsScanned ?: deals.size,
                 greens = deals.count { it.isGreen },
@@ -97,7 +112,23 @@ class LiveScanProofTest {
             )
             cycles += row
             cycleDurations += dur
-            deals.filter { it.isGreen }.forEach { greensEver[it.id] = it.best }
+            deals.forEach { d ->
+                d.bySize.forEach { o ->
+                    allOpps[o.id] = o
+                    quoteDurations += o.quoteTimeMs
+                }
+            }
+            deals.filter { it.isGreen }.forEach { d ->
+                val opp = d.best
+                if (opp.id !in greensEver) {
+                    greensEver[opp.id] = opp
+                    val chain = ChainRegistry.chainById(opp.chainId)
+                    val block = runCatching { rpc.getBlockNumber(settings.rpcUrlFor(chain)).getOrNull() }.getOrNull() ?: 0L
+                    greenBlockById[opp.id] = block
+                    println("GREEN FOUND id=${opp.id} chain=${opp.chainId} pair=${opp.pairLabel} size=${opp.sizeUsd} route=${opp.routeLabel} net=${opp.netProfitUsd} block=$block")
+                }
+                if (greensEver.size >= stopGreens) stoppedEarly = true
+            }
             val ts = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(java.util.Date(t0))
             deals.forEach { d ->
                 d.bySize.forEach { o ->
@@ -105,94 +136,150 @@ class LiveScanProofTest {
                         listOf(
                             number, ts, o.chainId, o.pairLabel, o.strategy.name, o.sizeUsd, o.amountInHuman,
                             "\"${o.routeLabel}\"", o.routeKind.name, "\"${o.source}\"", o.buySourceId, o.sellSourceId,
+                            "\"${o.legSourceIds.joinToString("-")}\"", "\"${o.fullBalanceLegs.joinToString("-")}\"",
                             o.quoteTimeMs, fmt(o.grossDiffUsd), "\"${o.loanFeeLabel}\"", fmt(o.loanFeeUsd),
-                            fmt(o.gasUsd), fmt(o.netProfitUsd), o.isGreen, o.liquidityCapped
+                            fmt(o.gasUsd), fmt(o.netProfitUsd), fmt(o.netBps), o.isGreen, o.liquidityCapped
                         ).joinToString(",")
                     )
                 }
             }
             val best = deals.maxByOrNull { it.best.netProfitUsd }?.let { "${it.chainName} ${it.pairLabel} ${ScanSizes.format(it.best.sizeUsd)} net ${fmt(it.best.netProfitUsd)} via ${it.best.routeLabel}" } ?: "none"
             println("SCAN cycle=$number durationMs=$dur pairs=${row.pairs} greens=${row.greens} quotes=${row.quotesRequested} failed=${row.quotesFailed} best=$best")
-            // Nonstop app loop: at least 2 s between cycles.
+            // Nonstop app loop: at least 2 s between cycles (unless we already have enough greens).
+            if (stoppedEarly) break
             val gap = 2_000L - dur
             if (gap > 0 && System.currentTimeMillis() + gap < end) kotlinx.coroutines.delay(gap)
         }
         val actualSeconds = (System.currentTimeMillis() - start) / 1000.0
 
-        // E: simulate every green deal we saw with an eth_call of the exact executor call
-        // (fresh quote -> A2 sizing -> minProfit -> eth_call). The executor runtime deployed with the
-        // CI test key is placed at a fixed address through eth_call state override, with the
-        // allowedTargets slots set, so no live deployment or key is needed on mainnet.
+        // E: simulate and fork-execute every green deal.
         val simKey = System.getenv("SIM_KEY")?.trim().orEmpty()
         val runtimeBin = runCatching {
             ApplicationProvider.getApplicationContext<Context>().assets.open("flash_executor_runtime.bin")
                 .bufferedReader().use { it.readText().trim() }
         }.getOrDefault("")
+        val creationBin = runCatching {
+            ApplicationProvider.getApplicationContext<Context>().assets.open("flash_executor.bin")
+                .bufferedReader().use { it.readText().trim() }
+        }.getOrDefault("")
         val simExec = "0x000000000000000000000000000000000000c0de"
         val simRows = JSONArray()
+        val forkRows = JSONArray()
         var simOkCount = 0
-        if (simKey.isNotEmpty() && runtimeBin.length > 10 && greensEver.isNotEmpty()) {
-            val simOwner = EvmCrypto.addressFromPrivateKeyHex(simKey)
-            val prices = runCatching { PriceService().fetchNativePricesUsd() }.getOrDefault(emptyMap())
+        var forkOkCount = 0
+        val prices = runCatching { PriceService().fetchNativePricesUsd() }.getOrDefault(emptyMap())
+        if (greensEver.isNotEmpty()) {
             val engine = FlashExecutionEngine()
-            for (g in greensEver.values.sortedByDescending { it.netProfitUsd }.take(30)) {
+            val sortedGreens = greensEver.values.sortedByDescending { it.netProfitUsd }.take(stopGreens)
+            var idx = 0
+            for (g in sortedGreens) {
+                // Space the executions so source rate limits recover between greens.
+                if (idx > 0) kotlinx.coroutines.delay(1_500L)
                 val chain = ChainRegistry.chainById(g.chainId)
-                val stateDiff = JSONObject()
-                ChainRegistry.routersForChain(g.chainId).forEach { r ->
-                    val slotHex = EvmCrypto.toHex(EvmCrypto.keccak256(EvmCrypto.hexToBytes(TradeAbi.wordAddr(r) + TradeAbi.word(0L)))).removePrefix("0x")
-                    stateDiff.put("0x$slotHex", "0x" + "0".repeat(63) + "1")
+                val liveUrl = settings.rpcUrlFor(chain)
+                val nativeUsd = prices[g.chainId] ?: 0.0
+                // 1. eth_call on live state with the deployed runtime placed at a fixed address.
+                if (simKey.isNotEmpty() && runtimeBin.length > 10) {
+                    val simOwner = EvmCrypto.addressFromPrivateKeyHex(simKey)
+                    val stateDiff = JSONObject()
+                    ChainRegistry.routersForChain(g.chainId).forEach { r ->
+                        val slotHex = EvmCrypto.toHex(EvmCrypto.keccak256(EvmCrypto.hexToBytes(TradeAbi.wordAddr(r) + TradeAbi.word(0L)))).removePrefix("0x")
+                        stateDiff.put("0x$slotHex", "0x" + "0".repeat(63) + "1")
+                    }
+                    val override = JSONObject().put(simExec, JSONObject().put("code", runtimeBin).put("stateDiff", stateDiff))
+                    var res = FlashExecutionEngine.SimResult(false, "not run")
+                    for (attempt in 0 until 3) {
+                        res = runCatching {
+                            engine.simulateOnly(g, chain, liveUrl, nativeUsd, simExec, simOwner, FlashSettings.AUTO_SLIPPAGE_BPS, override)
+                        }.getOrElse { err -> FlashExecutionEngine.SimResult(false, err.message?.take(160) ?: "error") }
+                        if (res.ok || !res.reason.contains("429")) break
+                        kotlinx.coroutines.delay(3_000L * (attempt + 1))
+                    }
+                    if (res.ok) simOkCount++
+                    simRows.put(JSONObject().apply {
+                        put("chain", g.chainId); put("pair", g.pairLabel); put("sizeUsd", g.sizeUsd); put("route", g.routeLabel)
+                        put("source", g.source); put("dexes", g.legSourceIds.joinToString(" → ")); put("fullBalanceLegs", g.fullBalanceLegs.joinToString("-"))
+                        put("scannerNetUsd", g.netProfitUsd); put("simOk", res.ok); put("simReason", res.reason)
+                        put("simNetUsd", res.netUsd ?: JSONObject.NULL); put("quoteMs", res.quoteMs); put("buildMs", res.buildMs); put("simMs", res.simMs)
+                    })
+                    println("SIM GREEN chain=${g.chainId} pair=${g.pairLabel} size=${g.sizeUsd} ok=${res.ok} reason=${res.reason.take(120)}")
                 }
-                val override = JSONObject().put(simExec, JSONObject().put("code", runtimeBin).put("stateDiff", stateDiff))
-                val res = runCatching {
-                    engine.simulateOnly(g, chain, settings.rpcUrlFor(chain), prices[g.chainId] ?: 0.0, simExec, simOwner, FlashSettings.AUTO_SLIPPAGE_BPS, override)
-                }.getOrElse { err -> FlashExecutionEngine.SimResult(false, err.message?.take(160) ?: "error") }
-                if (res.ok) simOkCount++
-                simRows.put(JSONObject().apply {
+                // 2. Execute for real on an anvil fork pinned at the green's block.
+                val forkBlock = greenBlockById[g.id] ?: 0L
+                val fres = ForkGreenExecutor.executeOnFork(
+                    rpc = rpc, engine = engine, green = g, chain = chain, chainRpcUrl = liveUrl,
+                    blockNumber = forkBlock, nativePriceUsd = nativeUsd, executorBytecode = creationBin,
+                    slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS, index = idx++
+                )
+                if (fres.receiptStatusOk == true && (fres.actualProfitUsd ?: 0.0) > 0.0) forkOkCount++
+                forkRows.put(JSONObject().apply {
                     put("chain", g.chainId); put("pair", g.pairLabel); put("sizeUsd", g.sizeUsd); put("route", g.routeLabel)
-                    put("source", g.source); put("scannerNetUsd", g.netProfitUsd)
-                    put("simOk", res.ok); put("simReason", res.reason); put("simNetUsd", res.netUsd ?: JSONObject.NULL)
+                    put("dexes", fres.dexes); put("scannerNetUsd", g.netProfitUsd); put("ethCallOk", fres.ethCallOk)
+                    put("ethCallReason", fres.ethCallReason); put("forkBlock", fres.forkBlock); put("forkStarted", fres.forkStarted)
+                    put("receiptStatusOk", fres.receiptStatusOk ?: JSONObject.NULL); put("txHash", fres.txHash)
+                    put("actualProfitHuman", fres.actualProfitHuman ?: JSONObject.NULL); put("actualProfitUsd", fres.actualProfitUsd ?: JSONObject.NULL)
+                    put("gasUsed", fres.gasUsed); put("gasPaidUsd", fres.gasPaidUsd); put("error", fres.error)
+                    put("quoteMs", fres.quoteMs); put("simMs", fres.simMs); put("sendMs", fres.sendMs); put("receiptMs", fres.receiptMs)
                 })
-                println("SIM GREEN chain=${g.chainId} pair=${g.pairLabel} size=${g.sizeUsd} ok=${res.ok} reason=${res.reason.take(120)}")
+                println("FORK GREEN chain=${g.chainId} pair=${g.pairLabel} size=${g.sizeUsd} block=$forkBlock status=${fres.receiptStatusOk} profit=${fres.actualProfitUsd} gas=${fres.gasUsed} err=${fres.error}")
             }
         }
 
+        // D3: near-miss table: the 10 non-green rows closest to green (net bps), with $ and bps.
+        val nearMisses = allOpps.values.filter { !it.isGreen && it.sizeUsd >= 1000.0 }
+            .sortedByDescending { it.netBps }.take(10)
+
+        // Speed: p50/p95 of cycle duration and per-opportunity quote time.
         val sorted = cycleDurations.sorted()
-        fun pct(p: Double): Long = if (sorted.isEmpty()) 0L else sorted[((sorted.size - 1) * p).toInt().coerceIn(0, sorted.size - 1)]
-        val medianMs = pct(0.5)
-        val p95Ms = pct(0.95)
+        val medianMs = pct(sorted, 0.5)
+        val p95Ms = pct(sorted, 0.95)
         val avgMs = if (cycleDurations.isEmpty()) 0.0 else cycleDurations.sum().toDouble() / cycleDurations.size
+        val sortedQuotes = quoteDurations.sorted()
+        val quoteP50 = pct(sortedQuotes, 0.5)
+        val quoteP95 = pct(sortedQuotes, 0.95)
         val totalRequested = cycles.sumOf { it.quotesRequested }
         val totalFailed = cycles.sumOf { it.quotesFailed }
         val failurePct = if (totalRequested == 0) 0.0 else 100.0 * totalFailed / totalRequested
         val sourceIssues = linkedMapOf<String, Int>()
         cycles.forEach { c -> c.sourceHealth.forEach { (src, st) -> if (st != "ok") sourceIssues[src] = (sourceIssues[src] ?: 0) + 1 } }
-        val bestEver = cycles.flatMap { it.deals }.maxByOrNull { it.best.netProfitUsd }?.best
+        val bestEver = (greensEver.values + allOpps.values).maxByOrNull { it.netProfitUsd }
         val lastDeals = cycles.lastOrNull()?.deals.orEmpty().sortedByDescending { it.best.netProfitUsd }
         val notesLast = cycles.lastOrNull()?.notes.orEmpty()
         val errorsLast = cycles.lastOrNull()?.errors.orEmpty()
 
         val summary = JSONObject().apply {
+            put("scannerVersion", "1.4.0")
             put("windowSecondsRequested", seconds)
             put("windowSecondsActual", actualSeconds)
+            put("stoppedEarlyAfterGreens", stoppedEarly)
+            put("stopGreens", stopGreens)
             put("chains", JSONArray(settings.enabledChainIds.toList()))
             put("cycles", cycles.size)
             put("avgCycleSeconds", avgMs / 1000.0)
             put("medianCycleSeconds", medianMs / 1000.0)
             put("p95CycleSeconds", p95Ms / 1000.0)
+            put("quoteTimeP50Ms", quoteP50)
+            put("quoteTimeP95Ms", quoteP95)
             put("quotesRequested", totalRequested)
             put("quotesFailed", totalFailed)
             put("quoteFailurePct", failurePct)
             put("sourceIssuesCycles", JSONObject(sourceIssues.toMap()))
             put("greenPairsEverFound", greensEver.size)
             put("greenOpportunityRows", cycles.sumOf { c -> c.deals.sumOf { it.bySize.count { o -> o.isGreen } } })
-            put("bestDealEver", bestEver?.let { JSONObject().apply {
-                put("chain", it.chainId); put("pair", it.pairLabel); put("sizeUsd", it.sizeUsd); put("route", it.routeLabel)
-                put("source", it.source); put("grossUsd", it.grossDiffUsd); put("loanFeeLabel", it.loanFeeLabel)
-                put("gasUsd", it.gasUsd); put("netUsd", it.netProfitUsd); put("quotedAt", it.quotedAtMs)
+            put("bestDealEver", bestEver?.let { it2 -> JSONObject().apply {
+                put("chain", it2.chainId); put("pair", it2.pairLabel); put("sizeUsd", it2.sizeUsd); put("route", it2.routeLabel)
+                put("source", it2.source); put("grossUsd", it2.grossDiffUsd); put("loanFeeLabel", it2.loanFeeLabel)
+                put("gasUsd", it2.gasUsd); put("netUsd", it2.netProfitUsd); put("netBps", it2.netBps); put("quotedAt", it2.quotedAtMs)
             } } ?: JSONObject.NULL)
             put("greensFound", JSONArray().apply { greensEver.values.sortedByDescending { it.netProfitUsd }.forEach { g -> put(JSONObject().apply {
                 put("chain", g.chainId); put("pair", g.pairLabel); put("sizeUsd", g.sizeUsd); put("route", g.routeLabel); put("source", g.source)
+                put("dexes", g.legSourceIds.joinToString(" → ")); put("fullBalanceLegs", g.fullBalanceLegs.joinToString("-"))
                 put("grossUsd", g.grossDiffUsd); put("loanFeeLabel", g.loanFeeLabel); put("gasUsd", g.gasUsd); put("netUsd", g.netProfitUsd)
+            }) } })
+            put("nearMissesTop10", JSONArray().apply { nearMisses.forEach { o -> put(JSONObject().apply {
+                put("chain", o.chainId); put("pair", o.pairLabel); put("sizeUsd", o.sizeUsd); put("route", o.routeLabel)
+                put("dexes", o.legSourceIds.joinToString(" → ")); put("netUsd", o.netProfitUsd); put("netBps", o.netBps)
+                put("grossUsd", o.grossDiffUsd); put("gasUsd", o.gasUsd); put("dustUsd", o.dustLossUsd)
             }) } })
             put("closestScanDeals", JSONArray().apply { lastDeals.take(8).forEach { d -> put(JSONObject().apply {
                 put("chain", d.chainId); put("pair", d.pairLabel); put("sizeUsd", d.best.sizeUsd); put("route", d.best.routeLabel); put("netUsd", d.best.netProfitUsd)
@@ -200,67 +287,91 @@ class LiveScanProofTest {
             put("greenSimulationsTotal", simRows.length())
             put("greenSimulationsOk", simOkCount)
             put("greenSimulations", simRows)
+            put("greenForkExecutionsTotal", forkRows.length())
+            put("greenForkExecutionsOk", forkOkCount)
+            put("greenForkExecutions", forkRows)
             put("lastErrors", JSONArray().apply { errorsLast.forEach { put(it) } })
             put("lastNotes", JSONArray().apply { notesLast.forEach { put(it) } })
-            put("round5Baseline", JSONObject().apply { put("cyclesIn10Min", 48); put("quoteFailurePct", 24.7) })
         }
         File(outDir, "scan-proof.csv").writeText(csv.toString())
         File(outDir, "summary.json").writeText(summary.toString(2))
-        File(outDir, "summary.md").writeText(buildMarkdown(seconds, actualSeconds, cycles.size, avgMs, medianMs, p95Ms, totalRequested, totalFailed, failurePct, sourceIssues, greensEver, bestEver, lastDeals, errorsLast, notesLast, simRows, simOkCount))
-        println("LIVE SCAN PROOF SUMMARY: ${summary.toString(2)}")
-        println("Wrote ${File(outDir, "summary.md").absolutePath}")
+        File(outDir, "summary.md").writeText(
+            buildMarkdown(
+                seconds, actualSeconds, cycles.size, stoppedEarly, avgMs, medianMs, p95Ms, quoteP50, quoteP95,
+                totalRequested, totalFailed, failurePct, sourceIssues, greensEver, bestEver, lastDeals,
+                nearMisses, errorsLast, notesLast, simRows, simOkCount, forkRows, forkOkCount
+            )
+        )
+        println("LIVE SCAN PROOF SUMMARY written: ${File(outDir, "summary.md").absolutePath} greens=${greensEver.size} simOk=$simOkCount forkOk=$forkOkCount")
     }
 
+    private fun pct(sorted: List<Long>, p: Double): Long =
+        if (sorted.isEmpty()) 0L else sorted[((sorted.size - 1) * p).toInt().coerceIn(0, sorted.size - 1)]
+
     private fun fmt(v: Double): String = String.format(Locale.US, "%.6f", v)
+    private fun fmtBps(v: Double): String = String.format(Locale.US, "%.2f", v)
 
     private fun buildMarkdown(
-        seconds: Long, actualSeconds: Double, cycleCount: Int, avgMs: Double, medianMs: Long, p95Ms: Long,
+        seconds: Long, actualSeconds: Double, cycleCount: Int, stoppedEarly: Boolean,
+        avgMs: Double, medianMs: Long, p95Ms: Long, quoteP50: Long, quoteP95: Long,
         requested: Int, failed: Int, failurePct: Double, sourceIssues: Map<String, Int>,
-        greens: Map<String, app.flash.scanner.ScanOpportunity>, bestEver: app.flash.scanner.ScanOpportunity?,
-        lastDeals: List<app.flash.scanner.Deal>, errors: List<String>, notes: List<String>,
-        simRows: JSONArray = JSONArray(), simOk: Int = 0
+        greens: Map<String, ScanOpportunity>, bestEver: ScanOpportunity?,
+        lastDeals: List<app.flash.scanner.Deal>, nearMisses: List<ScanOpportunity>,
+        errors: List<String>, notes: List<String>,
+        simRows: JSONArray, simOk: Int, forkRows: JSONArray, forkOk: Int
     ): String = buildString {
-        appendLine("# Live scan proof (Flash v1.3.0 scanner, live endpoints)")
+        appendLine("# Live scan proof (Flash v1.4.0 scanner, live endpoints)")
         appendLine()
-        appendLine("- Window requested: $seconds s; actual: ${String.format(Locale.US, "%.1f", actualSeconds)} s")
+        appendLine("- Window requested: $seconds s; actual: ${String.format(Locale.US, "%.1f", actualSeconds)} s" + if (stoppedEarly) " (stopped early after ${greens.size} unique green deals)" else "")
         appendLine("- Cycles: $cycleCount · avg ${String.format(Locale.US, "%.2f", avgMs / 1000.0)} s · median ${String.format(Locale.US, "%.2f", medianMs / 1000.0)} s · p95 ${String.format(Locale.US, "%.2f", p95Ms / 1000.0)} s")
+        appendLine("- Quote time per route row: p50 ${quoteP50} ms · p95 ${quoteP95} ms")
         appendLine("- Quotes requested: $requested · failed: $failed (${String.format(Locale.US, "%.1f", failurePct)}%)")
-        appendLine("- Round-5 baseline (10 min): 48 cycles, 24.7% quote failures")
         appendLine("- Source health issues by cycle: ${if (sourceIssues.isEmpty()) "none" else sourceIssues.entries.joinToString(", ") { "${it.key}: ${it.value} cycles" }}")
-        appendLine("- Green pairs found (net >= \$1.00): ${greens.size} · green opportunity rows: ${greens.size}")
+        appendLine("- Green pairs found (net > \\$0.00): ${greens.size}")
         if (bestEver != null) {
-            appendLine("- Best deal ever: ${bestEver.chainId} ${bestEver.pairLabel} ${ScanSizes.format(bestEver.sizeUsd)} net ${ScanSizes.format(bestEver.netProfitUsd)} via ${bestEver.routeLabel} (${bestEver.source})")
+            appendLine("- Best deal ever: ${bestEver.chainId} ${bestEver.pairLabel} ${ScanSizes.format(bestEver.sizeUsd)} net ${ScanSizes.format(bestEver.netProfitUsd)} (${fmtBps(bestEver.netBps)} bps) via ${bestEver.routeLabel} (${bestEver.source})")
         }
         appendLine()
-        appendLine("## Green deals found (net >= \$1.00), scanner")
+        appendLine("## Green deals found (net > \\$0), scanner + simulations + fork execution")
         if (greens.isEmpty()) {
             appendLine()
-            appendLine("No green deal at or above \$1.00 net was found in this window. The table below lists the closest-to-green live deals; nothing is fabricated.")
+            appendLine("No green deal (net > \\$0) was found in this window. Nothing is fabricated; the near-miss table below lists the closest live deals.")
         } else {
             appendLine()
-            appendLine("| Chain | Pair | Size | Route | Source | Gross | Loan fee | Gas | Net |")
+            appendLine("| Chain | Route | DEXes | Size | Expected net | eth_call sim | Fork receipt | Actual profit | Gas |")
             appendLine("|---|---|---|---|---|---|---|---|---|")
-            greens.values.sortedByDescending { it.netProfitUsd }.forEach { g ->
-                appendLine("| ${g.chainId} | ${g.pairLabel} | ${ScanSizes.format(g.sizeUsd)} | ${g.routeLabel} | ${g.source} | ${ScanSizes.format(g.grossDiffUsd)} | ${ScanSizes.format(g.loanFeeUsd)} (${g.loanFeeLabel}) | ${ScanSizes.format(g.gasUsd)} | ${ScanSizes.format(g.netProfitUsd)} |")
+            for (i in 0 until forkRows.length()) {
+                val f = forkRows.getJSONObject(i)
+                val sim = (0 until simRows.length()).map { simRows.getJSONObject(it) }.firstOrNull {
+                    it.optString("chain") == f.optString("chain") && it.optString("pair") == f.optString("pair") && it.optDouble("sizeUsd") == f.optDouble("sizeUsd") && it.optString("route") == f.optString("route")
+                }
+                val simText = if (sim == null) "not run" else if (sim.optBoolean("simOk")) "ok" else "reverted"
+                val receiptText = when {
+                    f.optBoolean("receiptStatusOk", false) -> "success"
+                    f.isNull("receiptStatusOk") -> "not mined/started"
+                    else -> "reverted"
+                }
+                val profit = if (f.isNull("actualProfitUsd")) "-" else ScanSizes.format(f.optDouble("actualProfitUsd"))
+                appendLine("| ${f.optString("chain")} | ${f.optString("route")} | ${f.optString("dexes")} | ${ScanSizes.format(f.optDouble("sizeUsd"))} | ${ScanSizes.format(f.optDouble("scannerNetUsd"))} | $simText | $receiptText (block ${f.optLong("forkBlock")}) | $profit | ${f.optString("gasUsed")} (${ScanSizes.format(f.optDouble("gasPaidUsd"))}) |")
             }
-        }
-        appendLine()
-        appendLine("## Green deal eth_call simulations (exact B1 executor call)")
-        appendLine()
-        if (simRows.length() == 0) {
-            appendLine("No green deal to simulate in this window (or simulation runtime asset was not supplied).")
-        } else {
-            appendLine("Simulated: ${simRows.length()} · eth_call success: $simOk (${String.format(Locale.US, "%.1f", 100.0 * simOk / simRows.length())}%)")
             appendLine()
-            appendLine("| Chain | Pair | Size | Route | Scanner net | eth_call | Result |")
-            appendLine("|---|---|---|---|---|---|---|")
-            for (i in 0 until simRows.length()) {
-                val r = simRows.getJSONObject(i)
-                appendLine("| ${r.optString("chain")} | ${r.optString("pair")} | ${ScanSizes.format(r.optDouble("sizeUsd"))} | ${r.optString("route")} | ${ScanSizes.format(r.optDouble("scannerNetUsd"))} | ${if (r.optBoolean("simOk")) "ok" else "reverted"} | ${r.optString("simReason").replace("|", "/").take(140)} |")
+            appendLine("Fork execution summary: ${forkRows.length()} green deals executed on anvil forks pinned at their block; receipt success + positive profit: $forkOk / ${forkRows.length()}. eth_call success: $simOk / ${simRows.length()}.")
+            for (i in 0 until forkRows.length()) {
+                val f = forkRows.getJSONObject(i)
+                if (f.optString("error").isNotBlank()) appendLine("- fork error ${f.optString("chain")}: ${f.optString("error").take(160)}")
             }
         }
         appendLine()
-        appendLine("## Closest-to-green live deals at the end of the window")
+        appendLine("## Near-miss deals (top 10 by net, not green)")
+        appendLine()
+        appendLine("| Chain | Pair | Size | Route | DEXes | Net (\\$) | Net (bps) | Gross | Gas | Dust |")
+        appendLine("|---|---|---|---|---|---|---|---|---|---|")
+        if (nearMisses.isEmpty()) appendLine("| - | - | - | - | - | - | - | - | - | - |")
+        nearMisses.forEach { o ->
+            appendLine("| ${o.chainId} | ${o.pairLabel} | ${ScanSizes.format(o.sizeUsd)} | ${o.routeLabel} | ${o.legSourceIds.joinToString(" → ")} | ${fmt(o.netProfitUsd)} | ${fmtBps(o.netBps)} | ${fmt(o.grossDiffUsd)} | ${fmt(o.gasUsd)} | ${fmt(o.dustLossUsd)} |")
+        }
+        appendLine()
+        appendLine("## Closest-to-green deals at the end of the window")
         appendLine()
         appendLine("| Chain | Pair | Size | Route | Net |")
         appendLine("|---|---|---|---|---|")

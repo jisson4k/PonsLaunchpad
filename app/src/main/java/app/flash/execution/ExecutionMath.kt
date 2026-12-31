@@ -67,6 +67,32 @@ object ExecutionMath {
         return total
     }
 
+    /** A1: sources whose router amountIn offset is verified (Uniswap V3 SwapRouter02) can spend the
+     *  full balance the previous leg delivered, so that intermediate leg carries no dust loss. */
+    fun supportsFullBalance(sourceId: String): Boolean = sourceId == "uni"
+
+    /**
+     * Dust for a whole route: for each intermediate leg i (0..n-2) the leftover is zero when leg i+1
+     * can spend the full balance (fullBalanceNext[i] == true); otherwise leg i+1 is sized on leg i's
+     * minimum guaranteed output and the (quoted - minimum) amount stays behind as dust (real USD price).
+     */
+    fun routeDustLossUsd(
+        quotedOutsHuman: List<Double>,
+        slippageBps: Int,
+        pricesUsd: List<Double>,
+        fullBalanceNext: List<Boolean>
+    ): Double {
+        val keep = (10_000 - slippageBps.coerceIn(0, 9_999)) / 10_000.0
+        var total = 0.0
+        for (i in quotedOutsHuman.indices) {
+            if (i >= fullBalanceNext.size) break
+            if (fullBalanceNext[i]) continue
+            val price = pricesUsd.getOrElse(i) { 1.0 }
+            total += quotedOutsHuman[i] * (1.0 - keep) * price
+        }
+        return total
+    }
+
     /** B2 owner rule: any net above $0 after loan fee and gas is green and sendable. */
     fun isGreen(netUsd: Double): Boolean =
         netUsd.isFinite() && netUsd > FlashSettings.GREEN_MIN_NET_USD
