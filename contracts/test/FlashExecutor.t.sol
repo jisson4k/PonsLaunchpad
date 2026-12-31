@@ -592,27 +592,24 @@ contract FlashExecutorTest {
         FlashExecutor ex = new FlashExecutor(allow);
         _fundWethByDeposit(weth, address(ex), 0.02 ether);
 
-        uint256 loan = 1 ether;
-        // Leg 0: WETH -> USDC
-        uint256 q1 = _quote(quoter, weth, usdc, 500, loan);
-        require(q1 > 0, "q1 is zero");
-        uint256 min1 = _minOut(q1);
-        // Leg 1: USDC -> USDT, sized on min1
-        uint256 q2 = _quote(quoter, usdc, usdt, 100, min1);
-        require(q2 > 0, "q2 is zero");
-        uint256 min2 = _minOut(q2);
-        // Leg 2: USDT -> WETH, sized on min2
-        uint256 q3 = _quote(quoter, usdt, weth, 500, min2);
-        require(q3 > 0, "q3 is zero");
-        uint256 min3 = _minOut(q3);
-
+        address[4] memory toks = [weth, usdc, usdt, weth];
+        uint24[3] memory fees = [uint24(500), uint24(100), uint24(500)];
+        uint256[3] memory amtIn;
+        uint256[3] memory minOut;
+        amtIn[0] = 1 ether;
+        for (uint256 i = 0; i < 3; i++) {
+            uint256 q = _quote(quoter, toks[i], toks[i + 1], fees[i], amtIn[i]);
+            require(q > 0, "quote is zero");
+            minOut[i] = _minOut(q);
+            if (i < 2) amtIn[i + 1] = minOut[i];
+        }
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](3);
-        steps[0] = _swapStep(router, weth, usdc, 500, loan, min1, address(ex));
-        steps[1] = _swapStep(router, usdc, usdt, 100, min1, min2, address(ex));
-        steps[2] = _swapStep(router, usdt, weth, 500, min2, min3, address(ex));
+        for (uint256 i = 0; i < 3; i++) {
+            steps[i] = _swapStep(router, toks[i], toks[i + 1], fees[i], amtIn[i], minOut[i], address(ex));
+        }
 
         uint256 ownerBefore = IERC20(weth).balanceOf(address(this));
-        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, loan, steps, 0);
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, 1 ether, steps, 0);
         require(IERC20(weth).balanceOf(address(ex)) == 0, "executor must be empty after sweep");
         require(IERC20(usdc).balanceOf(address(ex)) < 1e6, "unexpected USDC dust in executor");
         require(IERC20(usdt).balanceOf(address(ex)) < 1e6, "unexpected USDT dust in executor");
@@ -620,7 +617,7 @@ contract FlashExecutorTest {
         // Third leg only uses leg 2's guaranteed output, so the small leftovers stay as dust; loss < 0.5%.
         require(ownerAfter > ownerBefore - 0.005 ether && ownerAfter < ownerBefore, "3-leg round trip result out of range");
         vm.expectRevert(abi.encodeWithSelector(FlashExecutor.InsufficientProfit.selector, 0, uint256(1 ether)));
-        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, loan, steps, 1 ether);
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, 1 ether, steps, 1 ether);
     }
 
     function testForkEthThreeLegRouteNoStepFailed() public {
