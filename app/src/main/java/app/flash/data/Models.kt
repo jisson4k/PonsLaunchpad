@@ -57,8 +57,20 @@ data class FlashLenderSpec(
 
 enum class FlashStrategy(val label: String) {
     ARBITRAGE("Arbitrage"),
-    TRIANGULAR("Triangular"),
-    LIQUIDATION("Liquidations")
+    TRIANGULAR("Triangular")
+}
+
+/** Single-select Discover strategy chip (C2). All = both strategies. */
+enum class StrategyChip(val label: String, val strategies: Set<FlashStrategy>) {
+    ALL("All", setOf(FlashStrategy.ARBITRAGE, FlashStrategy.TRIANGULAR)),
+    ARBITRAGE("Arbitrage", setOf(FlashStrategy.ARBITRAGE)),
+    TRIANGULAR("Triangular", setOf(FlashStrategy.TRIANGULAR))
+}
+
+/** C3: one Auto/Manual menu next to the Deals header; applies flash-wide. */
+enum class ExecutionMode(val label: String) {
+    AUTO("Auto"),
+    MANUAL("Manual")
 }
 
 enum class WalletImportKind(val label: String) {
@@ -92,29 +104,6 @@ data class TokenHolding(
 }
 
 @Immutable
-data class LiquidationOpportunity(
-    val id: String,
-    val chainId: String,
-    val protocol: String,
-    val poolAddress: String = "",
-    val borrower: String,
-    val healthFactor: Double,
-    val collateralUsd: Double,
-    val debtUsd: Double,
-    val liquidationBonusPct: Double,
-    val estNetUsd: Double,
-    val collateralAssetAddress: String = "",
-    val collateralSymbol: String = "",
-    val collateralDecimals: Int = 18,
-    val debtAssetAddress: String = "",
-    val debtSymbol: String = "",
-    val debtDecimals: Int = 6,
-    val debtRaw: String = "",
-    val marketId: String = "",
-    val lltvRaw: String = ""
-)
-
-@Immutable
 data class ApiKeySummary(
     val serviceId: String,
     val name: String,
@@ -128,7 +117,8 @@ data class ApiKeySummary(
 enum class TxStatus(val label: String) {
     PENDING("Pending"),
     CONFIRMED("Confirmed"),
-    FAILED("Failed")
+    FAILED("Failed"),
+    DROPPED("Dropped")
 }
 
 @Immutable
@@ -167,25 +157,50 @@ data class RpcTestStatus(
 data class FlashSettings(
     val enabledChainIds: Set<String> = setOf("eth", "base", "arb"),
     val customRpcByChain: Map<String, String> = emptyMap(),
-    val defaultSlippagePct: Double = 0.5,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val appIconVariant: String = "navy",
-    val headerChainId: String = "eth",
-    // Auto Flash execution limits. They apply only to execution, never to scanning.
+    // Auto Flash: ON by default on every chain with a verified executor. One master Stop switch.
     val autoFlashEnabled: Boolean = true,
-    val autoFlashMinNetUsd: Double = 1.0,
-    val autoFlashMaxGasUsd: Double = 2.0,
-    val autoFlashDailyGasCapUsd: Double = 10.0,
-    val gasFloorUsd: Double = 0.5,
-    val backgroundMode: Boolean = true
+    val backgroundMode: Boolean = true,
+    // C3: Auto (Flash picks size/slippage/sizing) vs Manual (owner loan size, slippage, optional min net).
+    val executionMode: ExecutionMode = ExecutionMode.AUTO,
+    val manualLoanSizeUsd: Double = 1_000.0,
+    val manualSlippageBps: Int = 10,
+    val manualMinNetUsd: Double = 0.0,
+    // C2: single-select strategy chip, persisted across restarts.
+    val strategyChip: StrategyChip = StrategyChip.ALL,
+    // C4: starred deals pin to the top and notify when they turn green.
+    val starredDealIds: Set<String> = emptySet()
 ) {
     fun rpcUrlFor(chain: ChainSpec): String =
         customRpcByChain[chain.id]?.trim()?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
 
+    /** Per-leg slippage used by scanner and executor for the current mode (Auto = 10 bps on majors). */
+    val effectiveSlippageBps: Int
+        get() = if (executionMode == ExecutionMode.AUTO) AUTO_SLIPPAGE_BPS else manualSlippageBps.coerceIn(1, 2500)
+
+    /** Loan size cap in USD for Manual mode; null in Auto mode (scanner uses the full ladder). */
+    val manualSizedLoanUsd: Double?
+        get() = if (executionMode == ExecutionMode.MANUAL) manualLoanSizeUsd.takeIf { it.isFinite() && it > 0.0 } else null
+
+    val effectiveMinNetUsd: Double
+        get() = if (executionMode == ExecutionMode.MANUAL) manualMinNetUsd.coerceAtLeast(0.0) else 0.0
+
     companion object {
-        const val APP_VERSION = "1.2.0"
-        const val VERSION_CODE = 8
-        const val GREEN_MIN_NET_USD = 1.0
+        const val APP_VERSION = "1.3.0"
+        const val VERSION_CODE = 20
+        /** B2 owner rule: any net above $0 after loan fee and gas is green and sendable. */
+        const val GREEN_MIN_NET_USD = 0.0
+        /** A2: tight per-leg slippage on liquid majors (5 to 10 bps). */
+        const val AUTO_SLIPPAGE_BPS = 10
+        /** A4: a net above 2% of size on majors is impossible in live conditions and is dropped. */
+        const val MAX_NET_PCT_OF_SIZE = 2.0
+        /** D4: quotes older than 15 s are greyed out on the card. */
+        const val QUOTE_STALE_MS = 15_000L
+        /** B1: reject fresh quotes older than 3 s at send time. */
+        const val QUOTE_MAX_AGE_AT_SEND_MS = 3_000L
+        /** D1: hard per-cycle scan deadline. */
+        const val SCAN_CYCLE_DEADLINE_MS = 12_000L
     }
 }
 

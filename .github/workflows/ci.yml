@@ -102,6 +102,16 @@ jobs:
           digest = hashlib.sha256(bytes.fromhex(raw)).hexdigest()
           open("app/src/main/assets/flash_executor.sha256", "w").write(digest)
           print(f"Embedded FlashExecutor bytecode: {len(raw)//2} bytes, sha256={digest}")
+          # A1: runtime bytecode hash (immutable owner slot is zero in the artifact; the app
+          # zeroes the padded owner word before hashing deployed code).
+          import subprocess
+          runtime = data["deployedBytecode"]["object"].strip()
+          if runtime.startswith("0x"):
+              runtime = runtime[2:]
+          open("app/src/main/assets/flash_executor_runtime.bin", "w").write("0x" + runtime)
+          rk = subprocess.check_output(["cast", "keccak", "0x" + runtime], text=True).strip().lower()
+          open("app/src/main/assets/flash_executor_runtime.keccak", "w").write(rk)
+          print(f"Embedded FlashExecutor runtime: {len(runtime)//2} bytes, keccak={rk}")
           PY
       - name: Start anvil forked from Base
         run: |
@@ -117,11 +127,13 @@ jobs:
           E2E_OUT: e2e-proof
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.E2ESigningForkTest'
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.E2ESigningForkTest' --tests 'app.flash.ExecutorDiscoveryForkTest'
       - name: Publish E2E proof summary
         if: always()
         run: |
-          if [ -f e2e-proof/e2e-proof.md ]; then cat e2e-proof/e2e-proof.md >> "$GITHUB_STEP_SUMMARY"; else echo "No E2E proof produced." >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f e2e-proof/e2e-proof.md ]; then cat e2e-proof/e2e-proof.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f e2e-proof/discovery-proof.md ]; then cat e2e-proof/discovery-proof.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ ! -f e2e-proof/e2e-proof.md ] && [ ! -f e2e-proof/discovery-proof.md ]; then echo "No E2E proof produced." >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -172,6 +184,21 @@ jobs:
           digest = hashlib.sha256(bytes.fromhex(raw)).hexdigest()
           open("app/src/main/assets/flash_executor.sha256", "w").write(digest)
           print(f"Embedded FlashExecutor bytecode: {len(raw)//2} bytes, sha256={digest}")
+          try:
+              from Crypto.Hash import keccak
+          except ImportError:
+              import subprocess, sys
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pycryptodome"])
+              from Crypto.Hash import keccak
+          runtime = data["deployedBytecode"]["object"].strip()
+          if runtime.startswith("0x"):
+              runtime = runtime[2:]
+          open("app/src/main/assets/flash_executor_runtime.bin", "w").write("0x" + runtime)
+          k = keccak.new(digest_bits=256)
+          k.update(bytes.fromhex(runtime))
+          rk = "0x" + k.hexdigest().lower()
+          open("app/src/main/assets/flash_executor_runtime.keccak", "w").write(rk)
+          print(f"Embedded FlashExecutor runtime: {len(runtime)//2} bytes, keccak={rk}")
           PY
       - name: Check signing secrets exist
         env:
@@ -218,34 +245,34 @@ jobs:
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon -PpreR8 assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon -PpreR8 assembleRelease
           mkdir -p out
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
-          cp "$APK" out/Flash-v1.2.0-nor8.apk
-          ls -l out/Flash-v1.2.0-nor8.apk
+          cp "$APK" out/Flash-v1.3.0-nor8.apk
+          ls -l out/Flash-v1.3.0-nor8.apk
       - name: Assemble signed release APK (R8 on)
         run: |
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
       - name: Verify signature, report APK sizes and rename APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.2.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.3.0-debug.apk
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
           BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
-          cp "$APK" out/Flash-v1.2.0.apk
+          cp "$APK" out/Flash-v1.3.0.apk
           ls -l out/*.apk
-          { echo "debug APK bytes: $(wc -c < out/Flash-v1.2.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.2.0.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.2.0-nor8.apk)"; } | tee apk-sizes.txt
+          { echo "debug APK bytes: $(wc -c < out/Flash-v1.3.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.3.0.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.3.0-nor8.apk)"; } | tee apk-sizes.txt
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk
-          path: out/Flash-v1.2.0-debug.apk
+          path: out/Flash-v1.3.0-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-apk
           path: |
-            out/Flash-v1.2.0.apk
-            out/Flash-v1.2.0-nor8.apk
+            out/Flash-v1.3.0.apk
+            out/Flash-v1.3.0-nor8.apk
             apk-sizes.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -272,6 +299,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: foundry-rs/foundry-toolchain@v1
       - uses: gradle/actions/setup-gradle@v4
       - name: Cache Gradle dependencies and Robolectric android-all jars
         uses: actions/cache@v4
@@ -283,12 +311,26 @@ jobs:
           key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-robolectric-${{ runner.os }}-
+      - name: Deploy executor runtime for eth_call simulation (local anvil, anvil key #0)
+        run: |
+          nohup anvil --host 127.0.0.1 --port 8545 > anvil-sim.log 2>&1 &
+          for i in $(seq 1 40); do cast block-number --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1 && break; sleep 1; done
+          KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+          OUT=$(forge create contracts/src/FlashExecutor.sol:FlashExecutor --root . --rpc-url http://127.0.0.1:8545 --private-key "$KEY" --broadcast --constructor-args "[]" 2>&1)
+          echo "$OUT"
+          ADDR=$(echo "$OUT" | awk '/Deployed to:/{print $3}' | tail -1)
+          [ -n "$ADDR" ] || { echo "could not deploy runtime for simulation"; exit 1; }
+          mkdir -p app/src/main/assets
+          cast code "$ADDR" --rpc-url http://127.0.0.1:8545 > app/src/main/assets/flash_executor_runtime.bin
+          cast keccak "$(cat app/src/main/assets/flash_executor_runtime.bin)" > app/src/main/assets/flash_executor_runtime.keccak
+          echo "runtime bytes: $(( ($(wc -c < app/src/main/assets/flash_executor_runtime.bin) - 4) / 2 ))"
       - name: Run real scanner for 10 minutes against live endpoints (never fails on a quiet market)
         continue-on-error: true
         env:
           LIVE_SCAN: "1"
           LIVE_SCAN_SECONDS: "600"
           LIVE_SCAN_OUT: scan-proof
+          SIM_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.LiveScanProofTest' || echo "live scan gradle step returned non-zero (see artifacts)"
@@ -360,7 +402,7 @@ jobs:
             app/build/reports/androidTests/
 
   release:
-    name: GitHub Release flash-v1.2.0 (pons-flash, [release] commit or manual)
+    name: GitHub Release flash-v1.3.0 (pons-flash, [release] commit or manual)
     if: github.ref == 'refs/heads/pons-flash' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
     needs: [build, emulator]
     runs-on: ubuntu-latest
@@ -369,13 +411,13 @@ jobs:
         with:
           name: release-apk
           path: release-apk
-      - name: Create official release flash-v1.2.0 (not Latest, Pons Launcher stays Latest)
+      - name: Create official release flash-v1.3.0 (not Latest, Pons Launcher stays Latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -R release-apk
-          cp "$(find release-apk -name Flash-v1.2.0.apk | head -1)" Flash-v1.2.0.apk
-          gh release create flash-v1.2.0 Flash-v1.2.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          cp "$(find release-apk -name Flash-v1.3.0.apk | head -1)" Flash-v1.3.0.apk
+          gh release create flash-v1.3.0 Flash-v1.3.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --latest=false \
-            --title "Flash v1.2.0" \
-            --notes "Flash v1.2.0 official release from branch pons-flash (package app.flash, versionName 1.2.0, versionCode 8). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+            --title "Flash v1.3.0" \
+            --notes "Flash v1.3.0 official release from branch pons-flash (package app.flash, versionName 1.3.0, versionCode 20). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."

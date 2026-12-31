@@ -1,6 +1,9 @@
 package app.flash.ui.state
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.flash.crypto.ApiKeyCatalog
@@ -10,6 +13,7 @@ import app.flash.crypto.DexAggregatorClient
 import app.flash.crypto.EvmCrypto
 import app.flash.crypto.EvmRpcClient
 import app.flash.crypto.EvmTxResult
+import app.flash.crypto.ExecutorDiscovery
 import app.flash.crypto.FlashAbi
 import app.flash.crypto.KeyVault
 import app.flash.crypto.MultiChainKeys
@@ -19,12 +23,16 @@ import app.flash.data.ApiKeySummary
 import app.flash.data.AppTab
 import app.flash.data.AppThemeMode
 import app.flash.data.ChainSpec
+import app.flash.data.DealCodec
+import app.flash.data.ExecutionMode
 import app.flash.data.FlashSettings
 import app.flash.data.FlashStrategy
 import app.flash.data.LocalPrefsStore
 import app.flash.data.MultiChainWallet
 import app.flash.data.PriceService
 import app.flash.data.RpcTestStatus
+import app.flash.data.ScanCacheStore
+import app.flash.data.StrategyChip
 import app.flash.data.TokenHolding
 import app.flash.data.TxStatus
 import app.flash.execution.AutoDecision
@@ -63,9 +71,8 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
 import java.security.MessageDigest
-import java.time.LocalDate
-import java.time.ZoneOffset
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 
 enum class SettingsPage {
@@ -95,7 +102,6 @@ data class FlashUiState(
     val balances: List<TokenHolding> = emptyList(),
     val balancesLoading: Boolean = false,
     val balanceErrors: Map<String, String> = emptyMap(),
-    val strategyFilter: Set<FlashStrategy> = FlashStrategy.entries.toSet(),
     val scanDeals: List<Deal> = emptyList(),
     val scanRunning: Boolean = false,
     val scanUpdatedAtMs: Long = 0L,
@@ -119,8 +125,24 @@ data class FlashUiState(
     val addressesMarkdown: String = "",
     val revealedSeedWords: String? = null,
     val autoFlashArmedChains: Set<String> = emptySet(),
-    val dailyGasSpentUsd: Double = 0.0
+    val dailyGasSpentUsd: Double = 0.0,
+    /** A1: per-chain rediscovery status, e.g. "Executor found on-chain". */
+    val executorDiscovery: Map<String, String> = emptyMap(),
+    /** A1: routers not yet allowlisted on the owner's executor, per chain. */
+    val missingRoutersByChain: Map<String, List<String>> = emptyMap(),
+    val networkOffline: Boolean = false,
+    val slowNetwork: Boolean = false
 ) {
+    /** C2: deal list filtered by the single selected strategy chip. C4: starred deals pinned first. */
+    val visibleDeals: List<Deal>
+        get() = scanDeals
+            .filter { it.best.strategy in settings.strategyChip.strategies }
+            .sortedWith(
+                compareByDescending<Deal> { it.id in settings.starredDealIds }
+                    .thenByDescending { it.isGreen }
+                    .thenByDescending { it.best.netProfitUsd }
+            )
+
     val activeWallet: MultiChainWallet?
         get() = wallets.firstOrNull { it.id == activeWalletId } ?: wallets.firstOrNull()
 
@@ -145,7 +167,11 @@ data class FlashUiState(
     fun isLowGas(chainId: String): Boolean {
         val bal = balances.firstOrNull { it.chainId == chainId && it.isNative } ?: return true
         val usd = bal.usdValue ?: 0.0
-        return usd < settings.gasFloorUsd
+        return usd < MIN_GAS_USD
+    }
+
+    companion object {
+        const val MIN_GAS_USD = 0.5
     }
 }
 
@@ -157,11 +183,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     private val prices = PriceService()
     private val apiKeyStore = ApiKeyStore(application)
     private val aggregators = DexAggregatorClient(apiKeys = { id -> runCatching { apiKeyStore.get(id) }.getOrNull() })
+    private val scanCache = ScanCacheStore(application)
     private val scanner = FlashScanner(
         ScannerDeps(
             aggregators = aggregators,
             evmRpc = evmRpc,
-            prices = prices
+            prices = prices,
+            cache = scanCache
         )
     )
     private val engine = FlashExecutionEngine(evmRpc, aggregators)
@@ -172,6 +200,10 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     private var autoState = AutoFlashState()
     private val inFlightChains = mutableSetOf<String>()
     private var gasDay: String = utcDayString()
+    private var pendingPollJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val lastGreenByDeal = ConcurrentHashMap<String, Boolean>()
+    private val lastPendingPollMs = ConcurrentHashMap<String, Long>()
 
     private val crashHandler = CoroutineExceptionHandler { _, error ->
         runCatching { CrashReporter.noteHandled(getApplication(), error) }
@@ -211,6 +243,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             gasDay = utcDayString()
             val gasToday = if (savedDay == gasDay) savedGas else 0.0
             val p = if (offlineMode) emptyMap() else runCatching { prices.fetchNativePricesUsd() }.getOrDefault(emptyMap())
+            val cachedDeals = runCatching { scanCache.loadDeals() }.getOrDefault(emptyList())
             _uiState.update {
                 it.copy(
                     settings = loadedSettings,
@@ -223,12 +256,20 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     addressesMarkdown = addressesDoc,
                     nativePricesUsd = p,
                     apiKeys = apiKeySummaries(),
-                    dailyGasSpentUsd = gasToday
+                    dailyGasSpentUsd = gasToday,
+                    scanDeals = cachedDeals,
+                    scanUpdatedAtMs = cachedDeals.maxOfOrNull { it.updatedAtMs } ?: 0L
                 )
             }
+            cachedDeals.forEach { lastGreenByDeal[it.id] = it.isGreen }
             updateArmedChains()
-            if (loadedWallets.isNotEmpty()) refreshBalances()
+            registerNetworkCallback()
+            if (loadedWallets.isNotEmpty()) {
+                refreshBalances()
+                rediscoverExecutors()
+            }
             startScanLoop()
+            startPendingPolling()
             updateForegroundService()
         }
     }
@@ -261,6 +302,16 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 
+    /** A1: keccak256 of the runtime bytecode this build ships (embedded from the compiled artifact). */
+    private fun loadRuntimeCodeHashHex(): String? {
+        return runCatching {
+            val runtimeBin = appContext.assets.open("flash_executor_runtime.bin").bufferedReader().use { it.readText() }.trim()
+            if (runtimeBin.removePrefix("0x").length > 4) return@runCatching ExecutorDiscovery.runtimeCodeKeccak(runtimeBin)
+            val keccakFile = appContext.assets.open("flash_executor_runtime.keccak").bufferedReader().use { it.readText() }.trim()
+            keccakFile.takeIf { it.isNotEmpty() }?.let { "0x" + it.removePrefix("0x") }
+        }.getOrNull()
+    }
+
     // ---------- Navigation ----------
     fun selectTab(tab: AppTab) = _uiState.update { it.copy(selectedTab = tab, settingsOpen = false, settingsPage = SettingsPage.HOME) }
     fun setSettingsOpen(open: Boolean) = _uiState.update { it.copy(settingsOpen = open, settingsPage = SettingsPage.HOME) }
@@ -273,14 +324,6 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(settingsPage = page, walletSettingsId = walletId ?: if (page == SettingsPage.WALLET_DETAIL) it.walletSettingsId else null)
         }
-    }
-
-    fun setHeaderChain(chainId: String) {
-        val current = _uiState.value.settings
-        if (current.headerChainId == chainId) return
-        val updated = current.copy(headerChainId = chainId)
-        prefs.saveSettings(updated)
-        _uiState.update { it.copy(settings = updated) }
     }
 
     fun toggleChainsExpanded() = _uiState.update { it.copy(chainsExpanded = !it.chainsExpanded) }
@@ -300,12 +343,6 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(settings = updated, walletEditMessage = "App icon set to ${v.label}. Your launcher may take a few seconds to update the icon.") }
     }
 
-    fun setSlippagePct(pct: Double) {
-        val updated = _uiState.value.settings.copy(defaultSlippagePct = pct.coerceIn(0.05, 25.0))
-        prefs.saveSettings(updated)
-        _uiState.update { it.copy(settings = updated) }
-    }
-
     fun setAutoFlashEnabled(enabled: Boolean) {
         val updated = _uiState.value.settings.copy(autoFlashEnabled = enabled)
         prefs.saveSettings(updated)
@@ -313,13 +350,38 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         updateForegroundService()
     }
 
-    fun setAutoFlashLimits(minNetUsd: Double, maxGasUsd: Double, dailyCapUsd: Double, gasFloorUsd: Double) {
+    /** C3: Auto (Flash picks size/slippage/sizing) vs Manual (owner loan size, slippage, optional min net). */
+    fun setExecutionMode(mode: ExecutionMode) {
+        val updated = _uiState.value.settings.copy(executionMode = mode)
+        prefs.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+        forceScan.trySend(Unit)
+    }
+
+    fun setManualExecution(loanSizeUsd: Double, slippageBps: Int, minNetUsd: Double) {
         val updated = _uiState.value.settings.copy(
-            autoFlashMinNetUsd = minNetUsd.coerceAtLeast(0.0),
-            autoFlashMaxGasUsd = maxGasUsd.coerceAtLeast(0.0),
-            autoFlashDailyGasCapUsd = dailyCapUsd.coerceAtLeast(0.0),
-            gasFloorUsd = gasFloorUsd.coerceAtLeast(0.0)
+            manualLoanSizeUsd = loanSizeUsd.coerceAtLeast(1.0),
+            manualSlippageBps = slippageBps.coerceIn(1, 2500),
+            manualMinNetUsd = minNetUsd.coerceAtLeast(0.0)
         )
+        prefs.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+        forceScan.trySend(Unit)
+    }
+
+    /** C2: single-select strategy chip; persisted across restarts; filters the list immediately. */
+    fun setStrategyChip(chip: StrategyChip) {
+        val updated = _uiState.value.settings.copy(strategyChip = chip)
+        prefs.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+        forceScan.trySend(Unit)
+    }
+
+    /** C4: star a deal; pinned on top, persisted, rescanned every cycle, notified when green. */
+    fun toggleStar(dealId: String) {
+        val cur = _uiState.value.settings
+        val next = if (dealId in cur.starredDealIds) cur.starredDealIds - dealId else cur.starredDealIds + dealId
+        val updated = cur.copy(starredDealIds = next)
         prefs.saveSettings(updated)
         _uiState.update { it.copy(settings = updated) }
     }
@@ -335,23 +397,12 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         if (chainId == "rh" && enabled) return
         val current = _uiState.value.settings.enabledChainIds.toMutableSet()
         if (enabled) current.add(chainId) else current.remove(chainId)
-        val updated = _uiState.value.settings.copy(
-            enabledChainIds = current,
-            headerChainId = if (enabled) chainId else if (updatedHeader(current)) _uiState.value.settings.headerChainId else current.firstOrNull() ?: "eth"
-        )
+        val updated = _uiState.value.settings.copy(enabledChainIds = current)
         prefs.saveSettings(updated)
         _uiState.update { it.copy(settings = updated) }
         updateArmedChains()
         refreshBalances()
-    }
-
-    private fun updatedHeader(enabled: Set<String>): Boolean = _uiState.value.settings.headerChainId in enabled
-
-    fun setStrategyFilter(strategy: FlashStrategy, on: Boolean) {
-        val cur = _uiState.value.strategyFilter.toMutableSet()
-        if (on) cur.add(strategy) else cur.remove(strategy)
-        _uiState.update { it.copy(strategyFilter = cur) }
-        forceScan.trySend(Unit)
+        rediscoverExecutors()
     }
 
     fun setCustomRpc(chainId: String, rpcUrl: String) {
@@ -421,6 +472,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshBalances()
                 updateArmedChains()
+                rediscoverExecutors()
                 updateForegroundService()
             }.onFailure { err -> _uiState.update { it.copy(walletActionMessage = err.message ?: "Wallet creation failed") } }
         }
@@ -439,6 +491,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(wallets = next, activeWalletId = wallet.id, walletActionMessage = "Imported ${wallet.nickname} (EVM)") }
                 refreshBalances()
                 updateArmedChains()
+                rediscoverExecutors()
                 updateForegroundService()
             }.onFailure { err -> _uiState.update { it.copy(walletActionMessage = err.message ?: "Invalid seed phrase") } }
         }
@@ -454,6 +507,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(wallets = next, activeWalletId = wallet.id, walletActionMessage = "Imported ${wallet.nickname} (EVM)") }
                 refreshBalances()
                 updateArmedChains()
+                rediscoverExecutors()
                 updateForegroundService()
             }.onFailure { err -> _uiState.update { it.copy(walletActionMessage = err.message ?: "Invalid private key") } }
         }
@@ -467,6 +521,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(activeWalletId = walletId, revealedSeedWords = null, walletEditMessage = "Active wallet is now $name") }
             refreshBalances()
             updateArmedChains()
+            rediscoverExecutors()
             updateForegroundService()
         }
     }
@@ -556,8 +611,125 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateArmedChains() {
         val s = _uiState.value
-        val armed = s.settings.enabledChainIds.filter { it in ChainRegistry.CHAINS.map { c -> c.id } && s.executorFor(it) != null }.toSet()
+        val armed = if (s.activeWallet == null) emptySet() else s.settings.enabledChainIds
+            .filter { it in ChainRegistry.CHAINS.map { c -> c.id } && s.executorFor(it) != null }
+            .toSet()
         _uiState.update { it.copy(autoFlashArmedChains = armed) }
+    }
+
+    // ---------- A1: executor rediscovery + routers allow-list ----------
+    fun rediscoverExecutors() {
+        val s = _uiState.value
+        val wallet = s.activeWallet ?: return
+        if (offlineMode) return
+        val runtimeHash = loadRuntimeCodeHashHex() ?: return
+        val chains = ChainRegistry.CHAINS.filter { it.id in s.settings.enabledChainIds }
+        if (chains.isEmpty()) return
+        launchSafe {
+            val results = supervisorScope {
+                chains.map { ch ->
+                    async(crashHandler) {
+                        runCatching {
+                            ExecutorDiscovery.discover(
+                                rpc = evmRpc,
+                                chainId = ch.id,
+                                rpcUrl = rpcUrlFor(ch),
+                                wallet = wallet.evmAddress,
+                                runtimeCodeKeccakHex = runtimeHash,
+                                routers = ChainRegistry.routersForChain(ch.id)
+                            )
+                        }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (_uiState.value.activeWallet?.id != wallet.id) return@launchSafe
+            val discovery = _uiState.value.executorDiscovery.toMutableMap()
+            val missing = _uiState.value.missingRoutersByChain.toMutableMap()
+            val executors = _uiState.value.executorsByChain.toMutableMap()
+            results.forEach { r ->
+                discovery[r.chainId] = r.note
+                if (r.foundAddress != null) {
+                    executors["${wallet.id}_${r.chainId}"] = r.foundAddress
+                }
+                if (r.missingTargets.isNotEmpty()) missing[r.chainId] = r.missingTargets else missing.remove(r.chainId)
+            }
+            prefs.saveExecutors(executors)
+            _uiState.update { it.copy(executorDiscovery = discovery, missingRoutersByChain = missing, executorsByChain = executors) }
+            updateArmedChains()
+            updateForegroundService()
+        }
+    }
+
+    /** A1: allow every missing router in ONE setAllowedTargets transaction. Never deploys a new executor. */
+    fun allowRouters(chainId: String) {
+        val s = _uiState.value
+        val wallet = s.activeWallet ?: return
+        val executor = s.executorFor(chainId) ?: run {
+            _uiState.update { it.copy(walletActionMessage = "No executor found on ${ChainRegistry.chainById(chainId).name}") }
+            return
+        }
+        val targets = s.missingRoutersByChain[chainId]?.takeIf { it.isNotEmpty() } ?: ChainRegistry.routersForChain(chainId)
+        if (targets.isEmpty()) return
+        if (offlineMode) {
+            _uiState.update { it.copy(walletActionMessage = "Offline test mode: network is disabled") }
+            return
+        }
+        val chain = ChainRegistry.chainById(chainId)
+        val url = rpcUrlFor(chain)
+        _uiState.update { it.copy(walletBusy = true, walletActionMessage = "Allow routers on ${chain.name} (1 tx)…") }
+        launchSafe {
+            runCatching {
+                val pk = runCatching { vault.getPrivateKey(wallet.id) }.getOrNull() ?: error("No EVM private key found for this wallet.")
+                val data = FlashAbi.executorSetAllowedTargets(targets, true)
+                when (val res = evmRpc.sendSignedTransaction(chain, url, pk, wallet.evmAddress, executor, data, BigInteger.ZERO)) {
+                    is EvmTxResult.Sent -> {
+                        appendActivity(wallet.id, chainId, "Allow routers", "Allow ${targets.size} routers (1 tx)", TxStatus.PENDING, res.txHash, "${chain.explorerBaseUrl}/tx/${res.txHash}", isAuto = false)
+                        var receipt: app.flash.crypto.EvmReceipt? = null
+                        for (attempt in 0 until 30) {
+                            receipt = evmRpc.getTransactionReceipt(url, res.txHash).getOrNull()
+                            if (receipt != null) break
+                            delay(2_000L)
+                        }
+                        if (receipt?.statusOk == true) {
+                            _uiState.update {
+                                it.copy(
+                                    walletBusy = false,
+                                    missingRoutersByChain = it.missingRoutersByChain - chainId,
+                                    walletActionMessage = "Routers allowed on ${chain.name} (${targets.size} targets, 1 tx)"
+                                )
+                            }
+                            rediscoverExecutors()
+                        } else {
+                            _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Allow routers tx sent: ${res.txHash.take(14)}…") }
+                        }
+                    }
+                    is EvmTxResult.Error -> _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Allow routers failed: ${res.message}") }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(walletBusy = false, walletActionMessage = "Allow routers failed: ${err.message ?: "unknown error"}") }
+            }
+        }
+    }
+
+    // ---------- D4: network reconnect triggers an immediate rescan ----------
+    private fun registerNetworkCallback() {
+        if (offlineMode) return
+        runCatching {
+            val cm = appContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    _uiState.update { it.copy(networkOffline = false) }
+                    forceScan.trySend(Unit)
+                    refreshBalances()
+                }
+                override fun onLost(network: android.net.Network) {
+                    _uiState.update { it.copy(networkOffline = true) }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
     }
 
     private fun updateForegroundService() {
@@ -570,12 +742,26 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- Scanner loop (nonstop, min 2 s gap, pull-to-refresh wakes it) ----------
+    /** D1: the scanner has a 12 s deadline; this watchdog cancels and restarts a stuck cycle. */
     private fun startScanLoop() {
         if (scanJob?.isActive == true) return
         scanJob = viewModelScope.launch(crashHandler + Dispatchers.IO) {
             while (isActive) {
                 val started = System.currentTimeMillis()
-                runOneCycle()
+                val finished = withTimeoutOrNull(20_000L) {
+                    runOneCycle()
+                    true
+                } ?: false
+                if (!finished) {
+                    _uiState.update { st ->
+                        st.copy(
+                            scanRunning = false,
+                            scanCycleMs = System.currentTimeMillis() - started,
+                            cycleStats = (st.cycleStats ?: CycleStats((st.cycleStats?.cycleNumber ?: 0) + 1, started, System.currentTimeMillis(), 1L, 0, 0, 0, 0, emptyMap(), emptyMap(), emptyList(), emptyList()))
+                                .copy(errors = listOf("Scan watchdog cancelled a stuck cycle and restarted"), finishedAtMs = System.currentTimeMillis())
+                        )
+                    }
+                }
                 val elapsed = System.currentTimeMillis() - started
                 val waitMs = (2000L - elapsed).coerceAtLeast(1L)
                 withTimeoutOrNull(if (offlineMode) 5000L else waitMs) { forceScan.receive() }
@@ -587,12 +773,18 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val s = _uiState.value
         val rpcs = s.settings.enabledChainIds.associateWith { id -> rpcUrlFor(ChainRegistry.chainById(id)) }
         val execs = s.settings.enabledChainIds.mapNotNull { id -> s.executorFor(id)?.let { id to it } }.toMap()
+        // C2: scan the shown chip strategies plus any starred deal's strategy (C4 rescans stars every cycle).
+        val strategies = s.settings.strategyChip.strategies.toMutableSet()
+        s.scanDeals.filter { it.id in s.settings.starredDealIds }.forEach { strategies.add(it.best.strategy) }
         return ScanRequest(
             enabledChainIds = s.settings.enabledChainIds,
-            strategies = s.strategyFilter,
+            strategies = strategies,
             rpcUrls = rpcs,
             walletAddress = s.activeWallet?.evmAddress.orEmpty(),
-            executorByChain = execs
+            executorByChain = execs,
+            manualLoanSizeUsd = s.settings.manualSizedLoanUsd,
+            slippageBps = s.settings.effectiveSlippageBps,
+            cycleDeadlineMs = FlashSettings.SCAN_CYCLE_DEADLINE_MS
         )
     }
 
@@ -618,20 +810,39 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(scanRunning = true) }
         try {
             scanner.scan(scanRequest()).collect { deal ->
+                val starred = deal.id in _uiState.value.settings.starredDealIds
+                val wasGreen = lastGreenByDeal.put(deal.id, deal.isGreen)
+                if (deal.isGreen && starred && wasGreen == false) {
+                    runCatching {
+                        AutoFlashService.notifyStarred(
+                            appContext,
+                            "${deal.chainName} ${deal.pairLabel} green ${(if (deal.best.netProfitUsd >= 0) "+" else "") + app.flash.data.ScanSizes.format(deal.best.netProfitUsd)}"
+                        )
+                    }
+                }
                 _uiState.update { st ->
                     val merged = (st.scanDeals.filterNot { it.id == deal.id } + deal)
-                        .sortedWith(compareByDescending<Deal> { it.isGreen }.thenByDescending { it.best.netProfitUsd })
+                        .sortedWith(compareByDescending<Deal> { it.id in st.settings.starredDealIds }.thenByDescending { it.isGreen }.thenByDescending { it.best.netProfitUsd })
                     st.copy(scanDeals = merged, scanUpdatedAtMs = System.currentTimeMillis())
                 }
+                runCatching { scanCache.saveDeals(_uiState.value.scanDeals) }
                 considerAuto(deal)
             }
             val stats = scanner.lastCycle.value
+            val stateNow = _uiState.value
+            val mergedNow = stateNow.scanDeals
+            // Keep cached cards fresh at cycle end: drop deals not seen in this cycle only if older than 60 s.
+            val cutoff = System.currentTimeMillis() - 60_000L
+            val pruned = mergedNow.filter { it.updatedAtMs == 0L || it.updatedAtMs >= cutoff || it.id in stateNow.settings.starredDealIds }
+            runCatching { scanCache.saveDeals(pruned) }
             _uiState.update { st ->
                 st.copy(
                     scanRunning = false,
+                    scanDeals = pruned,
                     cycleStats = stats,
                     scanCycleMs = stats?.durationMs ?: st.scanCycleMs,
-                    scanUpdatedAtMs = stats?.finishedAtMs ?: System.currentTimeMillis()
+                    scanUpdatedAtMs = stats?.finishedAtMs ?: System.currentTimeMillis(),
+                    slowNetwork = (stats?.durationMs ?: 0L) > 8_000L
                 )
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -647,8 +858,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Pull-to-refresh forces an immediate cycle (min gap 2 s still holds inside the loop). */
+    /** Pull-to-refresh forces an immediate cycle and re-verifies executors on every enabled chain (A1). */
     fun runScanner() {
+        rediscoverExecutors()
         forceScan.trySend(Unit)
     }
 
@@ -663,7 +875,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         var launch: Pair<Deal, ExecutionContext>? = null
         synchronized(autoLock) {
             autoState = autoController.onQuote(autoState, deal)
-            val decision = autoController.evaluate(deal, armed, s.settings, autoState)
+            val decision = autoController.evaluate(deal, armed, s.settings, autoState, s.settings.strategyChip.strategies)
             if (decision !is AutoDecision.Execute) return
             if (deal.chainId in inFlightChains) return
             inFlightChains.add(deal.chainId)
@@ -674,8 +886,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                 chain = ChainRegistry.chainById(deal.chainId),
                 rpcUrl = rpcUrlFor(ChainRegistry.chainById(deal.chainId)),
                 sendRpcUrl = if (deal.chainId == "eth") FLASHBOTS_PROTECT_RPC else rpcUrlFor(ChainRegistry.chainById(deal.chainId)),
-                slippageBps = (s.settings.defaultSlippagePct * 100).toInt().coerceIn(5, 2500),
-                minNetUsd = s.settings.autoFlashMinNetUsd,
+                slippageBps = s.settings.effectiveSlippageBps,
+                minNetUsd = s.settings.effectiveMinNetUsd,
                 priceInUsd = priceIn,
                 isAuto = true
             )
@@ -697,6 +909,11 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(walletActionMessage = "Deploy FlashExecutor on ${ChainRegistry.chainById(deal.chainId).name} first.") }
             return
         }
+        val priceUsd = s.nativePricesUsd[deal.chainId] ?: 0.0
+        if (priceUsd <= 0.0) {
+            _uiState.update { it.copy(walletActionMessage = "No live native price for ${ChainRegistry.chainById(deal.chainId).name}") }
+            return
+        }
         if (s.execBadges[deal.id]?.phase == ExecPhase.SIGNING || s.execBadges[deal.id]?.phase == ExecPhase.SENT) return
         synchronized(autoLock) {
             if (deal.chainId in inFlightChains) return
@@ -711,9 +928,9 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             chain = chain,
             rpcUrl = rpc,
             sendRpcUrl = if (deal.chainId == "eth") FLASHBOTS_PROTECT_RPC else rpc,
-            slippageBps = (s.settings.defaultSlippagePct * 100).toInt().coerceIn(5, 2500),
-            minNetUsd = s.settings.autoFlashMinNetUsd,
-            priceInUsd = s.nativePricesUsd[deal.chainId] ?: 1.0,
+            slippageBps = s.settings.effectiveSlippageBps,
+            minNetUsd = s.settings.effectiveMinNetUsd,
+            priceInUsd = priceUsd,
             isAuto = false
         )
         launchSafe { runTrade(deal, deal.best, ctx) }
@@ -734,13 +951,19 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             val chain = baseCtx.chain
             val finalBadge: ExecBadge = when {
                 outcome.ok && outcome.txHash.isNotBlank() && outcome.reason == "pending" ->
-                    ExecBadge(deal.id, ExecPhase.SENT, "Sent", outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd)
+                    ExecBadge(deal.id, ExecPhase.SENT, "Sent (tx ${outcome.txHash.take(8)}…)", outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd)
                 outcome.ok -> ExecBadge(
                     deal.id, ExecPhase.DONE,
-                    outcome.realizedNetUsd?.let { (if (it >= 0) "+" else "") + app.flash.data.ScanSizes.format(kotlin.math.round(it * 100) / 100) + " ✓" } ?: "Sent ✓",
+                    outcome.realizedNetUsd?.let { "Landed " + (if (it >= 0) "+" else "") + app.flash.data.ScanSizes.format(kotlin.math.round(it * 100) / 100) + " ✓" } ?: "Landed ✓",
                     outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd
                 )
-                else -> ExecBadge(deal.id, if (outcome.skipped) ExecPhase.SKIPPED else ExecPhase.FAILED, "Skipped (${outcome.reason})", outcome.txHash, outcome.explorerUrl)
+                outcome.reason == "reverted" || outcome.reason == "failed" || outcome.reason == "done" ->
+                    ExecBadge(deal.id, ExecPhase.FAILED, "Reverted · gas ${app.flash.data.ScanSizes.format(kotlin.math.round(outcome.gasPaidUsd * 100) / 100)}", outcome.txHash, outcome.explorerUrl)
+                else -> ExecBadge(
+                    deal.id, ExecPhase.SKIPPED,
+                    "Skipped (${outcome.message.takeIf { it.isNotBlank() }?.take(60) ?: outcome.reason})",
+                    outcome.txHash, outcome.explorerUrl, outcome.expectedNetUsd
+                )
             }
             _uiState.update { it.copy(execBadges = it.execBadges + (deal.id to finalBadge)) }
             synchronized(autoLock) {
@@ -768,12 +991,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     outcome.ok -> TxStatus.CONFIRMED
                     else -> TxStatus.FAILED
                 }
+                val expected = outcome.expectedNetUsd?.let { " · exp ${(if (it >= 0) "+" else "") + app.flash.data.ScanSizes.format(kotlin.math.round(it * 100) / 100)}" } ?: ""
                 val rec = ActivityRecord(
                     id = UUID.randomUUID().toString(),
                     walletId = baseCtx.walletAddress,
                     chainId = deal.chainId,
                     strategyOrAction = deal.pairLabel,
-                    summary = "${if (baseCtx.isAuto) "Auto" else "Manual"} · ${deal.best.routeLabel}",
+                    summary = "${if (baseCtx.isAuto) "Auto" else "Manual"} · ${deal.best.routeLabel}$expected",
                     status = status,
                     txHash = outcome.txHash,
                     explorerUrl = outcome.explorerUrl,
@@ -859,6 +1083,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                     executorsByChain = updated,
                                     walletBusy = false,
                                     deployInProgressChainId = null,
+                                    executorDiscovery = it.executorDiscovery + (chainId to "Executor found on-chain"),
+                                    missingRoutersByChain = it.missingRoutersByChain - chainId,
                                     walletEditMessage = "Deployed $deployed on ${chain.name} (${targets.size} targets allowlisted)",
                                     walletActionMessage = "Deployed $deployed on ${chain.name}"
                                 )
@@ -947,32 +1173,76 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Activity & receipt polling ----------
-    fun refreshPendingReceipts() {
-        val pending = _uiState.value.activity.filter { it.status == TxStatus.PENDING }
-        if (pending.isEmpty() || offlineMode) return
-        launchSafe {
-            val updated = _uiState.value.activity.map { rec ->
-                if (rec.status != TxStatus.PENDING) return@map rec
-                val ch = ChainRegistry.chainById(rec.chainId)
-                val url = rpcUrlFor(ch)
-                val r = evmRpc.getTransactionReceipt(url, rec.txHash).getOrNull() ?: return@map rec
-                val gasEth = r.gasUsed.multiply(r.effectiveGasPrice).toBigDecimal()
-                    .divide(BigDecimal.TEN.pow(18), MathContext.DECIMAL64).toDouble()
-                if (rec.strategyOrAction == "Deploy FlashExecutor" && r.contractAddress != null) {
-                    val map = _uiState.value.executorsByChain + ("${rec.walletId}_${rec.chainId}" to r.contractAddress)
-                    prefs.saveExecutors(map)
-                    _uiState.update { it.copy(executorsByChain = map) }
-                    updateArmedChains()
-                }
-                rec.copy(
-                    status = if (r.statusOk) TxStatus.CONFIRMED else TxStatus.FAILED,
-                    gasPaidLabel = String.format(Locale.US, "%.6f %s", gasEth, ch.nativeSymbol)
-                )
+    // ---------- A5: automatic pending receipt polling ----------
+    /** Polls every pending tx: every 2 s on Base/Arbitrum, every 6 s on Ethereum. Resumes on app start. */
+    private fun startPendingPolling() {
+        if (pendingPollJob?.isActive == true) return
+        pendingPollJob = viewModelScope.launch(crashHandler + Dispatchers.IO) {
+            while (isActive) {
+                runCatching { pollPendingOnce() }
+                delay(1_000L)
             }
+        }
+    }
+
+    private suspend fun pollPendingOnce() {
+        if (offlineMode) return
+        val snapshot = _uiState.value
+        val pending = snapshot.activity.filter { it.status == TxStatus.PENDING }
+        if (pending.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val results = supervisorScope {
+            pending.map { rec ->
+                async(crashHandler) {
+                    val ch = ChainRegistry.chainById(rec.chainId)
+                    val interval = if (rec.chainId == "eth") 6_000L else 2_000L
+                    val last = lastPendingPollMs[rec.txHash] ?: 0L
+                    if (now - last < interval) return@async rec
+                    lastPendingPollMs[rec.txHash] = now
+                    val ageMs = now - rec.timestampMillis
+                    if (ageMs > 10 * 60_000L) {
+                        val reason = "Dropped: not mined in 10 min (check gas balance on ${ch.name})"
+                        return@async rec.copy(
+                            status = TxStatus.DROPPED,
+                            errorReason = reason,
+                            summary = rec.summary + " · $reason"
+                        )
+                    }
+                    val url = rpcUrlFor(ch)
+                    val r = evmRpc.getTransactionReceipt(url, rec.txHash).getOrNull() ?: return@async rec
+                    val gasEth = r.gasUsed.multiply(r.effectiveGasPrice).toBigDecimal()
+                        .divide(BigDecimal.TEN.pow(18), MathContext.DECIMAL64).toDouble()
+                    if (rec.strategyOrAction == "Deploy FlashExecutor" && r.contractAddress != null) {
+                        val map = _uiState.value.executorsByChain + ("${rec.walletId}_${rec.chainId}" to r.contractAddress)
+                        prefs.saveExecutors(map)
+                        _uiState.update {
+                            it.copy(
+                                executorsByChain = map,
+                                executorDiscovery = it.executorDiscovery + (rec.chainId to "Executor found on-chain")
+                            )
+                        }
+                        updateArmedChains()
+                    }
+                    rec.copy(
+                        status = if (r.statusOk) TxStatus.CONFIRMED else TxStatus.FAILED,
+                        gasPaidLabel = String.format(Locale.US, "%.6f %s", gasEth, ch.nativeSymbol),
+                        errorReason = if (r.statusOk) null else (rec.errorReason ?: "Reverted on-chain")
+                    )
+                }
+            }.awaitAll()
+        }
+        if (results.any { it.status != TxStatus.PENDING }) {
+            val byId = results.associateBy { it.id }
+            val updated = _uiState.value.activity.map { a -> byId[a.id] ?: a }
             prefs.saveActivity(updated)
             _uiState.update { it.copy(activity = updated) }
         }
+    }
+
+    /** Manual refresh from Activity: poll all pending receipts now. */
+    fun refreshPendingReceipts() {
+        lastPendingPollMs.clear()
+        launchSafe { pollPendingOnce() }
     }
 
     private fun appendActivity(

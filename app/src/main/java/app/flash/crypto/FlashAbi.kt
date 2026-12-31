@@ -252,34 +252,98 @@ object FlashAbi {
             "InvalidInitiator()" to "Aave callback initiator did not match FlashExecutor.",
             "ZeroAmount()" to "Borrow amount must be greater than zero.",
             "TargetNotAllowed(address)" to "Target contract is not allowlisted on FlashExecutor.",
-            "StepFailed(uint256,bytes)" to "A swap step reverted inside the router.",
-            "InsufficientProfit(uint256,uint256)" to "InsufficientProfit: result is below start balance + minProfit.",
+            "InsufficientProfit(uint256,uint256)" to "Result is below the contract's minimum profit.",
             "TransferFailed()" to "ERC-20 transfer or approve returned false."
         ).associate { (sig, msg) -> TradeAbi.sel(sig) to msg }
     }
 
+    /** Router error selectors taken from verified router ABIs / common Solidity custom errors. */
+    private val ROUTER_ERRORS: Map<String, String> by lazy {
+        listOf(
+            "TooLittleReceived()" to "Router refused: output below the minimum (price moved)",
+            "TooMuchRequested()" to "Router refused: input above the maximum",
+            "InsufficientBalance()" to "Router refused: insufficient token balance",
+            "SafeTransferFailed()" to "Router refused: token transfer failed",
+            "SafeTransferFromFailed()" to "Router refused: token transferFrom failed",
+            "ReentrancyGuardReentrantCall()" to "Router refused: reentrancy guard",
+            "TransferFailed()" to "Router refused: token transfer failed",
+            "ExecutionFailed(uint256,bytes)" to "Router refused: swap failed inside the router",
+            "InsufficientAllowance(uint256)" to "Router refused: allowance too low"
+        ).associate { (sig, msg) -> TradeAbi.sel(sig) to msg }
+    }
+
+    private fun hexBytesAt(d: String, offsetBytes: Int): String? {
+        val start = offsetBytes * 2
+        if (start + 64 > d.length) return null
+        val len = runCatching { BigInteger(d.substring(start, start + 64), 16).toInt() }.getOrNull() ?: return null
+        val dataStart = start + 64
+        if (len < 0 || dataStart + len * 2 > d.length) return null
+        return d.substring(dataStart, dataStart + len * 2)
+    }
+
+    /** Decodes an inner router revert payload (already without the 0x prefix). */
+    fun decodeRouterRevert(innerHex: String): String {
+        val d = innerHex.removePrefix("0x").lowercase(Locale.US)
+        if (d.length < 8) return "Router refused (no reason)"
+        val sel = d.substring(0, 8)
+        if (sel == "08c379a0") {
+            // Error(string) args are (length, data); decodeString expects an offset word first.
+            TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return "Router: $it" }
+        }
+        if (sel == "4e487b71") return "Router arithmetic error (panic)"
+        ROUTER_ERRORS[sel]?.let { return it }
+        if (sel == TradeAbi.sel("Error(string)")) {
+            TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return "Router: $it" }
+        }
+        return "Router refused (code 0x$sel)"
+    }
+
+    /**
+     * Plain-word revert decoding (A2). Known selectors map to short words; StepFailed's inner
+     * reason is decoded too. Unknown selectors show one short line: "Router refused (code 0x...)".
+     */
     fun decodeExecutorRevert(rawData: String?, fallback: String = "Simulation reverted"): String {
         val d = rawData?.removePrefix("0x").orEmpty().lowercase(Locale.US)
-        if (d.length >= 8) {
-            val sel = d.substring(0, 8)
-            if (sel == TradeAbi.sel("InsufficientProfit(uint256,uint256)") && d.length >= 8 + 128) {
-                val actual = runCatching { BigInteger(d.substring(8, 72), 16) }.getOrNull()
-                val minReq = runCatching { BigInteger(d.substring(72, 136), 16) }.getOrNull()
-                if (actual != null && minReq != null) {
-                    return "InsufficientProfit: actual=$actual wei, minRequired=$minReq wei"
+        if (d.length < 8) return fallback
+        val sel = d.substring(0, 8)
+        when (sel) {
+            TradeAbi.sel("InsufficientProfit(uint256,uint256)") -> {
+                if (d.length >= 8 + 128) {
+                    val actual = runCatching { BigInteger(d.substring(8, 72), 16) }.getOrNull()
+                    val minReq = runCatching { BigInteger(d.substring(72, 136), 16) }.getOrNull()
+                    if (actual != null && minReq != null) {
+                        return "InsufficientProfit: result is below minProfit (${actual} < ${minReq} raw)"
+                    }
                 }
+                return "InsufficientProfit: result is below minProfit"
             }
-            if (sel == TradeAbi.sel("TargetNotAllowed(address)") && d.length >= 8 + 64) {
-                val addr = "0x" + d.substring(32, 72)
-                return "TargetNotAllowed: $addr is not allowlisted on FlashExecutor."
+            TradeAbi.sel("TargetNotAllowed(address)") -> {
+                val addr = if (d.length >= 8 + 64) "0x" + d.substring(32, 72) else ""
+                return "TargetNotAllowed: $addr is not allowlisted (use Allow routers)"
             }
-            if (sel == TradeAbi.sel("StepFailed(uint256,bytes)") && d.length >= 8 + 64) {
-                val idx = runCatching { BigInteger(d.substring(8, 72), 16) }.getOrNull()
-                return "StepFailed at step #${idx ?: "?"}: router call reverted."
+            TradeAbi.sel("StepFailed(uint256,bytes)") -> {
+                if (d.length >= 8 + 128) {
+                    // Strip the 4-byte selector: offsets in the ABI head are relative to the arguments.
+                    val args = d.substring(8)
+                    val idx = runCatching { BigInteger(args.substring(0, 64), 16) }.getOrNull()?.toInt() ?: 0
+                    val off = runCatching { BigInteger(args.substring(64, 128), 16) }.getOrNull()?.toInt() ?: 128
+                    val inner = hexBytesAt(args, off)
+                    val innerMsg = if (inner != null) decodeRouterRevert(inner) else "Router refused (no reason)"
+                    return "Step ${idx + 1} failed: $innerMsg"
+                }
+                return "Step failed inside the router"
             }
-            EXECUTOR_ERRORS[sel]?.let { return it }
+            "08c379a0" -> {
+                TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return it }
+            }
+            "4e487b71" -> return "Arithmetic error (panic)"
+            TradeAbi.sel("Error(string)") -> {
+                TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return it }
+            }
         }
-        return TradeAbi.decodeRevert(rawData, fallback)
+        EXECUTOR_ERRORS[sel]?.let { return it }
+        ROUTER_ERRORS[sel]?.let { return it }
+        return "Router refused (code 0x$sel)"
     }
 
     data class AaveAccountData(

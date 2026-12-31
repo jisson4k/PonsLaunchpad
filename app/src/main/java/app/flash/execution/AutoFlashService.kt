@@ -86,6 +86,8 @@ class AutoFlashService : Service() {
     companion object {
         const val CHANNEL_SCAN = "flash_auto_scan"
         const val CHANNEL_TRADE = "flash_auto_trades"
+        const val CHANNEL_STAR = "flash_starred_green"
+        private const val STAR_NOTIF_ID = 1003
         const val NOTIF_ID = 1001
         const val ACTION_STOP = "app.flash.action.STOP_AUTO"
         private const val TRADE_NOTIF_ID = 1002
@@ -97,6 +99,30 @@ class AutoFlashService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, AutoFlashService::class.java))
+        }
+
+        /** C4: local notification when a starred deal turns green. */
+        fun notifyStarred(context: Context, text: String) {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_STAR) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_STAR, "Starred deals", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "A starred deal turned green"
+                    }
+                )
+            }
+            val open = PendingIntent.getActivity(
+                context, 3, Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_STAR)
+                .setSmallIcon(R.drawable.ic_flash_mark)
+                .setContentTitle("Starred deal is green")
+                .setContentText(text)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            runCatching { nm.notify(STAR_NOTIF_ID, notif) }
         }
 
         /** Posts one notification per executed trade, e.g. "+$2.81 on Base". */

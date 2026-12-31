@@ -37,5 +37,6 @@ data class ExecOutcome(
     val explorerUrl: String = "",
     val realizedNetUsd: Double? = null,
     val gasPaidUsd: Double = 0.0,
-    val message: String = ""
+    val message: String = "",
+    val expectedNetUsd: Double? = null
 )

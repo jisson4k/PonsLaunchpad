@@ -80,7 +80,7 @@ class FlashAbiTest {
     fun decodeExecutorRevertDecodesInsufficientProfitAndTargetNotAllowed() {
         val insSel = TradeAbi.sel("InsufficientProfit(uint256,uint256)")
         val rawIns = "0x" + insSel + TradeAbi.word(5L) + TradeAbi.word(10L)
-        assertTrue(FlashAbi.decodeExecutorRevert(rawIns).contains("actual=5 wei"))
+        assertTrue(FlashAbi.decodeExecutorRevert(rawIns).contains("InsufficientProfit") && FlashAbi.decodeExecutorRevert(rawIns).contains("5 < 10"))
 
         val targetSel = TradeAbi.sel("TargetNotAllowed(address)")
         val rawTarget = "0x" + targetSel + TradeAbi.wordAddr("0x000000000000000000000000000000000000dead")

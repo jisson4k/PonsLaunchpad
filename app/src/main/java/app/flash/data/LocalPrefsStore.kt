@@ -15,16 +15,16 @@ class LocalPrefsStore(context: Context) {
             val rpcObj = JSONObject()
             settings.customRpcByChain.forEach { (k, v) -> rpcObj.put(k, v) }
             put("customRpcByChain", rpcObj)
-            put("defaultSlippagePct", settings.defaultSlippagePct)
             put("themeMode", settings.themeMode.name)
             put("appIconVariant", settings.appIconVariant)
-            put("headerChainId", settings.headerChainId)
             put("autoFlashEnabled", settings.autoFlashEnabled)
-            put("autoFlashMinNetUsd", settings.autoFlashMinNetUsd)
-            put("autoFlashMaxGasUsd", settings.autoFlashMaxGasUsd)
-            put("autoFlashDailyGasCapUsd", settings.autoFlashDailyGasCapUsd)
-            put("gasFloorUsd", settings.gasFloorUsd)
             put("backgroundMode", settings.backgroundMode)
+            put("executionMode", settings.executionMode.name)
+            put("manualLoanSizeUsd", settings.manualLoanSizeUsd)
+            put("manualSlippageBps", settings.manualSlippageBps)
+            put("manualMinNetUsd", settings.manualMinNetUsd)
+            put("strategyChip", settings.strategyChip.name)
+            put("starredDealIds", JSONArray(settings.starredDealIds.toList()))
         }
         prefs.edit().putString(KEY_SETTINGS, obj.toString()).apply()
     }
@@ -46,20 +46,26 @@ class LocalPrefsStore(context: Context) {
                     if (v.isNotEmpty()) put(k, v)
                 }
             }
+            val stars = buildSet {
+                val arr = o.optJSONArray("starredDealIds")
+                if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i))
+            }
             FlashSettings(
                 enabledChainIds = enabled,
                 customRpcByChain = rpcs,
-                defaultSlippagePct = o.optDouble("defaultSlippagePct", 0.5),
                 themeMode = runCatching { AppThemeMode.valueOf(o.optString("themeMode")) }
                     .getOrDefault(AppThemeMode.SYSTEM),
                 appIconVariant = o.optString("appIconVariant", "navy").takeIf { it.isNotBlank() } ?: "navy",
-                headerChainId = o.optString("headerChainId", "eth").takeIf { it.isNotBlank() } ?: "eth",
                 autoFlashEnabled = o.optBoolean("autoFlashEnabled", true),
-                autoFlashMinNetUsd = o.optDouble("autoFlashMinNetUsd", 1.0).takeIf { it.isFinite() && it >= 0.0 } ?: 1.0,
-                autoFlashMaxGasUsd = o.optDouble("autoFlashMaxGasUsd", 2.0).takeIf { it.isFinite() && it >= 0.0 } ?: 2.0,
-                autoFlashDailyGasCapUsd = o.optDouble("autoFlashDailyGasCapUsd", 10.0).takeIf { it.isFinite() && it >= 0.0 } ?: 10.0,
-                gasFloorUsd = o.optDouble("gasFloorUsd", 0.5).takeIf { it.isFinite() && it >= 0.0 } ?: 0.5,
-                backgroundMode = o.optBoolean("backgroundMode", true)
+                backgroundMode = o.optBoolean("backgroundMode", true),
+                executionMode = runCatching { ExecutionMode.valueOf(o.optString("executionMode")) }
+                    .getOrDefault(ExecutionMode.AUTO),
+                manualLoanSizeUsd = o.optDouble("manualLoanSizeUsd", 1_000.0).takeIf { it.isFinite() && it > 0.0 } ?: 1_000.0,
+                manualSlippageBps = o.optInt("manualSlippageBps", 10).coerceIn(1, 2500),
+                manualMinNetUsd = o.optDouble("manualMinNetUsd", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                strategyChip = runCatching { StrategyChip.valueOf(o.optString("strategyChip")) }
+                    .getOrDefault(StrategyChip.ALL),
+                starredDealIds = stars
             )
         }.getOrDefault(FlashSettings())
     }

@@ -73,6 +73,7 @@ fun ActivityScreen(state: FlashUiState, viewModel: FlashViewModel) {
                     val chipColor = when (rec.status) {
                         TxStatus.CONFIRMED -> Color(0xFF2E9E5B)
                         TxStatus.FAILED -> MiuixTheme.colorScheme.error
+                        TxStatus.DROPPED -> MiuixTheme.colorScheme.error
                         TxStatus.PENDING -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                     }
                     Card(modifier = Modifier.fillMaxWidth().testTag("activity_row"), insideMargin = PaddingValues(12.dp)) {
@@ -102,6 +103,9 @@ fun ActivityScreen(state: FlashUiState, viewModel: FlashViewModel) {
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 maxLines = 1
                             )
+                            rec.errorReason?.takeIf { rec.status == TxStatus.DROPPED || rec.status == TxStatus.FAILED }?.let { reason ->
+                                Text(reason, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, maxLines = 2)
+                            }
                             if (rec.txHash.isNotBlank()) {
                                 TextButton(
                                     text = if (rec.explorerUrl.startsWith("https://")) "${middleEllipsis(rec.txHash, 8, 6)} ↗" else middleEllipsis(rec.txHash, 8, 6),

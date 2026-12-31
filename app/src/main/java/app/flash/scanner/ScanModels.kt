@@ -5,7 +5,7 @@ import app.flash.data.ChainFamily
 import app.flash.data.FlashSettings
 import app.flash.data.FlashStrategy
 
-enum class RouteKind { ROUND_TRIP, CROSS_VENUE, TRIANGULAR, LIQUIDATION }
+enum class RouteKind { ROUND_TRIP, CROSS_VENUE, TRIANGULAR }
 
 @Immutable
 data class RouteLeg(
@@ -50,9 +50,12 @@ data class ScanOpportunity(
     val source: String,
     val liquidityCapped: Boolean = false,
     val buySourceId: String = "",
-    val sellSourceId: String = ""
+    val sellSourceId: String = "",
+    val dustLossUsd: Double = 0.0,
+    val slippageBps: Int = FlashSettings.AUTO_SLIPPAGE_BPS
 ) {
-    val isGreen: Boolean get() = netProfitUsd >= FlashSettings.GREEN_MIN_NET_USD
+    /** B2: green when net after loan fee, gas and dust loss is above $0. */
+    val isGreen: Boolean get() = app.flash.execution.ExecutionMath.isGreen(netProfitUsd)
 }
 
 /** One pair: its best live opportunity now plus the size table. Stable id across cycles. */
@@ -75,13 +78,19 @@ data class Deal(
     val isGreen: Boolean get() = best.isGreen
 }
 
-/** What the scanner needs for one cycle. It never carries owner sizing or min-net settings. */
+/** What the scanner needs for one cycle. Sizing/slippage mirror the executor (A2/C3). */
 data class ScanRequest(
     val enabledChainIds: Set<String>,
     val strategies: Set<FlashStrategy> = FlashStrategy.entries.toSet(),
     val rpcUrls: Map<String, String> = emptyMap(),
     val walletAddress: String = "",
-    val executorByChain: Map<String, String> = emptyMap()
+    val executorByChain: Map<String, String> = emptyMap(),
+    /** Manual mode: one loan size in USD capped by liquidity. Null = Auto ladder. */
+    val manualLoanSizeUsd: Double? = null,
+    /** Per-leg slippage in bps used for the minimum-guaranteed-output sizing (A2). */
+    val slippageBps: Int = FlashSettings.AUTO_SLIPPAGE_BPS,
+    /** Hard per-cycle deadline (D1). Partial results are kept. */
+    val cycleDeadlineMs: Long = FlashSettings.SCAN_CYCLE_DEADLINE_MS
 )
 
 @Immutable
@@ -97,5 +106,6 @@ data class CycleStats(
     val sourceHealth: Map<String, String>,
     val chainLastRefreshMs: Map<String, Long>,
     val errors: List<String>,
-    val notes: List<String>
+    val notes: List<String>,
+    val droppedRows: List<String> = emptyList()
 )

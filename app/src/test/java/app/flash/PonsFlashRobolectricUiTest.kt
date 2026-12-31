@@ -54,7 +54,7 @@ class PonsFlashRobolectricUiTest {
         private val CUT_STRINGS = listOf(
             "Positions", "Sui", "Solana", "Collateral Swap", "Debt Swap", "Refinance",
             "Leverage Up", "Leverage Down", "Close Position", "Custom Steps", "Hot now",
-            "Scan depth", "Loan size", "SPL", "Pons v3", "Pons V3", "SampleData"
+            "Scan depth", "Loan size", "SPL", "Pons v3", "Pons V3", "SampleData", "Liquidations"
         )
 
         @JvmStatic @BeforeClass fun goOffline() { FlashViewModel.offlineMode = true }
@@ -133,7 +133,7 @@ class PonsFlashRobolectricUiTest {
         waitTag("discover_screen")
         waitTag("scan_progress_line")
         assertAlive("header_mark")
-        assertAlive("header_chain_chip")
+        assertTrue("C1: the top-right chain selector must be gone", !hasTag("header_chain_chip"))
         assertAlive("settings_gear")
         // No spinner overlay / refreshing block tags exist in this build.
         assertTrue(!hasTag("loading_overlay") && !hasTag("refreshing_block"))
@@ -143,16 +143,29 @@ class PonsFlashRobolectricUiTest {
     @Test
     fun discoverTopToBottomSectionsAndChips() {
         waitTag("discover_screen")
+        waitTag("strategy_chip_all")
         waitTag("strategy_chip_arbitrage")
         waitTag("strategy_chip_triangular")
-        waitTag("strategy_chip_liquidation")
+        assertTrue("C2: Liquidations chip must be gone", !hasTag("strategy_chip_liquidation"))
         waitTag("auto_flash_pill")
         waitTag("status_line")
+        waitTag("deals_header")
+        waitTag("auto_manual_menu")
         waitTag("discover_no_wallet")
         composeRule.onNodeWithText("Import or create a wallet").assertExists()
-        // Chips are multi-select toggles.
+        // C2: exactly one chip selected at a time; tapping switches the selection and persists it.
         click("strategy_chip_triangular")
-        click("strategy_chip_triangular")
+        composeRule.onNodeWithText("Triangular").assertExists()
+        click("strategy_chip_arbitrage")
+        click("strategy_chip_all")
+        // C3: one Auto/Manual menu next to the Deals header.
+        composeRule.onNodeWithText("Auto ▾").assertExists()
+        click("auto_manual_menu")
+        waitTag("execution_mode_dialog")
+        click("execution_mode_manual")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Manual ▾").assertExists()
+        assertTrue(!hasTag("execution_mode_dialog"))
         // Chains section header is the last item.
         scrollTo("discover_list", "chains_section_header")
         waitTag("chains_section_header")
@@ -307,18 +320,20 @@ class PonsFlashRobolectricUiTest {
     }
 
     @Test
-    fun autoFlashPageHasMasterSwitchAndLimits() {
+    fun autoFlashPageHasMasterSwitchAndOnlyManualControls() {
         waitTag("discover_screen")
         openSettingsPage("auto_flash")
         waitTag("settings_auto_flash")
         scrollTo("settings_auto_flash", "auto_flash_master_switch")
         assertAlive("auto_flash_master_switch")
-        scrollTo("settings_auto_flash", "auto_flash_min_net")
-        assertAlive("auto_flash_max_gas")
-        assertAlive("auto_flash_daily_cap")
-        assertAlive("auto_flash_gas_floor")
-        scrollTo("settings_auto_flash", "auto_flash_save")
-        click("auto_flash_save")
+        // C3: the only remaining sizing/slippage/min-net controls are the flash-wide Manual ones.
+        scrollTo("settings_auto_flash", "manual_loan_size")
+        assertAlive("manual_loan_size")
+        assertAlive("manual_slippage")
+        assertAlive("manual_min_net")
+        assertTrue(!hasTag("auto_flash_min_net") && !hasTag("auto_flash_max_gas") && !hasTag("auto_flash_daily_cap") && !hasTag("auto_flash_gas_floor"))
+        scrollTo("settings_auto_flash", "manual_save")
+        click("manual_save")
         composeRule.waitForIdle()
         scrollTo("settings_auto_flash", "auto_flash_message")
         assertAlive("auto_flash_message")
@@ -364,6 +379,7 @@ class PonsFlashRobolectricUiTest {
         openSettingsPage("appearance")
         waitTag("settings_appearance")
         scrollTo("settings_appearance", "theme_dark")
+        assertTrue("C3: Appearance slippage controls must be gone", !hasTag("slippage_input") && !hasTag("slippage_save"))
         click("theme_dark")
         composeRule.waitForIdle()
         click("header_back")
@@ -378,7 +394,7 @@ class PonsFlashRobolectricUiTest {
 
         openSettingsPage("about")
         waitTag("settings_about")
-        composeRule.onNodeWithText("Flash 1.2.0 (versionCode 8)").assertExists()
+        composeRule.onNodeWithText("Flash 1.3.0 (versionCode 20)").assertExists()
         scrollTo("settings_about", "settings_addresses_button")
         click("settings_addresses_button")
         waitTag("addresses_dialog")
@@ -443,6 +459,38 @@ class DealCardUiTest {
             strategy = FlashStrategy.ARBITRAGE, tokenInSymbol = "WETH", tokenOutSymbol = "USDC",
             best = opp, bySize = listOf(opp), updatedAtMs = quotedAtMs, sizesFound = 1, totalQuotes = 4
         )
+    }
+
+    private fun triDeal(id: String, net: Double): Deal {
+        val base = sampleDeal(id, net)
+        val tri = base.best.copy(
+            id = "opp_tri_$id", pairLabel = "WETH/USDT/USDC", routeLabel = "ParaSwap triangle",
+            routeKind = RouteKind.TRIANGULAR, strategy = FlashStrategy.TRIANGULAR,
+            legs = listOf(RouteLeg("ParaSwap", "WETH", "USDT", 3000.0), RouteLeg("ParaSwap", "USDT", "USDC", 3000.0), RouteLeg("ParaSwap", "USDC", "WETH", 1.002))
+        )
+        return base.copy(id = id, pairLabel = "WETH/USDT/USDC", strategy = FlashStrategy.TRIANGULAR, best = tri, bySize = listOf(tri))
+    }
+
+    @Test
+    fun chipsFilterTheListImmediatelyAndStarsAreOnEveryCard() {
+        val wallet = MultiChainWallet("w1", "Main", WalletImportKind.PRIVATE_KEY, "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf")
+        val arb = sampleDeal("base_WETH_USDC", 2.81)
+        val tri = triDeal("base_TRI_WETH_USDT_USDC", 1.50)
+        val vm = FlashViewModel(ApplicationProvider.getApplicationContext())
+        val state = FlashUiState(
+            wallets = listOf(wallet), activeWalletId = "w1",
+            scanDeals = listOf(arb, tri),
+            settings = app.flash.data.FlashSettings(strategyChip = app.flash.data.StrategyChip.ARBITRAGE),
+            scanUpdatedAtMs = System.currentTimeMillis()
+        )
+        composeRule.setContent { PonsFlashTheme { DiscoverScreen(state = state, viewModel = vm) } }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("deal_card_base_WETH_USDC").assertExists()
+        composeRule.onNodeWithTag("deal_card_base_TRI_WETH_USDT_USDC").assertDoesNotExist()
+        composeRule.onNodeWithTag("deal_star_base_WETH_USDC", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("deal_star_base_WETH_USDC", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        assertTrue("Star click must persist the deal id", "base_WETH_USDC" in vm.uiState.value.settings.starredDealIds)
     }
 
     @Test

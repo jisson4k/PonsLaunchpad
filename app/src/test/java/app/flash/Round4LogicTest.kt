@@ -29,8 +29,8 @@ class Round4LogicTest {
         val dir = File(System.getProperty("java.io.tmpdir"), "pons-crash-test-${System.nanoTime()}").apply { mkdirs() }
         val file = File(dir, CrashReporter.FILE_NAME)
         assertNull(CrashReporter.readReport(file))
-        val report = CrashReporter.buildReport(IllegalStateException("boom from test"), "main", 1_700_000_000_000L, "1.2.0", 8, "Discover")
-        assertTrue(report.contains("version: 1.2.0 (8)"))
+        val report = CrashReporter.buildReport(IllegalStateException("boom from test"), "main", 1_700_000_000_000L, "1.3.0", 20, "Discover")
+        assertTrue(report.contains("version: 1.3.0 (20)"))
         assertTrue(report.contains("screen: Discover"))
         assertTrue(report.contains("thread: main"))
         assertTrue(report.contains("time: 2023-11-14"))
@@ -45,24 +45,28 @@ class Round4LogicTest {
 
     @Test
     fun crashReporterSurvivesBadInput() {
-        val report = CrashReporter.buildReport(RuntimeException(), "worker", 0L, "1.2.0", 8, "Wallet")
+        val report = CrashReporter.buildReport(RuntimeException(), "worker", 0L, "1.3.0", 20, "Wallet")
         assertTrue(report.contains("screen: Wallet"))
         assertFalse(CrashReporter.writeCrashFile(File("/proc/definitely/not/writable/x.txt"), "x"))
         assertNull(CrashReporter.readReport(File("/nonexistent/none.txt")))
     }
 
     @Test
-    fun settingsDefaultsMatchRound6Spec() {
+    fun settingsDefaultsMatchRound7Spec() {
         val s = FlashSettings()
-        assertEquals("1.2.0", FlashSettings.APP_VERSION)
-        assertEquals(8, FlashSettings.VERSION_CODE)
+        assertEquals("1.3.0", FlashSettings.APP_VERSION)
+        assertEquals(20, FlashSettings.VERSION_CODE)
         assertEquals(setOf("eth", "base", "arb"), s.enabledChainIds)
         assertTrue(s.autoFlashEnabled)
-        assertEquals(1.0, s.autoFlashMinNetUsd, 0.0001)
-        assertEquals(2.0, s.autoFlashMaxGasUsd, 0.0001)
-        assertEquals(10.0, s.autoFlashDailyGasCapUsd, 0.0001)
         assertTrue(s.backgroundMode)
-        assertEquals("eth", s.headerChainId)
+        assertEquals(app.flash.data.ExecutionMode.AUTO, s.executionMode)
+        assertEquals(app.flash.data.StrategyChip.ALL, s.strategyChip)
+        assertEquals(FlashSettings.AUTO_SLIPPAGE_BPS, s.effectiveSlippageBps)
+        assertEquals(1_000.0, s.manualLoanSizeUsd, 0.0001)
+        assertEquals(10, s.manualSlippageBps)
+        assertEquals(0.0, s.manualMinNetUsd, 0.0001)
+        assertTrue(s.starredDealIds.isEmpty())
+        assertEquals(0.0, FlashSettings.GREEN_MIN_NET_USD, 0.0)
     }
 
     @Test

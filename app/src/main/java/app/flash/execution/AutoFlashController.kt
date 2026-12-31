@@ -9,7 +9,7 @@ sealed interface AutoDecision {
     data class Skip(val reason: String) : AutoDecision
 }
 
-/** Execution-only limits and state used by [AutoFlashController]. */
+/** Execution state used by [AutoFlashController]. */
 data class AutoFlashState(
     val inFlightChains: Set<String> = emptySet(),
     val lastSentAtMsByDeal: Map<String, Long> = emptyMap(),
@@ -21,13 +21,13 @@ data class AutoFlashState(
 )
 
 /**
- * Pure Auto Flash decision rules:
- * - one in-flight trade per chain
- * - same pair cooldown 30 s after a send
- * - skip an old quote when a newer quote for the same pair is better
- * - never resend a failed deal without a fresh quote
- * - limits: min net, max gas per trade, daily gas cap, gas floor per chain
- * These limits apply only to execution; the scanner never reads them.
+ * Pure Auto Flash decision rules (v1.3.0, owner decisions B2/B3/C2):
+ * - Auto Flash is ON by default on every chain that has a verified executor.
+ * - One master Stop switch (settings.autoFlashEnabled). No min-profit floor, no caps.
+ * - Any net above $0 after loan fee and gas is green and sendable.
+ * - Auto Flash only fires on the strategies currently shown (strategy chip).
+ * - One in-flight trade per chain; same pair cooldown 15 s after a send; never resend a failed
+ *   quote without a fresh quote; skip a cached quote older than 3 s.
  */
 class AutoFlashController(private val clock: () -> Long = System::currentTimeMillis) {
     fun onQuote(state: AutoFlashState, deal: Deal): AutoFlashState {
@@ -39,19 +39,21 @@ class AutoFlashController(private val clock: () -> Long = System::currentTimeMil
         )
     }
 
-    fun evaluate(deal: Deal, armedChains: Set<String>, settings: FlashSettings, state: AutoFlashState): AutoDecision {
+    fun evaluate(
+        deal: Deal,
+        armedChains: Set<String>,
+        settings: FlashSettings,
+        state: AutoFlashState,
+        shownStrategies: Set<FlashStrategy> = settings.strategyChip.strategies
+    ): AutoDecision {
         val opp = deal.best
         if (deal.chainId !in armedChains) return AutoDecision.Skip("no executor")
-        if (opp.strategy == FlashStrategy.LIQUIDATION) return AutoDecision.Skip("off")
         if (!settings.autoFlashEnabled) return AutoDecision.Skip("off")
-        if (opp.netProfitUsd < settings.autoFlashMinNetUsd) return AutoDecision.Skip("below min")
-        if (opp.gasUsd > settings.autoFlashMaxGasUsd) return AutoDecision.Skip("gas cap")
-        if (state.dailyGasSpentUsd + opp.gasUsd > settings.autoFlashDailyGasCapUsd) return AutoDecision.Skip("daily cap")
-        val gasBal = state.gasBalanceUsdByChain[deal.chainId] ?: 0.0
-        if (gasBal < settings.gasFloorUsd) return AutoDecision.Skip("no gas")
+        if (opp.strategy !in shownStrategies) return AutoDecision.Skip("strategy hidden")
+        if (!opp.isGreen) return AutoDecision.Skip("not green")
         if (deal.chainId in state.inFlightChains) return AutoDecision.Skip("in flight")
         val lastSent = state.lastSentAtMsByDeal[deal.id]
-        if (lastSent != null && clock() - lastSent < 30_000L) return AutoDecision.Skip("cooldown")
+        if (lastSent != null && clock() - lastSent < 15_000L) return AutoDecision.Skip("cooldown")
         if (state.lastFailedQuoteAtMsByDeal[deal.id] == opp.quotedAtMs) return AutoDecision.Skip("failed")
         val latestTs = state.latestQuoteAtMsByDeal[deal.id]
         val latestNet = state.latestNetUsdByDeal[deal.id]

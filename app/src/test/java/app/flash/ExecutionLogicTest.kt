@@ -97,26 +97,29 @@ class ExecutionLogicTest {
     }
 
     @Test
-    fun autoFlashExecutesGreenDealWhenArmedAndFunded() {
+    fun autoFlashExecutesGreenDealWhenArmed() {
         val ctrl = AutoFlashController(clock = { 100_000L })
         val d = deal()
-        val st = AutoFlashState(gasBalanceUsdByChain = mapOf("base" to 5.0))
-        val res = ctrl.evaluate(d, setOf("base"), FlashSettings(), st)
+        val res = ctrl.evaluate(d, setOf("base"), FlashSettings(), AutoFlashState())
         assertTrue(res is AutoDecision.Execute)
     }
 
     @Test
-    fun autoFlashSkipsUnarmedBelowMinGasCapDailyCapNoGas() {
+    fun autoFlashSkipsUnarmedOffHiddenStrategyAndNonPositiveNet() {
         val ctrl = AutoFlashController(clock = { 100_000L })
         val d = deal()
         val s = FlashSettings()
-        assertTrue(ctrl.evaluate(d, emptySet(), s, AutoFlashState(gasBalanceUsdByChain = mapOf("base" to 5.0))) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(deal(netUsd = 0.5), setOf("base"), s, AutoFlashState(gasBalanceUsdByChain = mapOf("base" to 5.0))) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(deal(gasUsd = 3.0), setOf("base"), s, AutoFlashState(gasBalanceUsdByChain = mapOf("base" to 5.0))) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(dailyGasSpentUsd = 9.99, gasBalanceUsdByChain = mapOf("base" to 5.0))) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(gasBalanceUsdByChain = mapOf("base" to 0.1))) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(d, setOf("base"), FlashSettings(autoFlashEnabled = false), AutoFlashState(gasBalanceUsdByChain = mapOf("base" to 5.0))) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(deal(strategy = FlashStrategy.LIQUIDATION), setOf("base"), s, AutoFlashState(gasBalanceUsdByChain = mapOf("base" to 5.0))) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(d, emptySet(), s, AutoFlashState()) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(deal(netUsd = 0.0), setOf("base"), s, AutoFlashState()) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(deal(netUsd = -0.01), setOf("base"), s, AutoFlashState()) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(deal(netUsd = 0.01), setOf("base"), s, AutoFlashState()) is AutoDecision.Execute)
+        // No min-profit floor, no gas cap, no daily cap: a tiny green above $0 with high gas is still sendable.
+        assertTrue(ctrl.evaluate(deal(netUsd = 0.01, gasUsd = 50.0), setOf("base"), s, AutoFlashState(dailyGasSpentUsd = 1000.0)) is AutoDecision.Execute)
+        assertTrue(ctrl.evaluate(d, setOf("base"), FlashSettings(autoFlashEnabled = false), AutoFlashState()) is AutoDecision.Skip)
+        // C2: Auto Flash only fires on the strategies currently shown.
+        val tri = deal(strategy = FlashStrategy.TRIANGULAR)
+        assertTrue(ctrl.evaluate(tri, setOf("base"), FlashSettings(strategyChip = app.flash.data.StrategyChip.ARBITRAGE), AutoFlashState()) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(tri, setOf("base"), FlashSettings(strategyChip = app.flash.data.StrategyChip.TRIANGULAR), AutoFlashState()) is AutoDecision.Execute)
     }
 
     @Test
@@ -124,15 +127,14 @@ class ExecutionLogicTest {
         val ctrl = AutoFlashController(clock = { 100_000L })
         val d = deal(quotedAtMs = 1_000L)
         val s = FlashSettings()
-        val funded = mapOf("base" to 5.0)
-        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(inFlightChains = setOf("base"), gasBalanceUsdByChain = funded)) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastSentAtMsByDeal = mapOf(d.id to 90_000L), gasBalanceUsdByChain = funded)) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastSentAtMsByDeal = mapOf(d.id to 60_000L), gasBalanceUsdByChain = funded)) is AutoDecision.Execute)
-        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastFailedQuoteAtMsByDeal = mapOf(d.id to 1_000L), gasBalanceUsdByChain = funded)) is AutoDecision.Skip)
-        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastFailedQuoteAtMsByDeal = mapOf(d.id to 900L), gasBalanceUsdByChain = funded)) is AutoDecision.Execute)
-        val newerBetter = AutoFlashState(latestQuoteAtMsByDeal = mapOf(d.id to 2_000L), latestNetUsdByDeal = mapOf(d.id to 9.0), gasBalanceUsdByChain = funded)
+        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(inFlightChains = setOf("base"))) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastSentAtMsByDeal = mapOf(d.id to 90_000L))) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastSentAtMsByDeal = mapOf(d.id to 80_000L))) is AutoDecision.Execute)
+        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastFailedQuoteAtMsByDeal = mapOf(d.id to 1_000L))) is AutoDecision.Skip)
+        assertTrue(ctrl.evaluate(d, setOf("base"), s, AutoFlashState(lastFailedQuoteAtMsByDeal = mapOf(d.id to 900L))) is AutoDecision.Execute)
+        val newerBetter = AutoFlashState(latestQuoteAtMsByDeal = mapOf(d.id to 2_000L), latestNetUsdByDeal = mapOf(d.id to 9.0))
         assertTrue(ctrl.evaluate(d, setOf("base"), s, newerBetter) is AutoDecision.Skip)
-        val newerWorse = AutoFlashState(latestQuoteAtMsByDeal = mapOf(d.id to 2_000L), latestNetUsdByDeal = mapOf(d.id to 1.1), gasBalanceUsdByChain = funded)
+        val newerWorse = AutoFlashState(latestQuoteAtMsByDeal = mapOf(d.id to 2_000L), latestNetUsdByDeal = mapOf(d.id to 1.1))
         assertTrue(ctrl.evaluate(d, setOf("base"), s, newerWorse) is AutoDecision.Execute)
     }
 

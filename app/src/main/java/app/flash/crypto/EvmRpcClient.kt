@@ -55,17 +55,20 @@ class EvmRpcClient(
                 val req = Request.Builder()
                     .url(rpcUrl)
                     .post(payload.toString().toRequestBody(jsonMedia))
-                    .header("User-Agent", "PonsFlash/2.0 (Android)")
+                    .header("User-Agent", "PonsFlash/3.0 (Android)")
                     .build()
                 http.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error("HTTP ${resp.code}: ${body.take(180)}")
+                    if (!resp.isSuccessful) {
+                        val retry = resp.header("Retry-After")?.let { " retry-after=$it" } ?: ""
+                        error("HTTP ${resp.code}$retry: ${body.take(180)}")
+                    }
                     val obj = JSONObject(body)
                     if (obj.has("error") && !obj.isNull("error")) {
                         val err = obj.getJSONObject("error")
                         val data = err.optString("data").takeIf { it.isNotBlank() }
                         val msg = err.optString("message", "RPC error")
-                        error(if (data != null) "${FlashAbi.decodeExecutorRevert(data, msg)} [$data]" else msg)
+                        error(if (data != null) FlashAbi.decodeExecutorRevert(data, msg) else msg)
                     }
                     obj.opt("result")
                 }
@@ -91,6 +94,52 @@ class EvmRpcClient(
     suspend fun getNonce(rpcUrl: String, address: String): Result<BigInteger> =
         rpcCall(rpcUrl, "eth_getTransactionCount", JSONArray().put(address).put("pending")).mapCatching {
             parseHexBigInt(it as? String)
+        }
+
+    /** A1: eth_getTransactionCount(wallet) at latest (number of CREATE nonces used). */
+    suspend fun getTransactionCount(rpcUrl: String, address: String): Result<BigInteger> =
+        rpcCall(rpcUrl, "eth_getTransactionCount", JSONArray().put(address).put("latest")).mapCatching {
+            parseHexBigInt(it as? String)
+        }
+
+    /** A1: JSON-RPC batch eth_getCode, at most 50 addresses per request. */
+    suspend fun getCodeBatch(rpcUrl: String, addresses: List<String>): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            if (addresses.isEmpty()) return@withContext Result.success(emptyList())
+            runCatching {
+                val out = ArrayList<String>(addresses.size)
+                addresses.chunked(50).forEach { chunk ->
+                    val batch = JSONArray()
+                    chunk.forEachIndexed { idx, addr ->
+                        batch.put(JSONObject().apply {
+                            put("jsonrpc", "2.0")
+                            put("id", idx)
+                            put("method", "eth_getCode")
+                            put("params", JSONArray().put(addr).put("latest"))
+                        })
+                    }
+                    val req = Request.Builder()
+                        .url(rpcUrl)
+                        .post(batch.toString().toRequestBody(jsonMedia))
+                        .header("User-Agent", "PonsFlash/3.0 (Android)")
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            val retry = resp.header("Retry-After")?.let { " retry-after=$it" } ?: ""
+                            error("HTTP ${resp.code}$retry: ${body.take(160)}")
+                        }
+                        val arr = JSONArray(body)
+                        val byId = HashMap<Int, String>(arr.length())
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            byId[o.optInt("id")] = if (o.has("result") && !o.isNull("result")) o.optString("result") else ""
+                        }
+                        chunk.indices.forEach { out += byId[it].orEmpty() }
+                    }
+                }
+                out
+            }
         }
 
     suspend fun getGasPrice(rpcUrl: String): Result<BigInteger> =
@@ -152,15 +201,20 @@ class EvmRpcClient(
         to: String,
         dataHex: String,
         from: String? = null,
-        valueWei: BigInteger = BigInteger.ZERO
+        valueWei: BigInteger = BigInteger.ZERO,
+        gasLimit: Long? = null,
+        stateOverride: JSONObject? = null
     ): Result<String> {
         val tx = JSONObject().apply {
             put("to", to)
             put("data", dataHex)
             if (!from.isNullOrBlank()) put("from", from)
             if (valueWei.signum() > 0) put("value", "0x" + valueWei.toString(16))
+            if (gasLimit != null) put("gas", "0x" + gasLimit.toString(16))
         }
-        return rpcCall(rpcUrl, "eth_call", JSONArray().put(tx).put("latest")).map {
+        val params = JSONArray().put(tx).put("latest")
+        if (stateOverride != null) params.put(stateOverride)
+        return rpcCall(rpcUrl, "eth_call", params).map {
             (it as? String).orEmpty()
         }
     }
@@ -183,11 +237,14 @@ class EvmRpcClient(
             val req = Request.Builder()
                 .url(rpcUrl)
                 .post(batch.toString().toRequestBody(jsonMedia))
-                .header("User-Agent", "PonsFlash/2.0 (Android)")
+                .header("User-Agent", "PonsFlash/3.0 (Android)")
                 .build()
             http.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${body.take(160)}")
+                if (!resp.isSuccessful) {
+                    val retry = resp.header("Retry-After")?.let { " retry-after=$it" } ?: ""
+                    error("HTTP ${resp.code}$retry: ${body.take(160)}")
+                }
                 val arr = JSONArray(body)
                 val byId = HashMap<Int, String>(arr.length())
                 for (i in 0 until arr.length()) {

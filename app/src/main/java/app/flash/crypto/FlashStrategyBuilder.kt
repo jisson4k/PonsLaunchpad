@@ -76,10 +76,8 @@ object FlashStrategyBuilder {
     }
 
     /** Returns an honest disabled label if a strategy is not enable-able on a chain. */
-    fun chainSupportNote(strategy: FlashStrategy, chainId: String): String? = when {
-        strategy == FlashStrategy.LIQUIDATION ->
-            "Liquidations are off this release: collateral/debt asset resolution is not live-verified."
-        chainId == "rh" -> "Robinhood Chain has no verified DEX quote source."
+    fun chainSupportNote(@Suppress("UNUSED_PARAMETER") strategy: FlashStrategy, chainId: String): String? = when (chainId) {
+        "rh" -> "Robinhood Chain has no verified DEX quote source."
         else -> null
     }
 }

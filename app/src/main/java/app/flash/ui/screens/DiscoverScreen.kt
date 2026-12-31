@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +20,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -30,9 +31,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -40,8 +41,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.flash.crypto.ChainRegistry
 import app.flash.data.AppTab
-import app.flash.data.FlashStrategy
+import app.flash.data.ExecutionMode
+import app.flash.data.FlashSettings
 import app.flash.data.ScanSizes
+import app.flash.data.StrategyChip
 import app.flash.execution.ExecBadge
 import app.flash.execution.ExecPhase
 import app.flash.scanner.Deal
@@ -90,9 +93,11 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
     }
     var expandedDeal by remember { mutableStateOf<String?>(null) }
     var showStatus by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     val armed = state.autoFlashArmedChains
-    val greens = state.scanDeals.count { it.isGreen }
-    val pairs = state.cycleStats?.pairsScanned ?: state.scanDeals.size
+    val deals = state.visibleDeals
+    val greens = deals.count { it.isGreen }
+    val pairs = state.cycleStats?.pairsScanned ?: deals.size
 
     PullToRefresh(
         // The scanner runs nonstop, so the pull-to-refresh spinner must never sit on screen.
@@ -114,7 +119,6 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         .testTag("scan_progress_line")
                 ) {
                     if (state.scanRunning) {
-                        // Only animate while a cycle runs; an always-on infinite transition keeps Compose busy.
                         val transition = rememberInfiniteTransition(label = "scan")
                         val frac by transition.animateFloat(
                             initialValue = 0.15f,
@@ -127,21 +131,21 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 }
             }
 
-            // 1. Strategy chips (multi-select, all on by default).
+            // 1. C2: strategy chips All / Arbitrage / Triangular. Exactly one selected; tapping filters now.
             item(key = "chips") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("strategy_chips_row")) {
-                    FlashStrategy.entries.forEach { strategy ->
-                        val on = strategy in state.strategyFilter
+                    StrategyChip.entries.forEach { chip ->
+                        val on = state.settings.strategyChip == chip
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceVariant)
-                                .clickable { viewModel.setStrategyFilter(strategy, !on) }
+                                .clickable { viewModel.setStrategyChip(chip) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("strategy_chip_${strategy.name.lowercase()}")
+                                .testTag("strategy_chip_${chip.name.lowercase()}")
                         ) {
                             Text(
-                                text = strategy.label,
+                                text = chip.label,
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 maxLines = 1
@@ -151,25 +155,29 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 }
             }
 
-            // 2. Auto Flash pill.
+            // 2. Auto Flash pill. Red "Auto Flash OFF" only when the owner turned it off; tap turns it on.
             item(key = "auto_pill") {
                 val wallet = state.activeWallet
                 val pillText = when {
                     wallet == null || armed.isEmpty() -> "Deploy to arm"
-                    state.settings.autoFlashEnabled -> "Auto Flash ON · ${armed.size} chains armed"
-                    else -> "Auto Flash OFF"
+                    !state.settings.autoFlashEnabled -> "Auto Flash OFF"
+                    else -> "Auto Flash ON · ${armed.size} chains armed"
                 }
                 val pillColor = when {
                     wallet == null || armed.isEmpty() -> MiuixTheme.colorScheme.primary
-                    state.settings.autoFlashEnabled -> Color(0xFF2E9E5B)
-                    else -> MiuixTheme.colorScheme.error
+                    !state.settings.autoFlashEnabled -> MiuixTheme.colorScheme.error
+                    else -> Color(0xFF2E9E5B)
                 }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
                         .background(pillColor.copy(alpha = 0.14f))
                         .clickable {
-                            viewModel.openSettings(if (wallet == null || armed.isEmpty()) SettingsPage.CONTRACTS else SettingsPage.AUTO_FLASH)
+                            when {
+                                wallet == null || armed.isEmpty() -> viewModel.openSettings(SettingsPage.CONTRACTS)
+                                !state.settings.autoFlashEnabled -> viewModel.setAutoFlashEnabled(true)
+                                else -> viewModel.openSettings(SettingsPage.AUTO_FLASH)
+                            }
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag("auto_flash_pill")
@@ -178,20 +186,46 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 }
             }
 
-            // 3. One status line; tap opens per-chain times and source health.
+            // 3. One status line: Offline / Slow network instead of silent stalls. Tap opens details.
             item(key = "status") {
                 val cycleS = String.format(Locale.US, "%.1f", (state.scanCycleMs.coerceAtLeast(0L)) / 1000.0)
-                val text = "$pairs pairs · $greens green · ${cycleS}s cycle · updated ${updatedAgo(state.scanUpdatedAtMs, now)}"
+                val netNote = when {
+                    state.networkOffline -> "Offline · "
+                    state.slowNetwork -> "Slow network · "
+                    else -> ""
+                }
+                val text = "$netNote$pairs pairs · $greens green · ${cycleS}s cycle · updated ${updatedAgo(state.scanUpdatedAtMs, now)}"
                 Text(
                     text = text,
                     style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = if (state.networkOffline || state.slowNetwork) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     maxLines = 1,
                     modifier = Modifier.fillMaxWidth().clickable { showStatus = true }.padding(vertical = 2.dp).testTag("status_line")
                 )
             }
 
-            // 4. Deal list (streams in; cards update in place with stable keys).
+            // 4. C3: Deals header with ONE Auto/Manual menu.
+            item(key = "deals_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("deals_header"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Deals", style = MiuixTheme.textStyles.headline2, color = MiuixTheme.colorScheme.onSurface)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .clickable { showModeMenu = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("auto_manual_menu")
+                    ) {
+                        Text("${state.settings.executionMode.label} ▾", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                    }
+                }
+            }
+
+            // 5. Deal list (streams in; cards update in place with stable keys).
             if (state.activeWallet == null) {
                 item(key = "no_wallet") {
                     EmptyState(
@@ -202,7 +236,7 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         tag = "discover_no_wallet"
                     )
                 }
-            } else if (state.scanDeals.isEmpty()) {
+            } else if (deals.isEmpty()) {
                 if (state.scanRunning && state.cycleStats == null) {
                     item(key = "scanning") {
                         Card(modifier = Modifier.fillMaxWidth().testTag("discover_scanning"), insideMargin = PaddingValues(12.dp)) {
@@ -217,7 +251,7 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                     }
                 }
             } else {
-                items(state.scanDeals, key = { it.id }) { deal ->
+                items(deals, key = { it.id }) { deal ->
                     DealCard(
                         cardModifier = Modifier.animateItem(),
                         deal = deal,
@@ -225,13 +259,14 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         viewModel = viewModel,
                         badge = state.execBadges[deal.id],
                         now = now,
+                        starred = deal.id in state.settings.starredDealIds,
                         expanded = expandedDeal == deal.id,
                         onToggle = { expandedDeal = if (expandedDeal == deal.id) null else deal.id }
                     )
                 }
             }
 
-            // 5. Chains section LAST, collapsed by default.
+            // 6. C5: Chains section LAST, collapsed by default (Ethereum, Base, Arbitrum on by default).
             item(key = "chains_header") {
                 Row(
                     modifier = Modifier
@@ -273,9 +308,43 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
         }
     }
 
+    if (showModeMenu) {
+        OverlayDialog(show = true, title = "Execution mode", onDismissRequest = { showModeMenu = false }) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp).testTag("execution_mode_dialog")) {
+                Text(
+                    "Auto: Flash picks loan size, slippage and sizing itself.",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+                Text(
+                    "Manual: your loan size, slippage and optional min net, applied flash-wide.",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+                ExecutionMode.entries.forEach { mode ->
+                    val on = state.settings.executionMode == mode
+                    Card(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { viewModel.setExecutionMode(mode); showModeMenu = false }
+                            .testTag("execution_mode_${mode.name.lowercase()}"),
+                        insideMargin = PaddingValues(12.dp)
+                    ) {
+                        Text(if (on) "● ${mode.label}" else mode.label, style = MiuixTheme.textStyles.headline2)
+                    }
+                }
+                TextButton(text = "Close", onClick = { showModeMenu = false }, modifier = Modifier.testTag("execution_mode_close"))
+            }
+        }
+    }
+
     if (showStatus) {
         OverlayDialog(show = true, title = "Scan status", onDismissRequest = { showStatus = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 8.dp).testTag("status_sheet")) {
+                if (state.networkOffline) {
+                    Text("Offline: no network. Scanning resumes on reconnect.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                } else if (state.slowNetwork) {
+                    Text("Slow network: last cycle took over 8 s.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                }
                 val stats = state.cycleStats
                 if (stats == null) {
                     Text("No cycle finished yet", style = MiuixTheme.textStyles.footnote1)
@@ -292,7 +361,11 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                             Text("$src: $status", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
                         }
                     }
+                    stats.droppedRows.take(4).forEach { d ->
+                        Text(d, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, modifier = Modifier.testTag("status_dropped_row"))
+                    }
                     stats.errors.take(4).forEach { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error) }
+                    stats.notes.take(4).forEach { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary) }
                 }
                 TextButton(text = "Close", onClick = { showStatus = false }, modifier = Modifier.testTag("status_sheet_close"))
             }
@@ -308,18 +381,20 @@ private fun DealCard(
     viewModel: FlashViewModel,
     badge: ExecBadge?,
     now: Long,
+    starred: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
     val context = LocalContext.current
     val best: ScanOpportunity = deal.best
+    val stale = now - best.quotedAtMs > FlashSettings.QUOTE_STALE_MS
     val netColor = when {
         deal.isGreen -> Color(0xFF2E9E5B)
         best.netProfitUsd >= 0.0 -> MiuixTheme.colorScheme.onSurfaceVariantSummary
         else -> MiuixTheme.colorScheme.error
     }
     Card(
-        modifier = cardModifier.fillMaxWidth().clickable { onToggle() }.testTag("deal_card_${deal.id}"),
+        modifier = cardModifier.fillMaxWidth().alpha(if (stale) 0.55f else 1f).clickable { onToggle() }.testTag("deal_card_${deal.id}"),
         insideMargin = PaddingValues(12.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -329,6 +404,13 @@ private fun DealCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    // C4: star button on every card.
+                    Text(
+                        text = if (starred) "★" else "☆",
+                        style = MiuixTheme.textStyles.headline2,
+                        color = if (starred) Color(0xFFE0A100) else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { viewModel.toggleStar(deal.id) }.padding(horizontal = 4.dp).testTag("deal_star_${deal.id}")
+                    )
                     Box(
                         modifier = Modifier.size(10.dp).clip(CircleShape)
                             .background(chainColor(deal.chainId))
@@ -368,7 +450,7 @@ private fun DealCard(
                 modifier = Modifier.testTag("deal_line2_${deal.id}")
             )
             Text(
-                text = "Gross ${netText(best.grossDiffUsd)} · Gas ${ScanSizes.format(kotlin.math.round(best.gasUsd * 100) / 100)} · ${ago(best.quotedAtMs, now)}",
+                text = "Gross ${netText(best.grossDiffUsd)} · Gas ${ScanSizes.format(kotlin.math.round(best.gasUsd * 100) / 100)} · Dust ${ScanSizes.format(kotlin.math.round(best.dustLossUsd * 100) / 100)} · ${ago(best.quotedAtMs, now)}",
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 maxLines = 1,
@@ -390,6 +472,8 @@ private fun DealCard(
                     Text("Lender: ${best.lenderName} · fee ${if ((best.loanFeeBps ?: 0) == 0) "0%" else "${(best.loanFeeBps ?: 0) / 100.0}%"}",
                         style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     Text("Gas: ${best.gasNote}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Text("Slippage: ${best.slippageBps} bps per leg · next leg sized on minimum guaranteed output",
+                        style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     Text("Sizes", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
                     deal.bySize.forEach { row ->
                         Row(

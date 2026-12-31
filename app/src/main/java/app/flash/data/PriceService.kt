@@ -14,8 +14,9 @@ import java.util.concurrent.TimeUnit
  */
 class PriceService(
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .build()
 ) {
     private val cache = ConcurrentHashMap<String, Pair<Double, Long>>()
@@ -32,7 +33,7 @@ class PriceService(
             runCatching {
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "PonsFlash/2.0 (Android)")
+                    .header("User-Agent", "PonsFlash/3.0 (Android)")
                     .header("Accept", "application/json")
                     .build()
                 http.newCall(req).execute().use { resp ->

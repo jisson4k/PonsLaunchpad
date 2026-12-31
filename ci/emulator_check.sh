@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Emulator walk-through for Flash v1.2.0 (release APK first, to catch R8 problems).
+# Emulator walk-through for Flash v1.3.0 (release APK first, to catch R8 problems).
 # Fresh install -> 3 tabs, Discover (chips, Auto Flash pill, status sheet, Chains expand/collapse),
 # wallet create/import dialog, every Settings card, Activity -> screenshots + UI dumps -> fail on
 # FATAL EXCEPTION, ANR, missing tab, missing Settings card, or Deploy outside Settings.
@@ -115,10 +115,13 @@ expect_text() {
 expect_text "Discover" "01_discover" "Discover tab"
 expect_text "Arbitrage" "01_discover" "Arbitrage chip"
 expect_text "Triangular" "01_discover" "Triangular chip"
-expect_text "Liquidations" "01_discover" "Liquidations chip"
+if has_text "Liquidations" "01_discover"; then echo "FAIL: Liquidations chip or text visible on Discover"; fail=1; else echo "OK no Liquidations chip"; fi
 expect_text "Auto Flash|Deploy to arm|Auto Flash OFF" "01_discover" "Auto Flash pill"
 expect_text "pairs" "01_discover" "status line"
+expect_text "Deals" "01_discover" "Deals header"
+expect_text "Auto" "01_discover" "Auto/Manual menu"
 expect_text "Chains" "01_discover" "Chains section header"
+if has_text "Ethereum" "01_discover"; then echo "FAIL: C1 top-right chain selector or expanded chains visible by default"; fail=1; else echo "OK no chain selector in the header"; fi
 if has_text "Deploy on all|Deploy contract|Deploy here|Deploy now" "01_discover"; then echo "FAIL: Deploy action appears on Discover"; fail=1; else echo "OK no Deploy action on Discover"; fi
 
 # Chains collapsed by default: chain names are not visible before expanding.

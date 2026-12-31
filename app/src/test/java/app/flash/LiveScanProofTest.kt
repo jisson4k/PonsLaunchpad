@@ -1,7 +1,13 @@
 package app.flash
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import app.flash.crypto.ChainRegistry
+import app.flash.crypto.EvmCrypto
+import app.flash.crypto.TradeAbi
 import app.flash.data.FlashSettings
+import app.flash.data.PriceService
+import app.flash.execution.FlashExecutionEngine
 import app.flash.data.FlashStrategy
 import app.flash.data.ScanSizes
 import app.flash.scanner.FlashScanner
@@ -56,7 +62,7 @@ class LiveScanProofTest {
         val settings = FlashSettings()
         val request = ScanRequest(
             enabledChainIds = settings.enabledChainIds,
-            strategies = FlashStrategy.entries.toSet().filter { it != FlashStrategy.LIQUIDATION }.toSet(),
+            strategies = FlashStrategy.entries.toSet(),
             rpcUrls = settings.enabledChainIds.associateWith { id -> settings.rpcUrlFor(ChainRegistry.chainById(id)) }
         )
         val cycles = mutableListOf<CycleRow>()
@@ -113,6 +119,43 @@ class LiveScanProofTest {
         }
         val actualSeconds = (System.currentTimeMillis() - start) / 1000.0
 
+        // E: simulate every green deal we saw with an eth_call of the exact executor call
+        // (fresh quote -> A2 sizing -> minProfit -> eth_call). The executor runtime deployed with the
+        // CI test key is placed at a fixed address through eth_call state override, with the
+        // allowedTargets slots set, so no live deployment or key is needed on mainnet.
+        val simKey = System.getenv("SIM_KEY")?.trim().orEmpty()
+        val runtimeBin = runCatching {
+            ApplicationProvider.getApplicationContext<Context>().assets.open("flash_executor_runtime.bin")
+                .bufferedReader().use { it.readText().trim() }
+        }.getOrDefault("")
+        val simExec = "0x000000000000000000000000000000000000c0de"
+        val simRows = JSONArray()
+        var simOkCount = 0
+        if (simKey.isNotEmpty() && runtimeBin.length > 10 && greensEver.isNotEmpty()) {
+            val simOwner = EvmCrypto.addressFromPrivateKeyHex(simKey)
+            val prices = runCatching { PriceService().fetchNativePricesUsd() }.getOrDefault(emptyMap())
+            val engine = FlashExecutionEngine()
+            for (g in greensEver.values.sortedByDescending { it.netProfitUsd }.take(30)) {
+                val chain = ChainRegistry.chainById(g.chainId)
+                val stateDiff = JSONObject()
+                ChainRegistry.routersForChain(g.chainId).forEach { r ->
+                    val slotHex = EvmCrypto.toHex(EvmCrypto.keccak256(EvmCrypto.hexToBytes(TradeAbi.wordAddr(r) + TradeAbi.word(0L)))).removePrefix("0x")
+                    stateDiff.put("0x$slotHex", "0x" + "0".repeat(63) + "1")
+                }
+                val override = JSONObject().put(simExec, JSONObject().put("code", runtimeBin).put("stateDiff", stateDiff))
+                val res = runCatching {
+                    engine.simulateOnly(g, chain, settings.rpcUrlFor(chain), prices[g.chainId] ?: 0.0, simExec, simOwner, FlashSettings.AUTO_SLIPPAGE_BPS, override)
+                }.getOrElse { err -> FlashExecutionEngine.SimResult(false, err.message?.take(160) ?: "error") }
+                if (res.ok) simOkCount++
+                simRows.put(JSONObject().apply {
+                    put("chain", g.chainId); put("pair", g.pairLabel); put("sizeUsd", g.sizeUsd); put("route", g.routeLabel)
+                    put("source", g.source); put("scannerNetUsd", g.netProfitUsd)
+                    put("simOk", res.ok); put("simReason", res.reason); put("simNetUsd", res.netUsd ?: JSONObject.NULL)
+                })
+                println("SIM GREEN chain=${g.chainId} pair=${g.pairLabel} size=${g.sizeUsd} ok=${res.ok} reason=${res.reason.take(120)}")
+            }
+        }
+
         val sorted = cycleDurations.sorted()
         fun pct(p: Double): Long = if (sorted.isEmpty()) 0L else sorted[((sorted.size - 1) * p).toInt().coerceIn(0, sorted.size - 1)]
         val medianMs = pct(0.5)
@@ -154,13 +197,16 @@ class LiveScanProofTest {
             put("closestScanDeals", JSONArray().apply { lastDeals.take(8).forEach { d -> put(JSONObject().apply {
                 put("chain", d.chainId); put("pair", d.pairLabel); put("sizeUsd", d.best.sizeUsd); put("route", d.best.routeLabel); put("netUsd", d.best.netProfitUsd)
             }) } })
+            put("greenSimulationsTotal", simRows.length())
+            put("greenSimulationsOk", simOkCount)
+            put("greenSimulations", simRows)
             put("lastErrors", JSONArray().apply { errorsLast.forEach { put(it) } })
             put("lastNotes", JSONArray().apply { notesLast.forEach { put(it) } })
             put("round5Baseline", JSONObject().apply { put("cyclesIn10Min", 48); put("quoteFailurePct", 24.7) })
         }
         File(outDir, "scan-proof.csv").writeText(csv.toString())
         File(outDir, "summary.json").writeText(summary.toString(2))
-        File(outDir, "summary.md").writeText(buildMarkdown(seconds, actualSeconds, cycles.size, avgMs, medianMs, p95Ms, totalRequested, totalFailed, failurePct, sourceIssues, greensEver, bestEver, lastDeals, errorsLast, notesLast))
+        File(outDir, "summary.md").writeText(buildMarkdown(seconds, actualSeconds, cycles.size, avgMs, medianMs, p95Ms, totalRequested, totalFailed, failurePct, sourceIssues, greensEver, bestEver, lastDeals, errorsLast, notesLast, simRows, simOkCount))
         println("LIVE SCAN PROOF SUMMARY: ${summary.toString(2)}")
         println("Wrote ${File(outDir, "summary.md").absolutePath}")
     }
@@ -171,9 +217,10 @@ class LiveScanProofTest {
         seconds: Long, actualSeconds: Double, cycleCount: Int, avgMs: Double, medianMs: Long, p95Ms: Long,
         requested: Int, failed: Int, failurePct: Double, sourceIssues: Map<String, Int>,
         greens: Map<String, app.flash.scanner.ScanOpportunity>, bestEver: app.flash.scanner.ScanOpportunity?,
-        lastDeals: List<app.flash.scanner.Deal>, errors: List<String>, notes: List<String>
+        lastDeals: List<app.flash.scanner.Deal>, errors: List<String>, notes: List<String>,
+        simRows: JSONArray = JSONArray(), simOk: Int = 0
     ): String = buildString {
-        appendLine("# Live scan proof (Flash v1.2.0 scanner, live endpoints)")
+        appendLine("# Live scan proof (Flash v1.3.0 scanner, live endpoints)")
         appendLine()
         appendLine("- Window requested: $seconds s; actual: ${String.format(Locale.US, "%.1f", actualSeconds)} s")
         appendLine("- Cycles: $cycleCount · avg ${String.format(Locale.US, "%.2f", avgMs / 1000.0)} s · median ${String.format(Locale.US, "%.2f", medianMs / 1000.0)} s · p95 ${String.format(Locale.US, "%.2f", p95Ms / 1000.0)} s")
@@ -195,6 +242,21 @@ class LiveScanProofTest {
             appendLine("|---|---|---|---|---|---|---|---|---|")
             greens.values.sortedByDescending { it.netProfitUsd }.forEach { g ->
                 appendLine("| ${g.chainId} | ${g.pairLabel} | ${ScanSizes.format(g.sizeUsd)} | ${g.routeLabel} | ${g.source} | ${ScanSizes.format(g.grossDiffUsd)} | ${ScanSizes.format(g.loanFeeUsd)} (${g.loanFeeLabel}) | ${ScanSizes.format(g.gasUsd)} | ${ScanSizes.format(g.netProfitUsd)} |")
+            }
+        }
+        appendLine()
+        appendLine("## Green deal eth_call simulations (exact B1 executor call)")
+        appendLine()
+        if (simRows.length() == 0) {
+            appendLine("No green deal to simulate in this window (or simulation runtime asset was not supplied).")
+        } else {
+            appendLine("Simulated: ${simRows.length()} · eth_call success: $simOk (${String.format(Locale.US, "%.1f", 100.0 * simOk / simRows.length())}%)")
+            appendLine()
+            appendLine("| Chain | Pair | Size | Route | Scanner net | eth_call | Result |")
+            appendLine("|---|---|---|---|---|---|---|")
+            for (i in 0 until simRows.length()) {
+                val r = simRows.getJSONObject(i)
+                appendLine("| ${r.optString("chain")} | ${r.optString("pair")} | ${ScanSizes.format(r.optDouble("sizeUsd"))} | ${r.optString("route")} | ${ScanSizes.format(r.optDouble("scannerNetUsd"))} | ${if (r.optBoolean("simOk")) "ok" else "reverted"} | ${r.optString("simReason").replace("|", "/").take(140)} |")
             }
         }
         appendLine()

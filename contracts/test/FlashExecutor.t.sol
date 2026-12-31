@@ -37,6 +37,19 @@ interface ISwapRouter02 {
     function exactOutputSingle(ExactOutputSingleParams calldata params) external payable returns (uint256 amountIn);
 }
 
+interface IQuoterV2 {
+    struct QuoteExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint256 amountIn;
+        uint24 fee;
+        uint160 sqrtPriceLimitX96;
+    }
+    function quoteExactInputSingle(QuoteExactInputSingleParams memory params)
+        external
+        returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate);
+}
+
 interface IWETH {
     function deposit() external payable;
     function balanceOf(address) external view returns (uint256);
@@ -132,6 +145,13 @@ contract FlashExecutorTest {
     address internal constant USDC_ETH = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
     address internal constant SWAP_ROUTER02 = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45;
     address internal constant RH_POOL_MANAGER = 0x8366a39CC670B4001A1121B8F6A443A643e40951;
+    // A2 fork-test route constants (verified live on both chains: all three pools exist with liquidity).
+    address internal constant QUOTER_V2_ETH = 0x61fFE014bA17989E743c5F6cB21bF9697530B21e;
+    address internal constant USDT_ETH = 0xdAC17F958D2ee523a2206206994597C13D831ec7;
+    address internal constant SWAP_ROUTER02_BASE = 0x2626664c2603336E57B271c5C0b26F421741e481;
+    address internal constant QUOTER_V2_BASE = 0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a;
+    address internal constant USDC_BASE = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
+    address internal constant USDT_BASE = 0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2;
 
     /// Forks to the block pinned by CI env (ETH_FORK_BLOCK, ...). Falls back to the latest block locally.
     function _fork(string memory urlEnv, string memory defaultUrl, string memory blockEnv) internal {
@@ -469,5 +489,145 @@ contract FlashExecutorTest {
         vm.expectRevert(FlashExecutor.NotOwner.selector);
         ex.run(RH_POOL_MANAGER, FlashExecutor.LenderKind.UNIV4_POOL_MANAGER, WETH_ETH, 1 ether, steps, 0);
     }
-}
 
+    // ---------- A2: minimum-guaranteed-output chaining through the real router (no StepFailed) ----------
+    // Sizing rule (same as the app's ExecutionMath.minOut): each leg is sized on the previous leg's
+    // quoted output x (1 - slippage). Slippage here is 10 bps, FlashSettings.AUTO_SLIPPAGE_BPS.
+    uint256 internal constant SLIPPAGE_BPS = 10;
+
+    function _minOut(uint256 quotedOut) internal pure returns (uint256) {
+        return (quotedOut * (10_000 - SLIPPAGE_BPS)) / 10_000;
+    }
+
+    function _quote(address quoter, address tokenIn, address tokenOut, uint24 fee, uint256 amountIn) internal returns (uint256) {
+        (uint256 amountOut, , , ) = IQuoterV2(quoter).quoteExactInputSingle(
+            IQuoterV2.QuoteExactInputSingleParams({
+                tokenIn: tokenIn,
+                tokenOut: tokenOut,
+                amountIn: amountIn,
+                fee: fee,
+                sqrtPriceLimitX96: 0
+            })
+        );
+        return amountOut;
+    }
+
+    function _swapStep(
+        address router,
+        address tokenIn,
+        address tokenOut,
+        uint24 fee,
+        uint256 amountIn,
+        uint256 amountOutMinimum,
+        address executor
+    ) internal pure returns (FlashExecutor.Step memory) {
+        return FlashExecutor.Step({
+            target: router,
+            approveToken: tokenIn,
+            approveSpender: router,
+            approveAmount: amountIn,
+            data: abi.encodeWithSelector(
+                ISwapRouter02.exactInputSingle.selector,
+                ISwapRouter02.ExactInputSingleParams({
+                    tokenIn: tokenIn,
+                    tokenOut: tokenOut,
+                    fee: fee,
+                    recipient: executor,
+                    amountIn: amountIn,
+                    amountOutMinimum: amountOutMinimum,
+                    sqrtPriceLimitX96: 0
+                })
+            )
+        });
+    }
+
+    function _runTwoLeg(string memory urlEnv, string memory defaultUrl, string memory blockEnv, address weth, address usdc, address router, address quoter) internal {
+        _fork(urlEnv, defaultUrl, blockEnv);
+        require(router.code.length > 0 && quoter.code.length > 0, "router or quoter missing");
+        address[] memory allow = new address[](1);
+        allow[0] = router;
+        FlashExecutor ex = new FlashExecutor(allow);
+        // Buffer covers the round-trip pool fees; it is swept back to the owner at the end.
+        _fundWethByDeposit(weth, address(ex), 0.02 ether);
+
+        uint256 loan = 1 ether;
+        // Leg 0: WETH -> USDC. quoted q1, guaranteed min1.
+        uint256 q1 = _quote(quoter, weth, usdc, 500, loan);
+        require(q1 > 0, "q1 is zero");
+        uint256 min1 = _minOut(q1);
+        // Leg 1: USDC -> WETH, sized on leg 0's MINIMUM guaranteed output (A2 Option 1), never q1.
+        uint256 q2 = _quote(quoter, usdc, weth, 500, min1);
+        require(q2 > 0, "q2 is zero");
+        uint256 min2 = _minOut(q2);
+
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](2);
+        steps[0] = _swapStep(router, weth, usdc, 500, loan, min1, address(ex));
+        steps[1] = _swapStep(router, usdc, weth, 500, min1, min2, address(ex));
+
+        uint256 ownerBefore = IERC20(weth).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, loan, steps, 0);
+        require(IERC20(weth).balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        require(IERC20(usdc).balanceOf(address(ex)) < 1e6, "unexpected USDC dust in executor");
+        uint256 ownerAfter = IERC20(weth).balanceOf(address(this));
+        // Round trip loses only pool fees (~10 bps); the buffer comes back, minus that small fee.
+        require(ownerAfter > ownerBefore - 0.02 ether && ownerAfter < ownerBefore, "2-leg round trip result out of range");
+        // Same route with an unreachable minProfit reverts with InsufficientProfit (B1 proof).
+        vm.expectRevert(abi.encodeWithSelector(FlashExecutor.InsufficientProfit.selector, 0, uint256(1 ether)));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, loan, steps, 1 ether);
+    }
+
+    function testForkEthTwoLegRouteNoStepFailed() public {
+        _runTwoLeg("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK", WETH_ETH, USDC_ETH, SWAP_ROUTER02, QUOTER_V2_ETH);
+    }
+
+    function testForkBaseTwoLegRouteNoStepFailed() public {
+        _runTwoLeg("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK", WETH_BASE, USDC_BASE, SWAP_ROUTER02_BASE, QUOTER_V2_BASE);
+    }
+
+    function _runThreeLeg(string memory urlEnv, string memory defaultUrl, string memory blockEnv, address weth, address usdc, address usdt, address router, address quoter) internal {
+        _fork(urlEnv, defaultUrl, blockEnv);
+        require(router.code.length > 0 && quoter.code.length > 0, "router or quoter missing");
+        address[] memory allow = new address[](1);
+        allow[0] = router;
+        FlashExecutor ex = new FlashExecutor(allow);
+        _fundWethByDeposit(weth, address(ex), 0.02 ether);
+
+        uint256 loan = 1 ether;
+        // Leg 0: WETH -> USDC
+        uint256 q1 = _quote(quoter, weth, usdc, 500, loan);
+        require(q1 > 0, "q1 is zero");
+        uint256 min1 = _minOut(q1);
+        // Leg 1: USDC -> USDT, sized on min1
+        uint256 q2 = _quote(quoter, usdc, usdt, 100, min1);
+        require(q2 > 0, "q2 is zero");
+        uint256 min2 = _minOut(q2);
+        // Leg 2: USDT -> WETH, sized on min2
+        uint256 q3 = _quote(quoter, usdt, weth, 500, min2);
+        require(q3 > 0, "q3 is zero");
+        uint256 min3 = _minOut(q3);
+
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](3);
+        steps[0] = _swapStep(router, weth, usdc, 500, loan, min1, address(ex));
+        steps[1] = _swapStep(router, usdc, usdt, 100, min1, min2, address(ex));
+        steps[2] = _swapStep(router, usdt, weth, 500, min2, min3, address(ex));
+
+        uint256 ownerBefore = IERC20(weth).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, loan, steps, 0);
+        require(IERC20(weth).balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        require(IERC20(usdc).balanceOf(address(ex)) < 1e6, "unexpected USDC dust in executor");
+        require(IERC20(usdt).balanceOf(address(ex)) < 1e6, "unexpected USDT dust in executor");
+        uint256 ownerAfter = IERC20(weth).balanceOf(address(this));
+        // Third leg only uses leg 2's guaranteed output, so the small leftovers stay as dust; loss < 0.5%.
+        require(ownerAfter > ownerBefore - 0.005 ether && ownerAfter < ownerBefore, "3-leg round trip result out of range");
+        vm.expectRevert(abi.encodeWithSelector(FlashExecutor.InsufficientProfit.selector, 0, uint256(1 ether)));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, weth, loan, steps, 1 ether);
+    }
+
+    function testForkEthThreeLegRouteNoStepFailed() public {
+        _runThreeLeg("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK", WETH_ETH, USDC_ETH, USDT_ETH, SWAP_ROUTER02, QUOTER_V2_ETH);
+    }
+
+    function testForkBaseThreeLegRouteNoStepFailed() public {
+        _runThreeLeg("BASE_RPC_URL", "https://base-rpc.publicnode.com", "BASE_FORK_BLOCK", WETH_BASE, USDC_BASE, USDT_BASE, SWAP_ROUTER02_BASE, QUOTER_V2_BASE);
+    }
+}

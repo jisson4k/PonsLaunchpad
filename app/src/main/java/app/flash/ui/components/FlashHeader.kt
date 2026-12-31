@@ -25,7 +25,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.flash.R
-import app.flash.crypto.ChainRegistry
 import app.flash.data.AppTab
 import app.flash.ui.state.FlashUiState
 import app.flash.ui.state.FlashViewModel
@@ -43,7 +42,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
     val wallet = state.activeWallet
-    val chain = ChainRegistry.chainById(state.settings.headerChainId)
     val pageTitle = when (state.settingsPage) {
         SettingsPage.HOME -> "Settings"
         SettingsPage.WALLETS -> "Wallets"
@@ -121,28 +119,6 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
-                    .clickable {
-                        val enabled = state.enabledChains
-                        if (enabled.isNotEmpty()) {
-                            val idx = enabled.indexOfFirst { it.id == state.settings.headerChainId }
-                            viewModel.setHeaderChain(enabled[(idx + 1) % enabled.size].id)
-                        }
-                    }
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .testTag("header_chain_chip")
-            ) {
-                Text(
-                    text = chain.name,
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.primary,
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.width(2.dp))
         }
         IconButton(
             onClick = {

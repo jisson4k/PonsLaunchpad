@@ -160,7 +160,7 @@ private fun SettingsWalletDetail(state: FlashUiState, viewModel: FlashViewModel)
                             }
                         )
                     } else {
-                        Text("Not deployed", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Text(state.executorDiscovery[ch.id] ?: "Not deployed", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                 }
             }
@@ -221,6 +221,11 @@ private fun SettingsContracts(state: FlashUiState, viewModel: FlashViewModel) {
                                 )
                             }
                         }
+                        state.executorDiscovery[ch.id]?.let { note ->
+                            if (exec != null) {
+                                Text(note, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary, modifier = Modifier.testTag("executor_found_${ch.id}"))
+                            }
+                        }
                         state.deployGasByChain[ch.id]?.let {
                             Text("Est. cost: $it", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)
                         }
@@ -232,6 +237,15 @@ private fun SettingsContracts(state: FlashUiState, viewModel: FlashViewModel) {
                             )
                         } else {
                             Text(middleEllipsis(exec, 8, 6), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            val missing = state.missingRoutersByChain[ch.id].orEmpty()
+                            if (missing.isNotEmpty()) {
+                                Text("${missing.size} router(s) not allowed on this executor", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, maxLines = 1)
+                                Button(
+                                    onClick = { viewModel.allowRouters(ch.id) },
+                                    enabled = !state.walletBusy,
+                                    modifier = Modifier.fillMaxWidth().testTag("allow_routers_${ch.id}")
+                                ) { Text("Allow routers (1 tx)", color = MiuixTheme.colorScheme.onPrimary) }
+                            }
                         }
                     }
                 }
@@ -243,10 +257,9 @@ private fun SettingsContracts(state: FlashUiState, viewModel: FlashViewModel) {
 @Composable
 private fun SettingsAutoFlash(state: FlashUiState, viewModel: FlashViewModel) {
     val s = state.settings
-    var minNet by remember(s.autoFlashMinNetUsd) { mutableStateOf(s.autoFlashMinNetUsd.toString()) }
-    var maxGas by remember(s.autoFlashMaxGasUsd) { mutableStateOf(s.autoFlashMaxGasUsd.toString()) }
-    var dailyCap by remember(s.autoFlashDailyGasCapUsd) { mutableStateOf(s.autoFlashDailyGasCapUsd.toString()) }
-    var gasFloor by remember(s.gasFloorUsd) { mutableStateOf(s.gasFloorUsd.toString()) }
+    var loanSize by remember(s.manualLoanSizeUsd) { mutableStateOf(s.manualLoanSizeUsd.toString()) }
+    var slippageBps by remember(s.manualSlippageBps) { mutableStateOf(s.manualSlippageBps.toString()) }
+    var minNet by remember(s.manualMinNetUsd) { mutableStateOf(s.manualMinNetUsd.toString()) }
     var message by remember { mutableStateOf<String?>(null) }
     PageColumn("settings_auto_flash") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -257,27 +270,36 @@ private fun SettingsAutoFlash(state: FlashUiState, viewModel: FlashViewModel) {
                 onCheckedChange = { viewModel.setAutoFlashEnabled(it) },
                 modifier = Modifier.testTag("auto_flash_master_switch")
             )
-            TextField(value = minNet, onValueChange = { minNet = it }, label = "Min net (USD)", modifier = Modifier.fillMaxWidth().testTag("auto_flash_min_net"))
-            TextField(value = maxGas, onValueChange = { maxGas = it }, label = "Max gas per trade (USD)", modifier = Modifier.fillMaxWidth().testTag("auto_flash_max_gas"))
-            TextField(value = dailyCap, onValueChange = { dailyCap = it }, label = "Daily gas cap (USD)", modifier = Modifier.fillMaxWidth().testTag("auto_flash_daily_cap"))
-            TextField(value = gasFloor, onValueChange = { gasFloor = it }, label = "Gas floor per chain (USD)", modifier = Modifier.fillMaxWidth().testTag("auto_flash_gas_floor"))
-            Text("Gas spent today: $${String.format(java.util.Locale.US, "%.2f", state.dailyGasSpentUsd)}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text(
+                "Auto Flash is ON by default on every chain that has a verified executor. Any net above \$0 after loan fee and gas is green and sent. One trade per chain at a time.",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            )
+            SmallTitle(text = "Manual mode")
+            Text(
+                "Manual: your loan size, slippage and optional min net, applied flash-wide. Auto: Flash picks loan size, slippage and sizing itself.",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            )
+            TextField(value = loanSize, onValueChange = { loanSize = it }, label = "Loan size (USD)", modifier = Modifier.fillMaxWidth().testTag("manual_loan_size"))
+            TextField(value = slippageBps, onValueChange = { slippageBps = it }, label = "Slippage per leg (bps)", modifier = Modifier.fillMaxWidth().testTag("manual_slippage"))
+            TextField(value = minNet, onValueChange = { minNet = it }, label = "Min net (USD, optional)", modifier = Modifier.fillMaxWidth().testTag("manual_min_net"))
             Button(
                 onClick = {
-                    val a = minNet.toDoubleOrNull()
-                    val b = maxGas.toDoubleOrNull()
-                    val c = dailyCap.toDoubleOrNull()
-                    val d = gasFloor.toDoubleOrNull()
-                    if (a == null || b == null || c == null || d == null || a < 0 || b < 0 || c < 0 || d < 0) {
-                        message = "Enter non-negative numbers."
+                    val a = loanSize.toDoubleOrNull()
+                    val b = slippageBps.toIntOrNull()
+                    val c = minNet.toDoubleOrNull()
+                    if (a == null || b == null || c == null || a <= 0.0 || b <= 0 || c < 0.0) {
+                        message = "Enter a positive loan size, positive slippage bps and a non-negative min net."
                     } else {
-                        viewModel.setAutoFlashLimits(a, b, c, d)
+                        viewModel.setManualExecution(a, b, c)
                         message = "Saved"
                     }
                 },
-                modifier = Modifier.fillMaxWidth().testTag("auto_flash_save")
-            ) { Text("Save limits", color = MiuixTheme.colorScheme.onPrimary) }
+                modifier = Modifier.fillMaxWidth().testTag("manual_save")
+            ) { Text("Save manual settings", color = MiuixTheme.colorScheme.onPrimary) }
             message?.let { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary, modifier = Modifier.testTag("auto_flash_message")) }
+            Text("Gas spent today: $${String.format(java.util.Locale.US, "%.2f", state.dailyGasSpentUsd)}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             SwitchPreference(
                 title = "Background mode",
                 summary = if (s.backgroundMode) "Foreground notification on" else "off",
@@ -360,8 +382,6 @@ private fun SettingsAppIcon(state: FlashUiState, viewModel: FlashViewModel) {
 
 @Composable
 private fun SettingsAppearance(state: FlashUiState, viewModel: FlashViewModel) {
-    var slippage by remember(state.settings.defaultSlippagePct) { mutableStateOf(state.settings.defaultSlippagePct.toString()) }
-    var message by remember { mutableStateOf<String?>(null) }
     PageColumn("settings_appearance") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Theme", style = MiuixTheme.textStyles.headline2)
@@ -375,16 +395,6 @@ private fun SettingsAppearance(state: FlashUiState, viewModel: FlashViewModel) {
                     )
                 }
             }
-            TextField(value = slippage, onValueChange = { slippage = it }, label = "Slippage (%)", modifier = Modifier.fillMaxWidth().testTag("slippage_input"))
-            Button(onClick = {
-                val v = slippage.toDoubleOrNull()
-                if (v == null || v <= 0.0) message = "Enter a positive slippage."
-                else {
-                    viewModel.setSlippagePct(v)
-                    message = "Saved"
-                }
-            }, modifier = Modifier.testTag("slippage_save")) { Text("Save", color = MiuixTheme.colorScheme.onPrimary) }
-            message?.let { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary) }
         }
     }
 }
@@ -432,7 +442,7 @@ private fun SettingsAbout(state: FlashUiState) {
     var showAddresses by remember { mutableStateOf(false) }
     PageColumn("settings_about") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Flash 1.2.0 (versionCode 8)", style = MiuixTheme.textStyles.headline2, modifier = Modifier.testTag("about_version"))
+            Text("Flash ${app.flash.data.FlashSettings.APP_VERSION} (versionCode ${app.flash.data.FlashSettings.VERSION_CODE})", style = MiuixTheme.textStyles.headline2, modifier = Modifier.testTag("about_version"))
             TextButton(
                 text = stringResource(R.string.settings_addresses_viewer),
                 onClick = { showAddresses = true },

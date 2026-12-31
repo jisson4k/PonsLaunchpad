@@ -50,11 +50,24 @@ class ScannerLogicTest {
     }
 
     @Test
-    fun scanRequestNeverCarriesOwnerExecutionSettings() {
-        // Scanning always uses the full ladder + all strategies; settings only gate execution.
+    fun scanRequestDefaultsMatchAutoModeAndStrategyChip() {
+        // Auto mode: full ladder + both strategies, 10 bps per-leg slippage, 12 s cycle deadline.
         val req = ScanRequest(enabledChainIds = FlashSettings().enabledChainIds)
         assertEquals(setOf("eth", "base", "arb"), req.enabledChainIds)
-        assertEquals(FlashStrategy.entries.toSet(), req.strategies)
+        assertEquals(setOf(FlashStrategy.ARBITRAGE, FlashStrategy.TRIANGULAR), req.strategies)
+        assertEquals(null, req.manualLoanSizeUsd)
+        assertEquals(10, req.slippageBps)
+        assertEquals(12_000L, req.cycleDeadlineMs)
+        // C3: Manual mode carries the owner's single loan size, slippage and min net.
+        val manual = FlashSettings(
+            executionMode = app.flash.data.ExecutionMode.MANUAL,
+            manualLoanSizeUsd = 5_000.0,
+            manualSlippageBps = 25,
+            manualMinNetUsd = 2.0
+        )
+        assertEquals(5_000.0, manual.manualSizedLoanUsd!!, 0.0)
+        assertEquals(25, manual.effectiveSlippageBps)
+        assertEquals(2.0, manual.effectiveMinNetUsd, 0.0)
         assertEquals(5, ScanSizes.LADDER_USD.size)
         assertTrue(ScanSizes.LADDER_USD.first() == 1_000.0)
         assertTrue(ScanSizes.LADDER_USD.last() == 100_000.0)

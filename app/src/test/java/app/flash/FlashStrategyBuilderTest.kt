@@ -76,14 +76,12 @@ class FlashStrategyBuilderTest {
     @Test
     fun cutStrategiesAreGone() {
         val names = FlashStrategy.entries.map { it.name }
-        assertEquals(listOf("ARBITRAGE", "TRIANGULAR", "LIQUIDATION"), names)
+        assertEquals(listOf("ARBITRAGE", "TRIANGULAR"), names)
         assertTrue(FlashStrategy.entries.none { it.name.contains("COLLATERAL") || it.name.contains("DEBT") || it.name.contains("REFINANCE") || it.name.contains("LEVERAGE") || it.name.contains("CLOSE") || it.name.contains("CUSTOM") })
     }
 
     @Test
-    fun liquidationAndRobinhoodAreDisabledWithOneLineReason() {
-        val liq = FlashStrategyBuilder.chainSupportNote(FlashStrategy.LIQUIDATION, "base")
-        assertTrue(liq != null && liq!!.contains("Liquidations are off"))
+    fun robinhoodIsDisabledWithOneLineReason() {
         val rh = FlashStrategyBuilder.chainSupportNote(FlashStrategy.ARBITRAGE, "rh")
         assertTrue(rh != null && rh!!.contains("no verified DEX quote source"))
         assertEquals(null, FlashStrategyBuilder.chainSupportNote(FlashStrategy.ARBITRAGE, "base"))

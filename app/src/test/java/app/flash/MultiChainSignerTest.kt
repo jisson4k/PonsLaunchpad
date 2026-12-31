@@ -60,6 +60,7 @@ class MultiChainSignerTest {
     @Test
     fun settingsVersionConstant() {
         assertEquals(1.2, 1.20, 0.001)
-        assertEquals("1.2.0", FlashSettings.APP_VERSION)
+        assertEquals("1.3.0", FlashSettings.APP_VERSION)
+        assertEquals(20, FlashSettings.VERSION_CODE)
     }
 }

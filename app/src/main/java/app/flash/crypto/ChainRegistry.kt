@@ -306,6 +306,27 @@ object ChainRegistry {
     fun lenderById(chainId: String, lenderId: String): FlashLenderSpec? =
         FLASH_LENDERS.firstOrNull { it.chainId == chainId && it.id == lenderId }
 
+    /** A1: every DEX router this build uses on a chain (checked with allowedTargets). */
+    fun routersForChain(chainId: String): List<String> = when (chainId) {
+        "eth" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45" // Uniswap SwapRouter02
+        )
+        "base" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x2626664c2603336E57B271c5C0b26F421741e481" // Uniswap SwapRouter02
+        )
+        "arb" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45" // Uniswap SwapRouter02
+        )
+        "rh" -> listOf(TradeAbi.UNIVERSAL_ROUTER, TradeAbi.PERMIT2, TradeAbi.EXPECTED_POOL_MANAGER)
+        else -> listOf(FlashAbi.PARASWAP_AUGUSTUS_V6, FlashAbi.KYBER_META_ROUTER_V2)
+    }.distinct()
+
     fun allowlistedTargetsForChain(chainId: String): List<String> = when (chainId) {
         "eth" -> listOf(
             FlashAbi.PARASWAP_AUGUSTUS_V6,
