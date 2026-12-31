@@ -59,6 +59,7 @@ class ExecutorDiscoveryForkTest {
 
         // 1. Bump the fresh wallet nonce to 3 with three plain zero-value transfers to itself.
         val startNonce = rpc.getTransactionCount(rpcUrl, from).getOrThrow().toInt()
+        assertEquals("fresh key must start at nonce 0 on Base", 0, startNonce)
         repeat(3) {
             val tx = rpc.sendSignedTransaction(chain, rpcUrl, key, from, from, "0x", BigInteger.ZERO)
             assertTrue("dummy tx failed: $tx", tx is EvmTxResult.Sent)
@@ -66,7 +67,7 @@ class ExecutorDiscoveryForkTest {
             assertNotNull("dummy tx not mined", rc)
         }
         val deployNonce = rpc.getTransactionCount(rpcUrl, from).getOrThrow()
-        assertEquals("deploy nonce must be start + 3", BigInteger.valueOf((startNonce + 3).toLong()), deployNonce)
+        assertEquals("deploy nonce must be 3", BigInteger.valueOf(3L), deployNonce)
 
         // 2. Deploy FlashExecutor at that nonce.
         val initCode = FlashAbi.executorConstructorCalldata(bytecode, ChainRegistry.allowlistedTargetsForChain("base"))
