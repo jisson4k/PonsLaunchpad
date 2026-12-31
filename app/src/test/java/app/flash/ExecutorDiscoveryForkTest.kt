@@ -101,8 +101,14 @@ class ExecutorDiscoveryForkTest {
             app.flash.data.FlashSettings(enabledChainIds = setOf("base"), customRpcByChain = mapOf("base" to rpcUrl))
         )
         val vm = FlashViewModel(context as Application)
+        val deadline = System.currentTimeMillis() + 150_000L
+        // Wait for the view model's start-up load (settings, prices) so the saved anvil RPC and
+        // Base-only chain selection are active before discovery runs.
+        while (System.currentTimeMillis() < deadline && vm.uiState.value.settings.enabledChainIds != setOf("base")) {
+            kotlinx.coroutines.delay(200L)
+        }
+        assertTrue("View model did not load the saved settings", vm.uiState.value.settings.enabledChainIds == setOf("base") && vm.uiState.value.settings.rpcUrlFor(chain) == rpcUrl)
         vm.importPrivateKeyWallet(key, "Recovered")
-        val deadline = System.currentTimeMillis() + 90_000L
         while (System.currentTimeMillis() < deadline && vm.uiState.value.activeWallet == null) {
             kotlinx.coroutines.delay(200L)
         }
