@@ -97,7 +97,9 @@ data class ScanRequest(
     /** Per-leg slippage in bps used for the minimum-guaranteed-output sizing (A2). */
     val slippageBps: Int = FlashSettings.AUTO_SLIPPAGE_BPS,
     /** Hard per-cycle deadline (D1). Partial results are kept. */
-    val cycleDeadlineMs: Long = FlashSettings.SCAN_CYCLE_DEADLINE_MS
+    val cycleDeadlineMs: Long = FlashSettings.SCAN_CYCLE_DEADLINE_MS,
+    /** When false, only on-chain verified Uniswap v3 quotes are used (no off-chain aggregators). */
+    val allowAggregators: Boolean = true
 )
 
 @Immutable

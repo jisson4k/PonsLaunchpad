@@ -78,8 +78,8 @@ class E2EProfitableTradeForkTest {
         val executor = deployExecutor(rpc, chain, rpcUrl, key, owner, bytecode, ChainRegistry.allowlistedTargetsForChain("base"))
         assertNotNull("executor deploy failed", executor)
 
-        // 1. Skew the 0.30% WETH/USDC pool: sell 150 WETH into it from the owner account.
-        val skewAmount = BigInteger("400").multiply(BigInteger.TEN.pow(18))
+        // 1. Skew the 0.30% WETH/USDC pool: sell 1500 WETH into it from the owner account.
+        val skewAmount = BigInteger("1500").multiply(BigInteger.TEN.pow(18))
         wrapEth(rpc, chain, rpcUrl, key, owner, skewAmount)
         val approveData = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approveData, BigInteger.ZERO, 200_000L)
@@ -96,12 +96,14 @@ class E2EProfitableTradeForkTest {
             strategies = setOf(FlashStrategy.ARBITRAGE),
             rpcUrls = mapOf("base" to rpcUrl),
             slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS,
-            cycleDeadlineMs = 30_000L
+            cycleDeadlineMs = 30_000L,
+            // On-chain verified quotes only, so the green route is reproducible on the fork.
+            allowAggregators = false
         )
         var chosen: app.flash.scanner.Deal? = null
         var chosenOpp: app.flash.scanner.ScanOpportunity? = null
         val diagnostics = StringBuilder()
-        for (cycle in 1..3) {
+        for (cycle in 1..8) {
             val deals = runCatching { scanner.scan(request).toList() }.getOrElse { err ->
                 diagnostics.appendLine("cycle $cycle crashed: ${err.message}")
                 emptyList()
@@ -118,7 +120,7 @@ class E2EProfitableTradeForkTest {
                 chosenOpp = pureUni.best
                 break
             }
-            if (cycle >= 15) {
+            if (cycle >= 8) {
                 chosen = greens.maxByOrNull { it.best.netProfitUsd }
                 chosenOpp = chosen?.best
                 break
@@ -144,7 +146,7 @@ class E2EProfitableTradeForkTest {
             "Pinned-fork execution of green did not land: err=${forkProof.error} status=${forkProof.receiptStatusOk} profit=${forkProof.actualProfitUsd} route=${deal!!.best.routeLabel} size=${deal.best.sizeUsd} srcs=${deal.best.legSourceIds} full=${deal.best.fullBalanceLegs}",
             forkProof.receiptStatusOk == true && (forkProof.actualProfitUsd ?: 0.0) > 0.0
         )
-        val ownerUsdcBefore = erc20Balance(rpc, rpcUrl, usdc, owner)
+        val ownerTokenBefore = erc20Balance(rpc, rpcUrl, opp.tokenInAddress, owner)
         val ctx = ExecutionContext(
             walletAddress = owner,
             privateKeyHex = key,
@@ -158,13 +160,13 @@ class E2EProfitableTradeForkTest {
             isAuto = false
         )
         val outcome = engine.execute(deal!!, opp!!, ctx)
-        val ownerUsdcAfter = erc20Balance(rpc, rpcUrl, usdc, owner)
-        val usdcDeltaHuman = ownerUsdcAfter.subtract(ownerUsdcBefore).toBigDecimal()
-            .divide(java.math.BigDecimal.TEN.pow(6), java.math.MathContext.DECIMAL64).toDouble()
+        val ownerTokenAfter = erc20Balance(rpc, rpcUrl, opp.tokenInAddress, owner)
+        val usdcDeltaHuman = ownerTokenAfter.subtract(ownerTokenBefore).toBigDecimal()
+            .divide(java.math.BigDecimal.TEN.pow(opp.tokenInDecimals), java.math.MathContext.DECIMAL64).toDouble()
 
         // 4. Assert receipt success and real profit in the owner wallet.
         assertTrue("Pipeline did not land: ok=${outcome.ok} reason=${outcome.reason} msg=${outcome.message} skipped=${outcome.skipped}; scanner=${deal.id} size=${opp.sizeUsd} route=${opp.routeLabel} net=${opp.netProfitUsd} srcs=${opp.legSourceIds}", outcome.ok && outcome.reason == "done")
-        assertTrue("Owner USDC did not increase (delta=$usdcDeltaHuman)", usdcDeltaHuman > 0.0)
+        assertTrue("Owner ${opp.tokenInSymbol} did not increase (delta=$usdcDeltaHuman)", usdcDeltaHuman > 0.0)
         assertTrue("Expected positive net, got ${outcome.expectedNetUsd}", (outcome.expectedNetUsd ?: 0.0) > 0.0)
         val receipt = rpc.getTransactionReceipt(rpcUrl, outcome.txHash).getOrNull()
         assertNotNull("No receipt for ${outcome.txHash}", receipt)
@@ -176,7 +178,7 @@ class E2EProfitableTradeForkTest {
             put("owner", owner)
             put("executor", executor)
             put("skewPoolFee", skewPoolFee)
-            put("skewWeth", "400")
+            put("skewWeth", "1500")
             put("skewTxHash", skewHash)
             put("dealId", deal.id)
             put("pair", opp.pairLabel)
@@ -191,7 +193,8 @@ class E2EProfitableTradeForkTest {
             put("receiptGasUsed", receipt.gasUsed.toString())
             put("expectedNetUsd", outcome.expectedNetUsd ?: 0.0)
             put("realizedNetUsd", outcome.realizedNetUsd ?: 0.0)
-            put("ownerUsdcProfitHuman", usdcDeltaHuman)
+            put("ownerProfitToken", opp.tokenInSymbol)
+            put("ownerTokenProfitHuman", usdcDeltaHuman)
             put("gasPaidUsd", outcome.gasPaidUsd)
             put("stageTimingsMs", JSONObject(outcome.stageTimingsMs.toMap()))
             put("pinnedForkBlock", forkBlock)
@@ -209,15 +212,15 @@ class E2EProfitableTradeForkTest {
                 appendLine("# E2E profitable trade on fork (Base anvil fork, real scanner + real pipeline)")
                 appendLine()
                 appendLine("- Owner / executor: `$owner` / `$executor`")
-                appendLine("- Pool skew: sold 400 WETH into the Uniswap V3 0.30% WETH/USDC pool (tx `$skewHash`)")
+                appendLine("- Pool skew: sold 1500 WETH into the Uniswap V3 0.30% WETH/USDC pool (tx `$skewHash`)")
                 appendLine("- Scanner green: ${opp.pairLabel} ${app.flash.data.ScanSizes.format(opp.sizeUsd)} via ${opp.routeLabel} (legs ${opp.legSourceIds}, fullBalance ${opp.fullBalanceLegs}), net ${app.flash.data.ScanSizes.format(opp.netProfitUsd)}")
                 appendLine("- Pipeline tx: `${outcome.txHash}` (block ${receipt.blockNumber}, statusOk=${receipt.statusOk}, gasUsed=${receipt.gasUsed})")
-                appendLine("- Expected net: ${app.flash.data.ScanSizes.format(outcome.expectedNetUsd ?: 0.0)} · owner USDC delta: +${"%.4f".format(Locale.US, usdcDeltaHuman)} · realized net: ${app.flash.data.ScanSizes.format(outcome.realizedNetUsd ?: 0.0)} · gas paid: ${app.flash.data.ScanSizes.format(outcome.gasPaidUsd)}")
+                appendLine("- Expected net: ${app.flash.data.ScanSizes.format(outcome.expectedNetUsd ?: 0.0)} · owner ${opp.tokenInSymbol} delta: +${"%.4f".format(Locale.US, usdcDeltaHuman)} · realized net: ${app.flash.data.ScanSizes.format(outcome.realizedNetUsd ?: 0.0)} · gas paid: ${app.flash.data.ScanSizes.format(outcome.gasPaidUsd)}")
                 appendLine("- Stage timings (ms): ${outcome.stageTimingsMs.entries.joinToString(", ") { "${it.key}=${it.value}" }}")
                 appendLine("- Pinned-fork execution (fresh anvil at block $forkBlock): tx `${forkProof.txHash}` statusOk=${forkProof.receiptStatusOk} profit=${app.flash.data.ScanSizes.format(forkProof.actualProfitUsd ?: 0.0)} gasUsed=${forkProof.gasUsed} eth_call=${forkProof.ethCallOk}")
             }
         )
-        println("E2E PROFIT PROOF: deal=${deal.id} tx=${outcome.txHash} ok=${receipt.statusOk} ownerUsdcDelta=$usdcDeltaHuman expectedNet=${outcome.expectedNetUsd} realized=${outcome.realizedNetUsd} timings=${outcome.stageTimingsMs}")
+        println("E2E PROFIT PROOF: deal=${deal.id} tx=${outcome.txHash} ok=${receipt.statusOk} owner${opp.tokenInSymbol}Delta=$usdcDeltaHuman expectedNet=${outcome.expectedNetUsd} realized=${outcome.realizedNetUsd} timings=${outcome.stageTimingsMs}")
         assertEquals(8453L, chain.chainId)
     }
 

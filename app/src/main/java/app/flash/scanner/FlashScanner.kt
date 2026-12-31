@@ -213,7 +213,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             errors[chain.id] = "${chain.name}: no live native price"
             return 0
         }
-        val sources = sourcesFor(chain)
+        val allSources = sourcesFor(chain)
+        val sources = if (request.allowAggregators) allSources else allSources.filter { it == "uni" }
         if (sources.isEmpty()) {
             notes[chain.id] = "${chain.name}: no verified DEX quote source"
             return 0
