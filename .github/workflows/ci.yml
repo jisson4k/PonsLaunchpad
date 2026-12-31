@@ -411,7 +411,14 @@ jobs:
         run: |
           ls -R release-apk
           cp "$(find release-apk -name Flash-v1.3.0.apk | head -1)" Flash-v1.3.0.apk
-          gh release create flash-v1.3.0 Flash-v1.3.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest=false \
-            --title "Flash v1.3.0" \
-            --notes "Flash v1.3.0 official release from branch pons-flash (package app.flash, versionName 1.3.0, versionCode 20). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+          if gh release view flash-v1.3.0 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload flash-v1.3.0 Flash-v1.3.0.apk -R "$GITHUB_REPOSITORY" --clobber
+            gh release edit flash-v1.3.0 -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
+              --title "Flash v1.3.0" \
+              --notes "Flash v1.3.0 release from branch pons-flash (package app.flash, versionName 1.3.0, versionCode 20). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+          else
+            gh release create flash-v1.3.0 Flash-v1.3.0.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --latest=false \
+              --title "Flash v1.3.0" \
+              --notes "Flash v1.3.0 release from branch pons-flash (package app.flash, versionName 1.3.0, versionCode 20). Contracts fork-tested, unit-tested, live-scanned, and emulator-checked on GitHub Actions. Pons Launcher releases are unchanged."
+          fi
