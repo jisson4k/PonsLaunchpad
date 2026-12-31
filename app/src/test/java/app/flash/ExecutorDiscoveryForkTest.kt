@@ -12,6 +12,8 @@ import app.flash.crypto.ExecutorDiscovery
 import app.flash.crypto.FlashAbi
 import app.flash.ui.state.FlashViewModel
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -41,10 +43,14 @@ class ExecutorDiscoveryForkTest {
     fun rediscoverExecutorDeployedAtNonce3AfterPrefsWipe() = runBlocking {
         val rpcUrl = System.getenv("E2E_RPC_URL")?.trim().orEmpty()
         assumeTrue("Set E2E_RPC_URL to an anvil Base fork to run the discovery fork test", rpcUrl.startsWith("http"))
-        val key = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" // anvil account #1
+        // Deterministic fresh key (never used on any chain, so its nonce starts at 0). The test
+        // funds it on the local anvil fork through anvil_setBalance; no real funds are involved.
+        val key = "0x" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest("flash-v1.3.0-discovery-fork".toByteArray()).joinToString("") { "%02x".format(it) }
         val chain = ChainRegistry.chainById("base")
         val rpc = EvmRpcClient()
         val from = EvmCrypto.addressFromPrivateKeyHex(key)
+        fundOnAnvil(rpcUrl, from, "0x56bc75e2d63100000") // 100 ETH
         val context = ApplicationProvider.getApplicationContext<Context>()
         val runtimeHash = runCatching { context.assets.open("flash_executor_runtime.keccak").bufferedReader().use { it.readText().trim() } }
             .getOrDefault("")
@@ -78,17 +84,37 @@ class ExecutorDiscoveryForkTest {
         val runtimeCode = rpc.getCode(rpcUrl, deployed!!).getOrThrow()
         assertEquals(ExecutorDiscovery.normalizeHash(runtimeHash), ExecutorDiscovery.runtimeCodeKeccak(runtimeCode, ownerHint = from))
 
+        // Direct discovery call first, to record exact counters for the proof.
+        val direct = ExecutorDiscovery.discover(
+            rpc = rpc, chainId = "base", rpcUrl = rpcUrl, wallet = from,
+            runtimeCodeKeccakHex = runtimeHash,
+            routers = ChainRegistry.routersForChain("base")
+        )
+        println("A1 DIRECT: found=${direct.foundAddress} nonces=${direct.noncesChecked} withCode=${direct.candidatesWithCode} allowed=${direct.allowedTargets.size} missing=${direct.missingTargets.size} note=${direct.note}")
+        assertEquals("Direct discovery must find the executor: note=${direct.note} nonces=${direct.noncesChecked} withCode=${direct.candidatesWithCode} allowed=${direct.allowedTargets.size} missing=${direct.missingTargets.size} deployed=$deployed from=$from runtimeHash=$runtimeHash", deployed, direct.foundAddress)
+
         // 3. Wipe prefs (Clear data / reinstall), import the wallet, rediscover from chain only.
         context.getSharedPreferences("pons_flash_prefs_v2", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("pons_flash_scan_cache_v1", Context.MODE_PRIVATE).edit().clear().commit()
+        // Point the app's Base RPC setting at the anvil fork and scan only Base for this test.
+        app.flash.data.LocalPrefsStore(context).saveSettings(
+            app.flash.data.FlashSettings(enabledChainIds = setOf("base"), customRpcByChain = mapOf("base" to rpcUrl))
+        )
         val vm = FlashViewModel(context as Application)
         vm.importPrivateKeyWallet(key, "Recovered")
         val deadline = System.currentTimeMillis() + 90_000L
+        while (System.currentTimeMillis() < deadline && vm.uiState.value.activeWallet == null) {
+            kotlinx.coroutines.delay(200L)
+        }
+        val imported = vm.uiState.value
+        assertEquals("Wallet import failed: ${imported.walletActionMessage}", from.lowercase(), imported.activeWallet?.evmAddress?.lowercase())
+        // Pull-to-refresh/start trigger: rediscovery runs again and must find the executor on chain.
+        vm.rediscoverExecutors()
         while (System.currentTimeMillis() < deadline && vm.uiState.value.executorFor("base") == null) {
             kotlinx.coroutines.delay(500L)
         }
         val state = vm.uiState.value
-        assertEquals("Rediscovery must find the executor at the CREATE address", deployed, state.executorFor("base"))
+        assertEquals("Rediscovery must find the executor at the CREATE address (note=${state.executorDiscovery["base"]}, direct=${direct.note}, withCode=${direct.candidatesWithCode}, allowed=${direct.allowedTargets.size}, missing=${direct.missingTargets})", deployed, state.executorFor("base"))
         assertEquals("Executor found on-chain", state.executorDiscovery["base"])
         // allowedTargets(router) must have been read for every router this build uses.
         val missing = state.missingRoutersByChain["base"].orEmpty()
@@ -124,6 +150,21 @@ class ExecutorDiscoveryForkTest {
             }
         )
         println("A1 DISCOVERY PROOF: owner=$from nonce=$deployNonce deploy=$deployed rediscovered=${state.executorFor("base")}")
+    }
+
+    private fun fundOnAnvil(rpcUrl: String, address: String, weiHex: String) {
+        val client = okhttp3.OkHttpClient()
+        val body = org.json.JSONArray().put(org.json.JSONObject().apply {
+            put("jsonrpc", "2.0"); put("id", 1); put("method", "anvil_setBalance")
+            put("params", org.json.JSONArray().put(address).put(weiHex))
+        }).toString()
+        val req = okhttp3.Request.Builder().url(rpcUrl)
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val txt = resp.body?.string().orEmpty()
+            assertTrue("anvil_setBalance failed: $txt", txt.contains("\"result\""))
+        }
     }
 
     private suspend fun pollReceipt(rpc: EvmRpcClient, rpcUrl: String, hash: String, timeoutMs: Long): EvmReceipt? {

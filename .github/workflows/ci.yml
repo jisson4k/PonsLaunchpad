@@ -154,6 +154,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: foundry-rs/foundry-toolchain@v1
       - uses: gradle/actions/setup-gradle@v4
       - name: Cache Gradle dependencies and Robolectric android-all jars
         uses: actions/cache@v4
@@ -184,19 +185,12 @@ jobs:
           digest = hashlib.sha256(bytes.fromhex(raw)).hexdigest()
           open("app/src/main/assets/flash_executor.sha256", "w").write(digest)
           print(f"Embedded FlashExecutor bytecode: {len(raw)//2} bytes, sha256={digest}")
-          try:
-              from Crypto.Hash import keccak
-          except ImportError:
-              import subprocess, sys
-              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pycryptodome"])
-              from Crypto.Hash import keccak
+          import subprocess
           runtime = data["deployedBytecode"]["object"].strip()
           if runtime.startswith("0x"):
               runtime = runtime[2:]
           open("app/src/main/assets/flash_executor_runtime.bin", "w").write("0x" + runtime)
-          k = keccak.new(digest_bits=256)
-          k.update(bytes.fromhex(runtime))
-          rk = "0x" + k.hexdigest().lower()
+          rk = subprocess.check_output(["cast", "keccak", "0x" + runtime], text=True).strip().lower()
           open("app/src/main/assets/flash_executor_runtime.keccak", "w").write(rk)
           print(f"Embedded FlashExecutor runtime: {len(runtime)//2} bytes, keccak={rk}")
           PY
