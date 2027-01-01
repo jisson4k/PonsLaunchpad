@@ -176,7 +176,7 @@ class PonsFlashRobolectricUiTest {
         waitTag("discover_screen")
         scrollTo("discover_list", "chains_section_header")
         assertTrue("Chains must start collapsed", !hasTag("chains_section"))
-        composeRule.onNodeWithText("Chains · 3 on").assertExists()
+        composeRule.onNodeWithText("Chains · 3 on · 0 armed").assertExists()
         click("chains_section_header")
         waitTag("chains_section")
         scrollTo("chains_section", "chain_toggle_eth")
@@ -188,15 +188,15 @@ class PonsFlashRobolectricUiTest {
             "opt" to false, "poly" to false, "bnb" to false, "avax" to false, "rh" to false
         )
         // The ViewModel state drives the switch; check the on count label reflects 3.
-        composeRule.onNodeWithText("Chains · 3 on").assertExists()
+        composeRule.onNodeWithText("Chains · 3 on · 0 armed").assertExists()
         // Toggle Optimism on -> count becomes 4, then off again.
         scrollTo("chains_section", "chain_toggle_opt")
         click("chain_toggle_opt")
         scrollTo("discover_list", "chains_section_header")
-        composeRule.onNodeWithText("Chains · 4 on").assertExists()
+        composeRule.onNodeWithText("Chains · 4 on · 0 armed").assertExists()
         click("chain_toggle_opt")
         scrollTo("discover_list", "chains_section_header")
-        composeRule.onNodeWithText("Chains · 3 on").assertExists()
+        composeRule.onNodeWithText("Chains · 3 on · 0 armed").assertExists()
         click("chains_section_header")
         composeRule.waitForIdle()
         assertTrue("Chains must collapse", !hasTag("chains_section"))

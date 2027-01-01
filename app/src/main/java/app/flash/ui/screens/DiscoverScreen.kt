@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -156,9 +157,9 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                     val wallet = state.activeWallet
                     val armed = state.autoFlashArmedChains
                     val pillText = when {
-                        wallet == null || armed.isEmpty() -> "Auto"
-                        !state.settings.autoFlashEnabled -> "Auto OFF"
-                        else -> "Auto ON"
+                        wallet == null || armed.isEmpty() -> "Deploy to arm"
+                        !state.settings.autoFlashEnabled -> "Auto Flash OFF"
+                        else -> "Auto Flash ON"
                     }
                     val pillColor = when {
                         wallet == null || armed.isEmpty() -> MiuixTheme.colorScheme.primary
