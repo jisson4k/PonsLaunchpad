@@ -1,17 +1,17 @@
-<!-- Flash v1.5.0 · CI run 53160229368 · job live scan -->
-# Near-miss report (Flash v1.5.0, run 53160229368)
+<!-- Flash v1.5.0 · CI run 53207878139 · job live scan -->
+# Near-miss report (Flash v1.5.0, run 53207878139)
 
-Generated: 2027-01-01T16:57:06Z · window 3600.3 s · verified greens found: 0
+Generated: 2027-01-01T23:33:51Z · window 3609.2 s · verified greens found: 0
 
 | Chain | Pair | Size | Route | DEXes | Net ($) | Net (bps) | Gross | Gas | Dust | Would need |
 |---|---|---|---|---|---|---|---|---|---|---|
-| eth | USDT/USDC | $100,000 | Kyber → Uniswap v3 | kyber → uni | -1.092369 | -0.11 | -0.956696 | 0.135673 | 0.000000 | $1.10 more or lower gas |
-| eth | USDT/USDC | $100,000 | ParaSwap → Uniswap v3 | paraswap → uni | -1.098489 | -0.11 | -0.900026 | 0.198463 | 0.000000 | $1.11 more or lower gas |
-| eth | USDT/USDC | $30,000 | Kyber → Uniswap v3 | kyber → uni | -0.419941 | -0.14 | -0.284268 | 0.135673 | 0.000000 | $0.43 more or lower gas |
-| eth | USDT/USDC | $30,000 | ParaSwap → Uniswap v3 | paraswap → uni | -0.481796 | -0.16 | -0.283333 | 0.198463 | 0.000000 | $0.49 more or lower gas |
-| eth | USDT/USDC | $10,000 | ParaSwap → Uniswap v3 | paraswap → uni | -0.330542 | -0.33 | -0.132079 | 0.198463 | 0.000000 | $0.34 more or lower gas |
-| eth | WETH/USDC | $1,615.01 | Kyber → Uniswap v3 | kyber → uni | -0.064898 | -0.40 | 0.053768 | 0.118666 | 0.000000 | $0.07 more or lower gas |
-| eth | USDT/USDC | $10,000 | Kyber → Uniswap v3 | kyber → uni | -0.433835 | -0.43 | -0.188501 | 0.245334 | 0.000000 | $0.44 more or lower gas |
-| eth | WETH/USDC | $3,000 | Kyber → Uniswap v3 | kyber → uni | -0.143661 | -0.48 | -0.024995 | 0.118666 | 0.000000 | $0.15 more or lower gas |
-| arb | USDC/USDT | $10,000 | Kyber → Uniswap v3 | kyber → uni | -0.497163 | -0.50 | -0.423606 | 0.073557 | 0.000000 | $0.51 more or lower gas |
-| arb | USDC/USDT | $10,000 | ParaSwap → Uniswap v3 | paraswap → uni | -0.525808 | -0.53 | -0.452165 | 0.073643 | 0.000000 | $0.54 more or lower gas |
+| eth | WETH/USDC/USDT | $1,000 | ParaSwap loop | paraswap → paraswap → paraswap | 2.474756 | 24.75 | 4.820497 | 0.346335 | 1.999406 | $2.48 more or lower gas |
+| eth | WETH/USDC/USDT | $3,000 | ParaSwap loop | paraswap → paraswap → paraswap | 6.843338 | 22.81 | 13.184744 | 0.346335 | 5.995070 | $6.85 more or lower gas |
+| eth | USDT/WETH | $1,000 | Kyber → Uniswap v3 | kyber → uni | 1.822531 | 18.23 | 2.023758 | 0.201227 | 0.000000 | $1.83 more or lower gas |
+| eth | WETH/USDT | $1,551.95 | ParaSwap → Uniswap v3 | paraswap → uni | 2.579583 | 16.62 | 2.811644 | 0.232062 | 0.000000 | $2.59 more or lower gas |
+| eth | WETH/USDC/USDT | $1,551.95 | ParaSwap loop | paraswap → paraswap → paraswap | 1.078563 | 6.95 | 4.524261 | 0.346335 | 3.099363 | $1.09 more or lower gas |
+| eth | USDT/USDC | $3,000 | ParaSwap → Uniswap v3 | paraswap → uni | 1.564720 | 5.22 | 1.782878 | 0.218158 | 0.000000 | $1.57 more or lower gas |
+| eth | USDT/USDC | $1,000 | ParaSwap → Uniswap v3 | paraswap → uni | 0.426447 | 4.26 | 0.644605 | 0.218158 | 0.000000 | $0.44 more or lower gas |
+| eth | WETH/USDC | $1,561.03 | ParaSwap → Uniswap v3 | paraswap → uni | 0.497143 | 3.18 | 0.724164 | 0.227021 | 0.000000 | $0.51 more or lower gas |
+| eth | USDT/WETH | $30,000 | Kyber → Uniswap v3 | kyber → uni | 3.025934 | 1.01 | 3.227161 | 0.201227 | 0.000000 | $3.04 more or lower gas |
+| eth | USDC/WETH | $3,000 | ParaSwap → Uniswap v3 | paraswap → uni | 0.003733 | 0.01 | 0.201582 | 0.197849 | 0.000000 | $0.01 more or lower gas |
