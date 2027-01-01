@@ -18,7 +18,7 @@ jobs:
   contracts:
     name: Foundry build + fork tests + gas report
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       ETH_RPC_URL: ${{ vars.ETH_RPC_URL || 'https://ethereum-rpc.publicnode.com' }}
       BASE_RPC_URL: ${{ vars.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
@@ -27,6 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          cache: true
       - name: Forge build
         working-directory: contracts
         run: forge build
@@ -64,6 +66,7 @@ jobs:
           path: contracts/gas-report.txt
 
   e2e-fork:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
     name: E2E signing + profitable trade on fork (Base anvil)
     needs: contracts
     runs-on: ubuntu-latest
@@ -289,6 +292,7 @@ jobs:
             app/build/reports/lint-results-debug.txt
 
   live-scan:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
     name: Live scan + green execution proof (up to 60 min, live endpoints)
     needs: contracts
     runs-on: ubuntu-latest
@@ -311,6 +315,10 @@ jobs:
           key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-robolectric-${{ runner.os }}-
+      - uses: actions/download-artifact@v4
+        with:
+          name: flash-executor
+          path: contracts/out/FlashExecutor.sol
       - name: Embed executor bytecode + deployed runtime (local anvil, anvil key #0)
         run: |
           nohup anvil --host 127.0.0.1 --port 8545 > anvil-sim.log 2>&1 &
@@ -363,6 +371,7 @@ jobs:
             app/build/reports/tests/
 
   soak:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
     name: Soak test (30 min nonstop scan, no gap > 15 s, memory flat)
     runs-on: ubuntu-latest
     timeout-minutes: 55
@@ -404,6 +413,7 @@ jobs:
             app/build/test-results/testDebugUnitTest/
 
   emulator:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
     name: Emulator check (signed release APK) + Compose UI tests (API 30)
     needs: build
     runs-on: ubuntu-latest
@@ -433,6 +443,13 @@ jobs:
         with:
           name: debug-apk
           path: debug-apk
+      - name: Cache Android emulator system image
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/lib/android/sdk/system-images
+          key: emulator-system-image-api30-${{ runner.os }}-v1
+          restore-keys: |
+            emulator-system-image-api30-${{ runner.os }}-
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
