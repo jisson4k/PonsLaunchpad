@@ -55,18 +55,21 @@ import java.util.Locale
 @Config(sdk = [34])
 class E2EProfitableTradeForkTest {
 
-    private val weth = "0x4200000000000000000000000000000000000006"
-    private val usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-    private val router = "0x2626664c2603336E57B271c5C0b26F421741e481" // Uniswap SwapRouter02 (Base)
     private val skewPoolFee = 3000
 
     @Test
     fun scannerFindsGreenAndPipelineLandsProfitOnBaseFork() = runBlocking {
         val rpcUrl = System.getenv("E2E_RPC_URL")?.trim().orEmpty()
-        assumeTrue("Set E2E_RPC_URL to an anvil Base fork to run the E2E profit test", rpcUrl.startsWith("http"))
+        assumeTrue("Set E2E_RPC_URL to an anvil fork to run the E2E profit test", rpcUrl.startsWith("http"))
         val key = System.getenv("E2E_KEY")?.trim()?.takeIf { it.isNotEmpty() }
             ?: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-        val chain = ChainRegistry.chainById("base")
+        // W6.1: forced-green profit proof on Ethereum, Base and Arbitrum (E2E_CHAIN=eth|base|arb).
+        val chainId = System.getenv("E2E_CHAIN")?.trim()?.takeIf { it.isNotEmpty() } ?: "base"
+        val chain = ChainRegistry.chainById(chainId)
+        val weth = ChainRegistry.tokensForChain(chainId).first { it.symbol == "WETH" }.address
+        val usdc = ChainRegistry.tokensForChain(chainId).first { it.symbol == "USDC" }.address
+        // Uniswap SwapRouter02 is the verified router in the registry for eth/base/arb.
+        val router = ChainRegistry.routersForChain(chainId).last()
         val owner = EvmCrypto.addressFromPrivateKeyHex(key)
         val rpc = EvmRpcClient()
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -75,17 +78,18 @@ class E2EProfitableTradeForkTest {
 
         // Fund the test owner on the local anvil fork (no real funds involved).
         anvilSetBalance(rpcUrl, owner, "0x21e19e0c9bab2400000") // 10,000 ETH
-        val executor = deployExecutor(rpc, chain, rpcUrl, key, owner, bytecode, ChainRegistry.allowlistedTargetsForChain("base"))
+        val executor = deployExecutor(rpc, chain, rpcUrl, key, owner, bytecode, ChainRegistry.allowlistedTargetsForChain(chainId))
         println("E2E DEPLOY RESULT executor=$executor bytecodeBytes=${bytecode.length}")
         assertNotNull("executor deploy failed (see deploy result above)", executor)
 
-        // 1. Skew the 0.30% WETH/USDC pool: sell 1500 WETH into it from the owner account.
-        val skewAmount = BigInteger("1500").multiply(BigInteger.TEN.pow(18))
+        // 1. Skew the 0.30% WETH/USDC pool: sell WETH into it from the owner account.
+        val skewWeth = System.getenv("E2E_SKEW_WETH")?.trim()?.takeIf { it.isNotEmpty() } ?: "1500"
+        val skewAmount = BigInteger(skewWeth).multiply(BigInteger.TEN.pow(18))
         wrapEth(rpc, chain, rpcUrl, key, owner, skewAmount)
         val approveData = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approveData, BigInteger.ZERO, 200_000L)
         val skewData = UniswapV3.exactInputSingleData(weth, usdc, skewPoolFee, owner, skewAmount, BigInteger.ZERO)
-        val skewHash = sendTx(rpc, chain, rpcUrl, key, owner, router, skewData, BigInteger.ZERO, 1_500_000L)
+        val skewHash = sendTx(rpc, chain, rpcUrl, key, owner, router, skewData, BigInteger.ZERO, 3_000_000L)
         val skewTx = pollReceipt(rpc, rpcUrl, skewHash, 60_000L)
         assertNotNull("skew swap not mined", skewTx)
         assertTrue("skew swap reverted: $skewHash", skewTx!!.statusOk)
@@ -93,11 +97,14 @@ class E2EProfitableTradeForkTest {
         // 2. Real scanner against the fork.
         val scanner = FlashScanner()
         val request = ScanRequest(
-            enabledChainIds = setOf("base"),
+            enabledChainIds = setOf(chainId),
             strategies = setOf(FlashStrategy.ARBITRAGE),
-            rpcUrls = mapOf("base" to rpcUrl),
+            rpcUrls = mapOf(chainId to rpcUrl),
             slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS,
             cycleDeadlineMs = 30_000L,
+            // W1.1: the scanner verifies the green with eth_call of the exact executor tx on the fork.
+            walletAddress = owner,
+            executorByChain = mapOf(chainId to executor!!),
             // On-chain verified quotes only, so the green route is reproducible on the fork.
             allowAggregators = false
         )
@@ -175,7 +182,7 @@ class E2EProfitableTradeForkTest {
 
         val proof = JSONObject().apply {
             put("rpcUrl", rpcUrl)
-            put("chain", "base")
+            put("chain", chainId)
             put("owner", owner)
             put("executor", executor)
             put("skewPoolFee", skewPoolFee)
@@ -207,10 +214,11 @@ class E2EProfitableTradeForkTest {
         }
         val rawOut = System.getenv("E2E_OUT") ?: "build/e2e"
         val outDir = (if (File(rawOut).isAbsolute) File(rawOut) else File(repoRoot(), rawOut)).apply { mkdirs() }
-        File(outDir, "e2e-profit-proof.json").writeText(proof.toString(2))
-        File(outDir, "e2e-profit-proof.md").writeText(
+        File(outDir, "e2e-profit-proof-$chainId.json").writeText(proof.toString(2))
+        if (chainId == "base") File(outDir, "e2e-profit-proof.json").writeText(proof.toString(2))
+        File(outDir, "e2e-profit-proof-$chainId.md").writeText(
             buildString {
-                appendLine("# E2E profitable trade on fork (Base anvil fork, real scanner + real pipeline)")
+                appendLine("# E2E profitable trade on fork (${chain.name} anvil fork, real scanner + real pipeline)")
                 appendLine()
                 appendLine("- Owner / executor: `$owner` / `$executor`")
                 appendLine("- Pool skew: sold 1500 WETH into the Uniswap V3 0.30% WETH/USDC pool (tx `$skewHash`)")
@@ -222,7 +230,7 @@ class E2EProfitableTradeForkTest {
             }
         )
         println("E2E PROFIT PROOF: deal=${deal.id} tx=${outcome.txHash} ok=${receipt.statusOk} owner${opp.tokenInSymbol}Delta=$usdcDeltaHuman expectedNet=${outcome.expectedNetUsd} realized=${outcome.realizedNetUsd} timings=${outcome.stageTimingsMs}")
-        assertEquals(8453L, chain.chainId)
+        assertTrue("unexpected chain", chain.chainId in setOf(1L, 8453L, 42161L))
     }
 
     private suspend fun deployExecutor(rpc: EvmRpcClient, chain: app.flash.data.ChainSpec, rpcUrl: String, key: String, from: String, bytecode: String, targets: List<String>): String? {
@@ -238,7 +246,8 @@ class E2EProfitableTradeForkTest {
     }
 
     private suspend fun wrapEth(rpc: EvmRpcClient, chain: app.flash.data.ChainSpec, rpcUrl: String, key: String, from: String, amount: BigInteger) {
-        val rc = sendAndWait(rpc, chain, rpcUrl, key, from, weth, "0xd0e30db0", amount, 100_000L)
+        val wethToken = ChainRegistry.tokensForChain(chain.id).first { it.symbol == "WETH" }.address
+        val rc = sendAndWait(rpc, chain, rpcUrl, key, from, wethToken, "0xd0e30db0", amount, 100_000L)
         assertTrue("WETH deposit failed: $rc", rc?.statusOk == true)
     }
 

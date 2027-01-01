@@ -105,7 +105,7 @@ class SoakScanTest {
         File(outDir, "soak-proof.json").writeText(proof.toString(2))
         File(outDir, "soak-proof.md").writeText(
             buildString {
-                appendLine("# Soak test (v1.4.0 scanner, live endpoints, nonstop)")
+                appendLine("# Soak test (v1.5.0 scanner, live endpoints, nonstop)")
                 appendLine()
                 appendLine("- Window: ${String.format(Locale.US, "%.1f", actualSeconds)} s requested ${seconds} s")
                 appendLine("- Cycles: $cycles · ${String.format(Locale.US, "%.2f", cyclesPerMin)} cycles/min · crashes: $crashes")

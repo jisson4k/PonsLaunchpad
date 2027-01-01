@@ -161,6 +161,9 @@ data class FlashSettings(
     val appIconVariant: String = "navy",
     // Auto Flash: ON by default on every chain with a verified executor. One master Stop switch.
     val autoFlashEnabled: Boolean = true,
+    // W3.1: true only after the owner explicitly moved the master switch to OFF. A stored OFF
+    // without this flag comes from an older build and is reset to ON on load (default is ON).
+    val autoFlashUserStopped: Boolean = false,
     val backgroundMode: Boolean = true,
     // C3: Auto (Flash picks size/slippage/sizing) vs Manual (owner loan size, slippage, optional min net).
     val executionMode: ExecutionMode = ExecutionMode.AUTO,
@@ -187,8 +190,8 @@ data class FlashSettings(
         get() = if (executionMode == ExecutionMode.MANUAL) manualMinNetUsd.coerceAtLeast(0.0) else 0.0
 
     companion object {
-        const val APP_VERSION = "1.4.0"
-        const val VERSION_CODE = 21
+        const val APP_VERSION = "1.5.0"
+        const val VERSION_CODE = 22
         /** B2 owner rule: any net above $0 after loan fee and gas is green and sendable. */
         const val GREEN_MIN_NET_USD = 0.0
         /** A2: tight per-leg slippage on liquid majors (5 to 10 bps). */
@@ -201,6 +204,10 @@ data class FlashSettings(
         const val QUOTE_MAX_AGE_AT_SEND_MS = 3_000L
         /** D1: hard per-cycle scan deadline. */
         const val SCAN_CYCLE_DEADLINE_MS = 12_000L
+        /** W1.2: a green is fresh for 1 block on Ethereum and 2 blocks on Base/Arbitrum. */
+        fun maxGreenAgeBlocks(chainId: String): Long = if (chainId == "eth") 1L else 2L
+        /** W2.4: executorVersion() of the FlashExecutor build this app ships. */
+        const val CURRENT_EXECUTOR_VERSION = 3
     }
 }
 

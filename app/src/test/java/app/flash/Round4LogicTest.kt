@@ -29,8 +29,8 @@ class Round4LogicTest {
         val dir = File(System.getProperty("java.io.tmpdir"), "pons-crash-test-${System.nanoTime()}").apply { mkdirs() }
         val file = File(dir, CrashReporter.FILE_NAME)
         assertNull(CrashReporter.readReport(file))
-        val report = CrashReporter.buildReport(IllegalStateException("boom from test"), "main", 1_700_000_000_000L, "1.4.0", 21, "Discover")
-        assertTrue(report.contains("version: 1.4.0 (21)"))
+        val report = CrashReporter.buildReport(IllegalStateException("boom from test"), "main", 1_700_000_000_000L, "1.5.0", 22, "Discover")
+        assertTrue(report.contains("version: 1.5.0 (22)"))
         assertTrue(report.contains("screen: Discover"))
         assertTrue(report.contains("thread: main"))
         assertTrue(report.contains("time: 2023-11-14"))
@@ -45,7 +45,7 @@ class Round4LogicTest {
 
     @Test
     fun crashReporterSurvivesBadInput() {
-        val report = CrashReporter.buildReport(RuntimeException(), "worker", 0L, "1.4.0", 21, "Wallet")
+        val report = CrashReporter.buildReport(RuntimeException(), "worker", 0L, "1.5.0", 22, "Wallet")
         assertTrue(report.contains("screen: Wallet"))
         assertFalse(CrashReporter.writeCrashFile(File("/proc/definitely/not/writable/x.txt"), "x"))
         assertNull(CrashReporter.readReport(File("/nonexistent/none.txt")))
@@ -54,8 +54,8 @@ class Round4LogicTest {
     @Test
     fun settingsDefaultsMatchRound7Spec() {
         val s = FlashSettings()
-        assertEquals("1.4.0", FlashSettings.APP_VERSION)
-        assertEquals(21, FlashSettings.VERSION_CODE)
+        assertEquals("1.5.0", FlashSettings.APP_VERSION)
+        assertEquals(22, FlashSettings.VERSION_CODE)
         assertEquals(setOf("eth", "base", "arb"), s.enabledChainIds)
         assertTrue(s.autoFlashEnabled)
         assertTrue(s.backgroundMode)

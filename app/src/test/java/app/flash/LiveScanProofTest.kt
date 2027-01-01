@@ -72,10 +72,38 @@ class LiveScanProofTest {
         val scanner = FlashScanner()
         val rpc = EvmRpcClient()
         val settings = FlashSettings()
+        // W1.1: the scanner verifies every candidate with eth_call of the exact executor tx at the
+        // latest block from this owner wallet. The live-scan job places the compiled executor runtime
+        // and allowlist at simExec through eth_call state override (no live deployment needed).
+        val simKey = System.getenv("SIM_KEY")?.trim().orEmpty()
+        val runtimeBin = runCatching {
+            ApplicationProvider.getApplicationContext<Context>().assets.open("flash_executor_runtime.bin")
+                .bufferedReader().use { it.readText().trim() }
+        }.getOrDefault("")
+        val creationBin = runCatching {
+            ApplicationProvider.getApplicationContext<Context>().assets.open("flash_executor.bin")
+                .bufferedReader().use { it.readText().trim() }
+        }.getOrDefault("")
+        val simExec = "0x000000000000000000000000000000000000c0de"
+        val simOwner = if (simKey.isNotEmpty()) runCatching { EvmCrypto.addressFromPrivateKeyHex(simKey) }.getOrDefault("") else ""
+        fun overrideFor(chainId: String): JSONObject {
+            val stateDiff = JSONObject()
+            ChainRegistry.routersForChain(chainId).forEach { r ->
+                val slotHex = EvmCrypto.toHex(EvmCrypto.keccak256(EvmCrypto.hexToBytes(TradeAbi.wordAddr(r) + TradeAbi.word(0L)))).removePrefix("0x")
+                stateDiff.put("0x$slotHex", "0x" + "0".repeat(63) + "1")
+            }
+            return JSONObject().put(simExec, JSONObject().put("code", runtimeBin).put("stateDiff", stateDiff))
+        }
+        val overrides = if (simKey.isNotEmpty() && runtimeBin.length > 10) {
+            settings.enabledChainIds.associateWith { cid -> overrideFor(cid) }
+        } else emptyMap()
         val request = ScanRequest(
             enabledChainIds = settings.enabledChainIds,
             strategies = FlashStrategy.entries.toSet(),
-            rpcUrls = settings.enabledChainIds.associateWith { id -> settings.rpcUrlFor(ChainRegistry.chainById(id)) }
+            rpcUrls = settings.enabledChainIds.associateWith { id -> settings.rpcUrlFor(ChainRegistry.chainById(id)) },
+            walletAddress = simOwner,
+            executorByChain = if (simKey.isNotEmpty() && runtimeBin.length > 10) settings.enabledChainIds.associateWith { simExec } else emptyMap(),
+            verifyStateOverrideByChain = overrides
         )
         val cycles = mutableListOf<CycleRow>()
         val csv = StringBuilder()
@@ -122,10 +150,9 @@ class LiveScanProofTest {
                 val opp = d.best
                 if (opp.id !in greensEver) {
                     greensEver[opp.id] = opp
-                    val chain = ChainRegistry.chainById(opp.chainId)
-                    val block = runCatching { rpc.getBlockNumber(settings.rpcUrlFor(chain)).getOrNull() }.getOrNull() ?: 0L
+                    val block = opp.verifiedBlock
                     greenBlockById[opp.id] = block
-                    println("GREEN FOUND id=${opp.id} chain=${opp.chainId} pair=${opp.pairLabel} size=${opp.sizeUsd} route=${opp.routeLabel} legs=${opp.legSourceIds} full=${opp.fullBalanceLegs} gross=${opp.grossDiffUsd} gas=${opp.gasUsd} dust=${opp.dustLossUsd} net=${opp.netProfitUsd} netBps=${opp.netBps} block=$block")
+                    println("GREEN FOUND id=${opp.id} chain=${opp.chainId} pair=${opp.pairLabel} size=${opp.sizeUsd} route=${opp.routeLabel} legs=${opp.legSourceIds} full=${opp.fullBalanceLegs} gross=${opp.grossDiffUsd} gas=${opp.gasUsd} dust=${opp.dustLossUsd} net=${opp.netProfitUsd} netBps=${opp.netBps} block=$block verifyMs=${opp.verifyMs}")
                 }
                 if (greensEver.size >= stopGreens) stoppedEarly = true
             }
@@ -152,17 +179,7 @@ class LiveScanProofTest {
         }
         val actualSeconds = (System.currentTimeMillis() - start) / 1000.0
 
-        // E: simulate and fork-execute every green deal.
-        val simKey = System.getenv("SIM_KEY")?.trim().orEmpty()
-        val runtimeBin = runCatching {
-            ApplicationProvider.getApplicationContext<Context>().assets.open("flash_executor_runtime.bin")
-                .bufferedReader().use { it.readText().trim() }
-        }.getOrDefault("")
-        val creationBin = runCatching {
-            ApplicationProvider.getApplicationContext<Context>().assets.open("flash_executor.bin")
-                .bufferedReader().use { it.readText().trim() }
-        }.getOrDefault("")
-        val simExec = "0x000000000000000000000000000000000000c0de"
+        // E: simulate and fork-execute every verified green deal.
         val simRows = JSONArray()
         val forkRows = JSONArray()
         var simOkCount = 0
@@ -180,13 +197,7 @@ class LiveScanProofTest {
                 val nativeUsd = prices[g.chainId] ?: 0.0
                 // 1. eth_call on live state with the deployed runtime placed at a fixed address.
                 if (simKey.isNotEmpty() && runtimeBin.length > 10) {
-                    val simOwner = EvmCrypto.addressFromPrivateKeyHex(simKey)
-                    val stateDiff = JSONObject()
-                    ChainRegistry.routersForChain(g.chainId).forEach { r ->
-                        val slotHex = EvmCrypto.toHex(EvmCrypto.keccak256(EvmCrypto.hexToBytes(TradeAbi.wordAddr(r) + TradeAbi.word(0L)))).removePrefix("0x")
-                        stateDiff.put("0x$slotHex", "0x" + "0".repeat(63) + "1")
-                    }
-                    val override = JSONObject().put(simExec, JSONObject().put("code", runtimeBin).put("stateDiff", stateDiff))
+                    val override = overrides[g.chainId]
                     var res = FlashExecutionEngine.SimResult(false, "not run")
                     for (attempt in 0 until 3) {
                         res = runCatching {
@@ -248,7 +259,7 @@ class LiveScanProofTest {
         val errorsLast = cycles.lastOrNull()?.errors.orEmpty()
 
         val summary = JSONObject().apply {
-            put("scannerVersion", "1.4.0")
+            put("scannerVersion", "1.5.0")
             put("windowSecondsRequested", seconds)
             put("windowSecondsActual", actualSeconds)
             put("stoppedEarlyAfterGreens", stoppedEarly)
@@ -295,6 +306,70 @@ class LiveScanProofTest {
         }
         File(outDir, "scan-proof.csv").writeText(csv.toString())
         File(outDir, "summary.json").writeText(summary.toString(2))
+        // W6.5/W6.6: full per-trade report (one JSON line per green + top-10 near-miss) and tables.
+        val runId = System.getenv("GITHUB_RUN_ID") ?: "local"
+        val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date())
+        val tradesJsonl = StringBuilder()
+        val tradesMd = StringBuilder()
+        tradesMd.appendLine("# Live verified greens and fork trades (Flash v1.5.0, run $runId)").appendLine()
+        tradesMd.appendLine("Generated: $nowIso · window ${"%.1f".format(Locale.US, actualSeconds)} s · verified greens: ${greensEver.size} · fork landed: $forkOkCount").appendLine()
+        tradesMd.appendLine("| Chain | Block | Pair | Size | Route | DEXes | Ladder nets (\$) | Expected net \$ (bps) | eth_call | Fork tx | Receipt | Real profit \$ | Gas used | Expected vs real |")
+        tradesMd.appendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+        val ladderByPair = allOpps.values.filter { it.sizeUsd >= 1000.0 }.groupBy { it.chainId + "|" + it.pairLabel + "|" + it.strategy.name }
+        for (i in 0 until forkRows.length()) {
+            val f = forkRows.getJSONObject(i)
+            val g = greensEver.values.firstOrNull { it.chainId == f.optString("chain") && it.pairLabel == f.optString("pair") && it.sizeUsd == f.optDouble("sizeUsd") && it.routeLabel == f.optString("route") }
+            val sim = simRows.let { rows -> (0 until rows.length()).map { rows.getJSONObject(it) }.firstOrNull { it.optString("chain") == f.optString("chain") && it.optString("pair") == f.optString("pair") && it.optDouble("sizeUsd") == f.optDouble("sizeUsd") && it.optString("route") == f.optString("route") } }
+            val key = f.optString("chain") + "|" + f.optString("pair") + "|" + (g?.strategy?.name ?: "ARBITRAGE")
+            val ladder = ladderByPair[key].orEmpty().sortedBy { it.sizeUsd }.joinToString(", ") { "${it.sizeUsd.toInt()}=" + fmt(it.netProfitUsd) }
+            val expected = g?.netProfitUsd ?: f.optDouble("scannerNetUsd", 0.0)
+            val real = if (f.isNull("actualProfitUsd")) null else f.optDouble("actualProfitUsd")
+            val diff = if (real == null) "n/a" else fmt(real - expected)
+            val row = JSONObject().apply {
+                put("time_utc", nowIso); put("kind", "live_green"); put("run_id", runId)
+                put("chain", f.optString("chain")); put("block", f.optLong("forkBlock"))
+                put("age_at_send_ms", g?.verifyMs ?: 0L); put("age_at_send_blocks", 0); put("pair", f.optString("pair"))
+                put("strategy", g?.strategy?.name ?: ""); put("route", f.optString("route")); put("dexes", f.optString("dexes"))
+                put("lender_id", g?.lenderId ?: ""); put("lender_name", g?.lenderName ?: ""); put("loan_fee_bps", g?.loanFeeBps ?: 0)
+                put("loan_token", g?.tokenInSymbol ?: ""); put("loan_size_usd", f.optDouble("sizeUsd")); put("size_ladder_nets_usd", ladder)
+                put("quote_out_per_leg", JSONArray(g?.legs?.map { it.amountOutHuman } ?: emptyList<Double>())); put("leg_sources", g?.legSourceIds?.joinToString("->") ?: "")
+                put("full_balance_per_leg", g?.fullBalanceLegs?.joinToString("-") ?: ""); put("dust_usd", g?.dustLossUsd ?: 0.0)
+                put("gross_usd", g?.grossDiffUsd ?: 0.0); put("expected_net_usd", expected); put("expected_net_bps", g?.netBps ?: 0.0)
+                put("eth_call_ok", sim?.optBoolean("simOk") ?: false); put("eth_call_reason", sim?.optString("simReason") ?: "not run")
+                put("signed_tx_hash_fork", f.optString("txHash")); put("receipt_status_ok", f.opt("receiptStatusOk") ?: JSONObject.NULL)
+                put("gas_used", f.optString("gasUsed")); put("gas_paid_usd", f.optDouble("gasPaidUsd", 0.0))
+                put("real_profit_usd", real ?: JSONObject.NULL); put("expected_vs_real_usd", if (real == null) JSONObject.NULL else real - expected)
+                put("revert_reason", f.optString("error"))
+                put("stage_timings_ms", JSONObject().apply {
+                    put("quote", f.optLong("quoteMs")); put("build", 0L); put("simulate", f.optLong("simMs")); put("send", f.optLong("sendMs")); put("receipt", f.optLong("receiptMs"))
+                })
+            }
+            tradesJsonl.appendLine(row.toString())
+            tradesMd.appendLine("| ${f.optString("chain")} | ${f.optLong("forkBlock")} | ${f.optString("pair")} | ${ScanSizes.format(f.optDouble("sizeUsd"))} | ${f.optString("route")} | ${f.optString("dexes")} | $ladder | ${fmt(expected)} (${fmtBps(g?.netBps ?: 0.0)}) | ${if (sim?.optBoolean("simOk") == true) "ok" else "reverted"} | ${f.optString("txHash").take(18)}… | ${if (f.optBoolean("receiptStatusOk", false)) "success" else "failed"} | ${if (real == null) "-" else fmt(real)} | ${f.optString("gasUsed")} | $diff |")
+        }
+        File(outDir, "trades.jsonl").writeText(tradesJsonl.toString())
+        File(outDir, "TRADES.md").writeText(tradesMd.toString() + buildMarkdown(
+            seconds, actualSeconds, cycles.size, stoppedEarly, avgMs, medianMs, p95Ms, quoteP50, quoteP95,
+            totalRequested, totalFailed, failurePct, sourceIssues, greensEver, bestEver, lastDeals,
+            nearMisses, errorsLast, notesLast, simRows, simOkCount, forkRows, forkOkCount
+        ))
+        val nmMd = StringBuilder()
+        nmMd.appendLine("# Near-miss report (Flash v1.5.0, run $runId)").appendLine()
+        nmMd.appendLine("Generated: $nowIso · window ${"%.1f".format(Locale.US, actualSeconds)} s · verified greens found: ${greensEver.size}").appendLine()
+        nmMd.appendLine("| Chain | Pair | Size | Route | DEXes | Net (\$) | Net (bps) | Gross | Gas | Dust | Would need |")
+        nmMd.appendLine("|---|---|---|---|---|---|---|---|---|---|---|")
+        nearMisses.forEach { o ->
+            val need = "$" + "%.2f".format(Locale.US, kotlin.math.abs(o.netProfitUsd) + 0.01) + " more or lower gas"
+            nmMd.appendLine("| ${o.chainId} | ${o.pairLabel} | ${ScanSizes.format(o.sizeUsd)} | ${o.routeLabel} | ${o.legSourceIds.joinToString(" → ")} | ${fmt(o.netProfitUsd)} | ${fmtBps(o.netBps)} | ${fmt(o.grossDiffUsd)} | ${fmt(o.gasUsd)} | ${fmt(o.dustLossUsd)} | $need |")
+            tradesJsonl.appendLine(JSONObject().apply {
+                put("time_utc", nowIso); put("kind", "near_miss"); put("run_id", runId); put("chain", o.chainId); put("pair", o.pairLabel)
+                put("loan_size_usd", o.sizeUsd); put("route", o.routeLabel); put("dexes", o.legSourceIds.joinToString("->"))
+                put("gross_usd", o.grossDiffUsd); put("gas_usd", o.gasUsd); put("dust_usd", o.dustLossUsd); put("net_usd", o.netProfitUsd); put("net_bps", o.netBps)
+                put("would_need", need)
+            }.toString())
+        }
+        File(outDir, "near-miss.md").writeText(nmMd.toString())
+        File(outDir, "trades.jsonl").writeText(tradesJsonl.toString())
         File(outDir, "summary.md").writeText(
             buildMarkdown(
                 seconds, actualSeconds, cycles.size, stoppedEarly, avgMs, medianMs, p95Ms, quoteP50, quoteP95,
@@ -303,6 +378,17 @@ class LiveScanProofTest {
             )
         )
         println("LIVE SCAN PROOF SUMMARY written: ${File(outDir, "summary.md").absolutePath} greens=${greensEver.size} simOk=$simOkCount forkOk=$forkOkCount")
+        // W5.2/W6.2: the job must fail when any verified green does not land with profit on its pinned fork.
+        if (greensEver.isNotEmpty()) {
+            val failed = (0 until forkRows.length()).map { forkRows.getJSONObject(it) }
+                .filter { !(it.optBoolean("receiptStatusOk", false) && it.optDouble("actualProfitUsd", 0.0) > 0.0) }
+            if (failed.isNotEmpty()) {
+                error("${failed.size} of ${forkRows.length()} verified greens did not land with profit on their pinned fork: " +
+                    failed.joinToString("; ") { "${it.optString("chain")} ${it.optString("pair")} status=${it.opt("receiptStatusOk")} profit=${it.opt("actualProfitUsd")} err=${it.optString("error").take(120)}" })
+            }
+        } else {
+            println("LIVE SCAN: 0 verified greens in this window; near-miss top 10 written to near-miss.md (job passes per W5.2)")
+        }
     }
 
     private fun pct(sorted: List<Long>, p: Double): Long =
@@ -320,7 +406,7 @@ class LiveScanProofTest {
         errors: List<String>, notes: List<String>,
         simRows: JSONArray, simOk: Int, forkRows: JSONArray, forkOk: Int
     ): String = buildString {
-        appendLine("# Live scan proof (Flash v1.4.0 scanner, live endpoints)")
+        appendLine("# Live scan proof (Flash v1.5.0 scanner, live endpoints)")
         appendLine()
         appendLine("- Window requested: $seconds s; actual: ${String.format(Locale.US, "%.1f", actualSeconds)} s" + if (stoppedEarly) " (stopped early after ${greens.size} unique green deals)" else "")
         appendLine("- Cycles: $cycleCount · avg ${String.format(Locale.US, "%.2f", avgMs / 1000.0)} s · median ${String.format(Locale.US, "%.2f", medianMs / 1000.0)} s · p95 ${String.format(Locale.US, "%.2f", p95Ms / 1000.0)} s")

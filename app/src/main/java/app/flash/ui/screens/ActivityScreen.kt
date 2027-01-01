@@ -2,6 +2,8 @@ package app.flash.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -51,10 +53,33 @@ fun ActivityScreen(state: FlashUiState, viewModel: FlashViewModel) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Profit today ${formatSignedUsd(state.realizedTodayUsd)}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurface)
-                    Text("Total ${formatSignedUsd(state.realizedTotalUsd)} · $pending pending", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Total ${formatSignedUsd(state.realizedTotalUsd)} · $pending pending", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        // W6.4: export the on-phone trade log as a JSONL file the owner can share.
+                        TextButton(
+                            text = "Share",
+                            onClick = {
+                                runCatching {
+                                    val dir = File(context.cacheDir, "trade_logs").apply { mkdirs() }
+                                    val file = File(dir, "flash-trades-" + System.currentTimeMillis() + ".jsonl")
+                                    file.writeText(viewModel.buildTradeLogJsonl())
+                                    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/x-ndjson"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_SUBJECT, "Flash trade log")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(send, "Share trade log"))
+                                }
+                            },
+                            modifier = Modifier.testTag("activity_share")
+                        )
+                    }
                 }
             }
             if (state.activity.isEmpty()) {

@@ -17,6 +17,9 @@ import app.flash.data.TokenSpec
 import app.flash.scanner.Deal
 import app.flash.scanner.RouteKind
 import app.flash.scanner.ScanOpportunity
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -261,6 +264,187 @@ class FlashExecutionEngine(
         }.getOrDefault(BigInteger.ZERO)
     }
 
+    /** W1.1/W1.3: latest-block verification result for one candidate opportunity. */
+    data class VerifyResult(
+        val ok: Boolean,
+        val reason: String,
+        val block: Long = 0L,
+        val netUsd: Double? = null,
+        val shortReason: String = "",
+        val calldata: String = "",
+        val calldataHash: String = "",
+        val quoteMs: Long = 0L,
+        val buildMs: Long = 0L,
+        val verifyMs: Long = 0L,
+        val finalOutHuman: Double = 0.0
+    )
+
+    private fun modelGasUnits(kind: RouteKind): Long = when (kind) {
+        RouteKind.TRIANGULAR -> 520_000L
+        RouteKind.CROSS_VENUE -> 380_000L
+        else -> 320_000L
+    }
+
+    /**
+     * W1.1: a deal is green only after fresh quotes for every leg at the latest block, the exact
+     * executor calldata is built, and eth_call of that transaction from the owner wallet at the
+     * latest block returns success with a positive net. Runs in the fast lane right after the
+     * quote (W1.3), never waits for the next cycle.
+     */
+    suspend fun verifyGreen(
+        opportunity: ScanOpportunity,
+        chain: ChainSpec,
+        rpcUrl: String,
+        nativePriceUsd: Double,
+        executor: String,
+        from: String,
+        slippageBps: Int,
+        stateOverride: org.json.JSONObject? = null
+    ): VerifyResult {
+        val t0 = clock()
+        val ctx = ExecutionContext(
+            walletAddress = from, privateKeyHex = "", executorAddress = executor, chain = chain,
+            rpcUrl = rpcUrl, sendRpcUrl = rpcUrl, slippageBps = slippageBps, minNetUsd = 0.0,
+            priceInUsd = nativePriceUsd, isAuto = true
+        )
+        val registry = ChainRegistry.tokensForChain(chain.id)
+        val lender = ChainRegistry.lenderById(chain.id, opportunity.lenderId)
+            ?: ChainRegistry.lendersForChain(chain.id).firstOrNull { it.verified && it.feeBps != null }
+            ?: return VerifyResult(false, "no lender", shortReason = "No lender")
+        val kind = when {
+            lender.name.contains("Balancer", true) -> FlashAbi.LenderKind.BALANCER_V2
+            lender.name.contains("Morpho", true) -> FlashAbi.LenderKind.MORPHO_BLUE
+            else -> FlashAbi.LenderKind.AAVE_V3
+        }
+        val feeBps = opportunity.loanFeeBps ?: lender.feeBps ?: 0
+        val amountInRaw = opportunity.amountInRaw.toBigInteger()
+        val amountInHuman = LoanSizing.rawToHuman(amountInRaw, opportunity.tokenInDecimals)
+        val build = try {
+            buildFreshQuotes(opportunity, ctx, registry)
+        } catch (e: Exception) {
+            return VerifyResult(false, "Re-quote failed: ${e.message?.take(100) ?: "error"}", shortReason = "Re-quote failed")
+        }
+        val minProfitRaw = ExecutionMath.contractMinProfitRaw(build.finalOutHuman, amountInHuman, feeBps, opportunity.tokenInDecimals)
+        val steps = build.legs.map { stepFor(it) }
+        val calldata = FlashAbi.executorRun(lender.address, kind, opportunity.tokenInAddress, amountInRaw, steps, minProfitRaw)
+        val tokenPrice = tokenUsd(opportunity.tokenInSymbol, nativePriceUsd)
+        val gasUsd = ExecutionMath.gasUsd(modelGasUnits(opportunity.routeKind), BigInteger.valueOf(1_000_000_000L), nativePriceUsd)
+        val net = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenPrice, feeBps, gasUsd, build.dustLossUsd)
+        val sizeK = (opportunity.sizeUsd / 1000.0).toInt()
+        val netStr = ScanSizesFormat.usd(net)
+        val short = if (!net.isFinite() || net <= 0.0) "Gone: now $netStr at \$${sizeK}k"
+            else "Simulation failed at \$${sizeK}k ($netStr)"
+        if (executor.isBlank() || !EvmCrypto.isValidAddress(executor) || from.isBlank() || !EvmCrypto.isValidAddress(from)) {
+            return VerifyResult(false, "No executor or wallet for verification", shortReason = "No executor", netUsd = net, calldata = calldata)
+        }
+        val block = evmRpc.getBlockNumber(rpcUrl).getOrDefault(0L)
+        val simStart = clock()
+        val call = evmRpc.ethCall(rpcUrl, executor, calldata, from = from, gasLimit = 8_000_000L, stateOverride = stateOverride)
+        val verifyMs = clock() - simStart
+        return if (call.isSuccess && net.isFinite() && net > 0.0) {
+            VerifyResult(
+                true, "ok", block, net, "", calldata,
+                EvmCrypto.keccak256Hex(EvmCrypto.hexToBytes(calldata.removePrefix("0x"))),
+                build.quoteMs, build.buildMs, verifyMs, build.finalOutHuman
+            )
+        } else {
+            val reason = if (call.isFailure) (call.exceptionOrNull()?.message?.take(160) ?: "eth_call reverted") else "Fresh net $netStr <= \$0"
+            VerifyResult(
+                false, reason, block, net, if (net.isFinite() && net <= 0.0) short else "Simulation reverted", calldata,
+                EvmCrypto.keccak256Hex(EvmCrypto.hexToBytes(calldata.removePrefix("0x"))),
+                build.quoteMs, build.buildMs, verifyMs, build.finalOutHuman
+            )
+        }
+    }
+
+    /**
+     * W1.4: re-quote the full fresh size ladder and pick the best net. Sizes: one whole loan token
+     * plus $1k / $3k / $10k / $30k / $100k, then two midpoints between the best ladder size and its
+     * neighbours (the optimal size between them). Never reuses the card's old size blindly.
+     */
+    /** Loan asset balance the chosen lender really holds (Aave: aToken balance) — caps the size ladder. */
+    private suspend fun lenderAvailable(rpcUrl: String, lender: app.flash.data.FlashLenderSpec, asset: String): BigInteger {
+        val holder = if (lender.isAaveFork) {
+            val resData = FlashAbi.decodeAaveReserveData(
+                evmRpc.ethCall(rpcUrl, lender.address, FlashAbi.aaveGetReserveData(asset)).getOrNull()
+            )
+            resData?.aTokenAddress?.takeIf { EvmCrypto.isValidAddress(it) } ?: ""
+        } else lender.address
+        if (holder.isBlank()) return BigInteger.ZERO
+        return TradeAbi.words(evmRpc.ethCall(rpcUrl, asset, TradeAbi.erc20BalanceOf(holder)).getOrNull()).firstOrNull() ?: BigInteger.ZERO
+    }
+
+    private suspend fun pickBestSize(
+        opportunity: ScanOpportunity,
+        ctx: ExecutionContext,
+        registry: List<TokenSpec>,
+        lender: app.flash.data.FlashLenderSpec
+    ): Pair<ScanOpportunity, QuoteBuild>? {
+        val priceIn = tokenUsd(opportunity.tokenInSymbol, ctx.priceInUsd)
+        if (!priceIn.isFinite() || priceIn <= 0.0) return null
+        val dec = opportunity.tokenInDecimals
+        val sizesUsd = (listOf(priceIn) + app.flash.data.ScanSizes.LADDER_USD).distinct().sorted()
+        // Never borrow more than the lender holds (fixes BAL#528 / insufficient flash-loan balance on big sizes).
+        val availableRaw = runCatching { lenderAvailable(ctx.rpcUrl, lender, opportunity.tokenInAddress) }.getOrDefault(BigInteger.ZERO)
+        val baseGas = ExecutionMath.gasUsd(modelGasUnits(opportunity.routeKind), BigInteger.valueOf(1_000_000_000L), ctx.priceInUsd)
+        val feeBps = opportunity.loanFeeBps ?: 0
+        data class SizeEval(val usd: Double, val raw: BigInteger, val human: Double, val net: Double, val build: QuoteBuild)
+        suspend fun eval(usd: Double, raw: BigInteger): SizeEval? {
+            val human = LoanSizing.rawToHuman(raw, dec)
+            val opp = opportunity.copy(sizeUsd = usd, amountInRaw = raw.toString(), amountInHuman = human)
+            val b = try { buildFreshQuotes(opp, ctx, registry) } catch (e: Exception) { return null }
+            val net = ExecutionMath.netUsd(b.finalOutHuman, human, priceIn, feeBps, baseGas, b.dustLossUsd)
+            return if (net.isFinite()) SizeEval(usd, raw, human, net, b) else null
+        }
+        // Quote the whole ladder in parallel so a fresh re-pick costs about one quote round trip
+        // (fast lane W1.3 / speed W5.3) and keeps the picked quotes fresh at send time.
+        val evals = coroutineScope {
+            val jobs = ArrayList<Deferred<SizeEval?>>()
+            for (usd in sizesUsd) {
+                jobs += async<SizeEval?> {
+                    val conv = LoanSizing.usdToToken(usd, priceIn, dec)
+                    if (conv == null || conv.rawAmount.signum() <= 0) {
+                        null
+                    } else {
+                        val raw = if (availableRaw.signum() > 0) LoanSizing.capByLiquidity(conv.rawAmount, conv.tokenAmount, availableRaw, dec).amountRaw else conv.rawAmount
+                        if (raw.signum() <= 0) null else eval(usd, raw)
+                    }
+                }
+            }
+            val done = ArrayList<SizeEval>()
+            for (job in jobs) {
+                val r = job.await()
+                if (r != null) done += r
+            }
+            done.toMutableList()
+        }
+        if (evals.isEmpty()) return null
+        val best = evals.maxByOrNull { it.net } ?: return null
+        // Refine with the midpoint between the best ladder sizes (optimal size between them).
+        val idx = evals.indexOfFirst { it.usd == best.usd }
+        val midpoints = listOf(idx - 1, idx + 1).mapNotNull { n ->
+            val nb = evals.getOrNull(n) ?: return@mapNotNull null
+            val midRaw = best.raw.add(nb.raw).divide(BigInteger.valueOf(2))
+            val midUsd = (best.usd + nb.usd) / 2.0
+            if (midRaw.signum() > 0 && midRaw != best.raw && midRaw != nb.raw) midUsd to midRaw else null
+        }
+        if (midpoints.isNotEmpty()) {
+            coroutineScope {
+                val jobs = ArrayList<Deferred<Unit>>()
+                for ((midUsd, midRaw) in midpoints) {
+                    jobs += async<Unit> {
+                        val r = eval(midUsd, midRaw)
+                        if (r != null) evals += r
+                    }
+                }
+                for (job in jobs) job.await()
+            }
+        }
+        val winner = evals.maxByOrNull { it.net } ?: best
+        val opp = opportunity.copy(sizeUsd = winner.usd, amountInRaw = winner.raw.toString(), amountInHuman = winner.human)
+        return opp to winner.build
+    }
+
     data class SimResult(
         val ok: Boolean,
         val reason: String,
@@ -392,10 +576,14 @@ class FlashExecutionEngine(
             lender.name.contains("Morpho", true) -> FlashAbi.LenderKind.MORPHO_BLUE
             else -> FlashAbi.LenderKind.AAVE_V3
         }
-        val feeBps = opportunity.loanFeeBps ?: lender.feeBps ?: 0
-        val amountInRaw = opportunity.amountInRaw.toBigInteger()
-        val amountInHuman = LoanSizing.rawToHuman(amountInRaw, opportunity.tokenInDecimals)
         val minNetUsd = ctx.minNetUsd
+        // W1.4: re-quote the fresh size ladder and pick the best net (never reuse the card's size blindly).
+        val picked = try { pickBestSize(opportunity, ctx, registry, lender) } catch (e: Exception) { null }
+        val opp = picked?.first ?: opportunity
+        val prebuilt = picked?.second
+        val feeBps = opp.loanFeeBps ?: lender.feeBps ?: 0
+        val amountInRaw = opp.amountInRaw.toBigInteger()
+        val amountInHuman = LoanSizing.rawToHuman(amountInRaw, opp.tokenInDecimals)
         val tExecuteStart = clock()
         var tQuoteBuild = tExecuteStart
         var tSimulated = tExecuteStart
@@ -407,7 +595,8 @@ class FlashExecutionEngine(
         for (attempt in 0 until 2) {
             // 1. Fresh quotes + 2. A2-sized legs.
             val build: QuoteBuild? = try {
-                buildFreshQuotes(opportunity, ctx, registry)
+                if (attempt == 0 && prebuilt != null && picked?.first?.amountInRaw == opp.amountInRaw) prebuilt
+                else buildFreshQuotes(opp, ctx, registry)
             } catch (e: Exception) {
                 lastRevert = "Re-quote failed: ${e.message?.take(80) ?: "stale"}"
                 if (attempt == 0) continue else break
@@ -426,29 +615,30 @@ class FlashExecutionEngine(
                 Eip1559Fees(gp.multiply(BigInteger.valueOf(2)).coerceAtLeast(tip), tip, gp)
             }
             val effectivePrice = fees.nextBaseFee.add(fees.maxPriorityFeePerGas)
-            val modelGasUnits = when (opportunity.routeKind) {
-                RouteKind.TRIANGULAR -> 520_000L
-                RouteKind.CROSS_VENUE -> 380_000L
-                else -> 320_000L
-            }
+            val modelGasUnits = modelGasUnits(opp.routeKind)
             // A3: gas is always priced with the live native-token USD price (ETH), never tokenIn.
             val nativePriceUsd = ctx.priceInUsd
             // A2: net math uses the loan token's own USD price; gas uses the native-token price.
-            val tokenInPriceUsd = tokenUsd(opportunity.tokenInSymbol, nativePriceUsd)
+            val tokenInPriceUsd = tokenUsd(opp.tokenInSymbol, nativePriceUsd)
             val preGasUsd = ExecutionMath.gasUsd(modelGasUnits, effectivePrice, nativePriceUsd)
             val preNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenInPriceUsd, feeBps, preGasUsd, build.dustLossUsd)
+            val sizeK = (opp.sizeUsd / 1000.0).toInt()
             if (!preNetUsd.isFinite() || preNetUsd <= minNetUsd) {
-                phase(ExecPhase.SKIPPED, "Skipped (below min net)")
+                val short = if (!preNetUsd.isFinite() || preNetUsd <= 0.0) "Gone: now ${ScanSizesFormat.usd(preNetUsd)} at \$${sizeK}k"
+                    else "Net ${ScanSizesFormat.usd(preNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} at \$${sizeK}k"
+                phase(ExecPhase.SKIPPED, short)
                 return ExecOutcome(
                     false, true, "below min",
                     message = "Fresh net ${ScanSizesFormat.usd(preNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} (loan ${ScanSizesFormat.usd(amountInHuman * tokenInPriceUsd)})",
-                    expectedNetUsd = preNetUsd
+                    expectedNetUsd = preNetUsd,
+                    shortMessage = short,
+                    chosenSizeUsd = opp.sizeUsd
                 )
             }
             // 5. minProfit = expected token profit minus a safety margin.
-            val minProfitRaw = ExecutionMath.contractMinProfitRaw(build.finalOutHuman, amountInHuman, feeBps, opportunity.tokenInDecimals)
+            val minProfitRaw = ExecutionMath.contractMinProfitRaw(build.finalOutHuman, amountInHuman, feeBps, opp.tokenInDecimals)
             val steps = build.legs.map { stepFor(it) }
-            val calldata = FlashAbi.executorRun(lender.address, kind, opportunity.tokenInAddress, amountInRaw, steps, minProfitRaw)
+            val calldata = FlashAbi.executorRun(lender.address, kind, opp.tokenInAddress, amountInRaw, steps, minProfitRaw)
 
             // 4. Simulate the exact executor tx (same from, same calldata, latest) and estimate gas.
             val callResult = evmRpc.ethCall(ctx.rpcUrl, executor, calldata, from = ctx.walletAddress)
@@ -471,11 +661,15 @@ class FlashExecutionEngine(
             val gasUsd = ExecutionMath.gasUsd(gasUnits, effectivePrice, nativePriceUsd, l1Fee)
             val freshNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenInPriceUsd, feeBps, gasUsd, build.dustLossUsd)
             if (!freshNetUsd.isFinite() || freshNetUsd <= minNetUsd) {
-                phase(ExecPhase.SKIPPED, "Skipped (below min net)")
+                val short = if (!freshNetUsd.isFinite() || freshNetUsd <= 0.0) "Gone: now ${ScanSizesFormat.usd(freshNetUsd)} at \$${sizeK}k"
+                    else "Net ${ScanSizesFormat.usd(freshNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} at \$${sizeK}k"
+                phase(ExecPhase.SKIPPED, short)
                 return ExecOutcome(
                     false, true, "below min",
                     message = "Fresh net ${ScanSizesFormat.usd(freshNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} after gas ${ScanSizesFormat.usd(gasUsd)}",
-                    expectedNetUsd = freshNetUsd
+                    expectedNetUsd = freshNetUsd,
+                    shortMessage = short,
+                    chosenSizeUsd = opp.sizeUsd
                 )
             }
             if (clock() - build.oldestQuoteAtMs > FlashSettings.QUOTE_MAX_AGE_AT_SEND_MS) {
@@ -484,6 +678,16 @@ class FlashExecutionEngine(
             }
             tSimulated = clock()
             val gasLimit = gasEstimate.multiply(BigInteger.valueOf(120)).divide(BigInteger.valueOf(100))
+            // W3.3: not enough native gas -> plain-word reason, nothing signed or sent.
+            val nativeBal = evmRpc.getBalance(ctx.rpcUrl, ctx.walletAddress).getOrDefault(BigInteger.ZERO)
+            val maxGasCost = gasLimit.multiply(fees.maxFeePerGas)
+            if (nativeBal < maxGasCost) {
+                val need = maxGasCost.subtract(nativeBal).toBigDecimal().divide(BigDecimal.TEN.pow(18), MathContext.DECIMAL64).toDouble()
+                val short = "Not enough gas on ${chain.name}"
+                val full = "Not enough native gas on ${chain.name}: need ${String.format(Locale.US, "%.6f", need)} ${chain.nativeSymbol} for gas"
+                phase(ExecPhase.SKIPPED, short)
+                return ExecOutcome(false, true, "no gas", message = full, expectedNetUsd = freshNetUsd, shortMessage = short, chosenSizeUsd = opp.sizeUsd)
+            }
 
             // 6. Nonce, sign with the active wallet key from Keystore, send.
             val nonce = try {
@@ -544,7 +748,7 @@ class FlashExecutionEngine(
             val execTopic = "0x" + TradeAbi.wordAddr(executor).takeLast(40).padStart(64, '0')
             var realizedTokensRaw = BigInteger.ZERO
             for (log in receipt.logs) {
-                if (!log.address.equals(opportunity.tokenInAddress, true)) continue
+                if (!log.address.equals(opp.tokenInAddress, true)) continue
                 if (log.topics.size < 3) continue
                 if (!log.topics[0].equals(transferTopic, true)) continue
                 if (!log.topics[1].equals(execTopic, true)) continue
@@ -553,7 +757,7 @@ class FlashExecutionEngine(
                 realizedTokensRaw = realizedTokensRaw.add(amt)
             }
             val realizedUsd: Double? = if (realizedTokensRaw.signum() > 0) {
-                val tokens = LoanSizing.rawToHuman(realizedTokensRaw, opportunity.tokenInDecimals)
+                val tokens = LoanSizing.rawToHuman(realizedTokensRaw, opp.tokenInDecimals)
                 tokens * tokenInPriceUsd - gasPaidUsd
             } else null
             val label = if (realizedUsd != null) "Landed ${if (realizedUsd >= 0) "+" else ""}${ScanSizesFormat.usd(realizedUsd)} ✓" else "Landed ✓"
@@ -567,12 +771,13 @@ class FlashExecutionEngine(
                 "receipt" to (tReceipt - tSent).coerceAtLeast(0L),
                 "quote_to_sent" to (tSent - tExecuteStart).coerceAtLeast(0L)
             )
-            return ExecOutcome(true, false, "done", txHash, explorer, realizedUsd, gasPaidUsd, "Confirmed", expectedNetUsd = freshNetUsd, stageTimingsMs = timings)
+            return ExecOutcome(true, false, "done", txHash, explorer, realizedUsd, gasPaidUsd, "Confirmed", expectedNetUsd = freshNetUsd, stageTimingsMs = timings, chosenSizeUsd = opp.sizeUsd)
         }
         // Simulation/re-quote failed on both attempts: give up on this deal for this block.
         val reason = lastRevert.ifBlank { "Simulation reverted" }
-        phase(ExecPhase.SKIPPED, "Skipped (${reason.take(48)})")
-        return ExecOutcome(false, true, "sim failed", message = reason)
+        val short = "Sim reverted: ${reason.take(32)}"
+        phase(ExecPhase.SKIPPED, short)
+        return ExecOutcome(false, true, "sim failed", message = reason, shortMessage = short, chosenSizeUsd = opp.sizeUsd)
     }
 }
 

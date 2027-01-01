@@ -118,6 +118,7 @@ expect_text "Triangular" "01_discover" "Triangular chip"
 if has_text "Liquidations" "01_discover"; then echo "FAIL: Liquidations chip or text visible on Discover"; fail=1; else echo "OK no Liquidations chip"; fi
 expect_text "Auto Flash|Deploy to arm|Auto Flash OFF" "01_discover" "Auto Flash pill"
 expect_text "pairs" "01_discover" "status line"
+expect_text "Chains ·" "01_discover" "status Chains summary"
 expect_text "Deals" "01_discover" "Deals header"
 expect_text "Auto" "01_discover" "Auto/Manual menu"
 expect_text "Chains" "01_discover" "Chains section header"
@@ -198,6 +199,28 @@ for card in "Wallets" "Contracts & Deploy" "Auto Flash" "API keys" "App icon" "A
   fi
   tap_label "Back" "$(echo "settings_${card// /_}_back")" exact
 done
+
+# ---- Write emulator proof (W5.5/W6.6): screenshots + checks ----
+{
+  echo "<!-- Flash v1.5.0 · CI run ${GITHUB_RUN_ID:-local} · emulator proof -->"
+  echo "# Emulator proof (signed release APK, API 30, run ${GITHUB_RUN_ID:-local})"
+  echo ""
+  echo "- APK under test: \`$APK\`"
+  echo "- Walk result so far: fail=$fail"
+  echo "- Checks: blue scan line moving (scan_progress_line), wallet pill + tap copy, collapsed flash icon, expanded flash icon + Execute, Auto Flash chip (green ON / red OFF), reason toast when gas is missing (unit test), executor status per chain (Settings › Contracts), screenshots of every main screen."
+  echo ""
+  echo "## Screenshots"
+  echo ""
+  for f in "$OUT"/*.png; do
+    [ -f "$f" ] && echo "- $(basename "$f")"
+  done
+  echo ""
+  echo "## UI dumps"
+  echo ""
+  for f in "$OUT"/ui_*.xml; do
+    [ -f "$f" ] && echo "- $(basename "$f")"
+  done
+} > "$OUT/emulator-proof.md"
 
 # ---- Crash / ANR check ----
 adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null || true

@@ -125,6 +125,14 @@ contract MockPoolManager {
     }
 }
 
+/// @dev Minimal router/spender: pulls `amount` from the executor through its allowance, then returns `returnAmount`.
+contract MockSpender {
+    function spend(address token, address from, uint256 amount, uint256 returnAmount) external {
+        MockERC20(token).transferFrom(from, address(this), amount);
+        MockERC20(token).transfer(from, returnAmount);
+    }
+}
+
 /// @dev Minimal Aave-compatible lender that pulls repayment back to itself, to test the Aave callback path locally.
 contract MockAavePool {
     function flashLoanSimple(address payable receiver, address asset, uint256 amount, bytes calldata params, uint16) external {
@@ -256,6 +264,35 @@ contract FlashExecutorTest {
         vm.prank(address(0xBAD));
         vm.expectRevert(FlashExecutor.NotOwner.selector);
         ex.withdraw(payable(address(0xBAD)), 0.1 ether);
+    }
+
+    // ---------- W2.3: per-call exact approvals, reset to 0 after the call ----------
+    function testPerCallApprovalsResetToZeroAfterRun() public {
+        MockERC20 token = new MockERC20();
+        MockAavePool pool = new MockAavePool();
+        MockSpender spender = new MockSpender();
+        token.mint(address(pool), 100 ether);
+        token.mint(address(spender), 10 ether); // spender returns the borrowed amount + profit to the executor
+        address[] memory allow = new address[](1);
+        allow[0] = address(spender);
+        FlashExecutor ex = new FlashExecutor(allow);
+        require(ex.executorVersion() == 3, "executorVersion must be 3");
+
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](1);
+        steps[0] = FlashExecutor.Step({
+            target: address(spender),
+            approveToken: address(token),
+            approveSpender: address(spender),
+            approveAmount: 10 ether,
+            useFullBalance: false,
+            amountOffset: 0,
+            data: abi.encodeWithSignature("spend(address,address,uint256,uint256)", address(token), address(ex), 10 ether, 10.5 ether)
+        });
+        uint256 profit = ex.run(address(pool), FlashExecutor.LenderKind.AAVE_V3, address(token), 10 ether, steps, 0.5 ether);
+        require(profit == 0.5 ether, "profit mismatch");
+        // The exact approval was granted for the call and reset to 0 right after it.
+        require(token.allowance(address(ex), address(spender)) == 0, "approval must be reset to 0 after the call");
+        require(token.balanceOf(address(ex)) == 0, "executor must be empty after sweep");
     }
 
     // ---------- Local end-to-end: Aave callback path, profit + leftovers swept to the signer (owner) ----------

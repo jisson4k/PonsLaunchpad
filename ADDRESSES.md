@@ -1,6 +1,15 @@
-# Flash — Live-Verified Addresses (Round 8, 2026-12-31)
+# Flash — Live-Verified Addresses (Round 9, 2027-01-01)
 
-Round 8 (Flash v1.4.0) adds no new external contract address. Changes:
+Round 9 (Flash v1.5.0) adds no new external contract address. Changes:
+- **FlashExecutor v3** (same constructor and lender/router allowlist; per-call exact approvals reset to 0
+  after each router call; `executorVersion()` = 3; runtime hash
+  `0x59042d29877e9f716164731b081aa42f658f8e387598e629d82da06c231fec99`, creation sha256
+  `6be5c4501f1d4982e6f7b13cc9b2e3c1b7ac85dbd4a1824fdb7249b169863ddc`).
+  Every released runtime is recognised in `ExecutorDiscovery.PRIOR_RUNTIME_CODE_HASHES`: v1.2/1.3
+  `0x3c674924…561b`, v1.4.0 shipped `0xd90c8cf8…9a34`, v1.4.0 rebuilds `0x76c5f3a0…c5be` (b71ed77)
+  and `0x3c21a241…2a91` (d26da40).
+
+Round 8 (Flash v1.4.0) changes (kept):
 - **FlashExecutor v2** (same constructor and lender/router allowlist; new runtime hash
   `0xd90c8cf80adf2721b55aab375235efecbb8da1086252b92be6a3378298619a34`, creation bytecode 8,215 B).
   Old v1.3.0/v1.2.0 runtime hash `0x3c674924e35a1af987b9656fa969dec216db106a0be7386daa084db64289561b`

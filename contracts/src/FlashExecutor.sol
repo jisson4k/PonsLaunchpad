@@ -98,9 +98,11 @@ contract FlashExecutor {
     event FlashExecuted(address indexed lender, LenderKind kind, address indexed asset, uint256 amount, uint256 profit);
 
     /// @notice Executor ABI version. Legacy builds without this function are version 1;
-    ///         version 2 adds the per-step full-balance sizing flag.
+    ///         version 2 adds the per-step full-balance sizing flag; version 3
+    ///         (flash-v1.5.0) grants per-call exact approvals and resets them to 0
+    ///         right after each router call (no permanent max approval).
     function executorVersion() external pure returns (uint256) {
-        return 2;
+        return 3;
     }
 
     modifier onlyOwner() {
@@ -268,21 +270,29 @@ contract FlashExecutor {
                 }
             }
 
-            // B6: approve max once per router/token, then reuse the allowance on later runs.
-            // USDT-safe: reset to 0 first if the current allowance is non-zero but insufficient,
-            // because USDT reverts on approve when allowance is already non-zero.
-            if (s.approveToken != address(0) && s.approveSpender != address(0) && amount > 0) {
+            // B6 (v1.5.0): per-call approvals. Grant exactly the amount this step needs (USDT-safe:
+            // reset to 0 first when a non-zero allowance is already present), then reset the
+            // allowance to 0 right after the router call so no permanent approval is left behind.
+            bool needApprove = s.approveToken != address(0) && s.approveSpender != address(0) && amount > 0;
+            if (needApprove) {
                 uint256 current = IERC20(s.approveToken).allowance(address(this), s.approveSpender);
                 if (current < amount) {
                     if (current > 0) {
                         _safeApprove(s.approveToken, s.approveSpender, 0);
                     }
-                    _safeApprove(s.approveToken, s.approveSpender, type(uint256).max);
+                    _safeApprove(s.approveToken, s.approveSpender, amount);
                 }
             }
 
             (bool ok, bytes memory reason) = s.target.call(data);
             if (!ok) revert StepFailed(i, reason);
+
+            if (needApprove) {
+                uint256 left = IERC20(s.approveToken).allowance(address(this), s.approveSpender);
+                if (left > 0) {
+                    _safeApprove(s.approveToken, s.approveSpender, 0);
+                }
+            }
         }
     }
 

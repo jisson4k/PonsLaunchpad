@@ -12,7 +12,9 @@ data class ExecBadge(
     val label: String,
     val txHash: String = "",
     val explorerUrl: String = "",
-    val netUsd: Double? = null
+    val netUsd: Double? = null,
+    /** W1.6: full skip / failure reason shown only in the expanded card. */
+    val detail: String = ""
 )
 
 data class ExecutionContext(
@@ -40,5 +42,9 @@ data class ExecOutcome(
     val message: String = "",
     val expectedNetUsd: Double? = null,
     /** A5: measured milliseconds per pipeline stage (quote_build, simulate, sign, send, receipt, quote_to_sent). */
-    val stageTimingsMs: Map<String, Long> = emptyMap()
+    val stageTimingsMs: Map<String, Long> = emptyMap(),
+    /** W1.6: short one-line card label for a skip (e.g. "Gone: now -$42.97 at $30k"). */
+    val shortMessage: String = "",
+    /** W1.4: size that was actually chosen from the fresh ladder before sending. */
+    val chosenSizeUsd: Double = 0.0
 )

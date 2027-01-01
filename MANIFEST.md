@@ -1,7 +1,7 @@
-# Flash — Project Manifest (Round 8, v1.4.0)
+# Flash — Project Manifest (Round 9, v1.5.0)
 
-Generated: `2026-12-31` · branch `pons-flash` · package/namespace `app.flash` · app name **Flash**
-Version: `versionName "1.4.0"`, `versionCode 21` (release tag `flash-v1.4.0`, APK names `Flash-v1.4.0*.apk`).
+Generated: `2027-01-01` · branch `pons-flash` · package/namespace `app.flash` · app name **Flash**
+Version: `versionName "1.5.0"`, `versionCode 22` (release tag `flash-v1.5.0`, APK names `Flash-v1.5.0*.apk`).
 
 ## What ships
 

@@ -1,5 +1,70 @@
 # Flash — CHANGELOG
 
+## 1.5.0 (Round 9) — 2027-01-01
+
+Package `app.flash` · versionName `1.5.0` · versionCode `22` · app name **Flash**.
+
+Real greens only, execute re-picks the best size, Auto Flash ON by default and proven, smooth UI,
+CI proofs that can fail, and a full per-trade profit report.
+
+### W1 — Real greens only
+- **W1.1 Verified greens.** A deal is green only after fresh quotes for every leg at the latest block,
+  exact `FlashExecutor.run` calldata built, and `eth_call` from the owner wallet at the latest block
+  succeeds (`FlashScanner.verifyBest` → `FlashExecutionEngine.verifyGreen`). Otherwise it is a grey/amber
+  candidate with a one-line reason, never green.
+- **W1.2 Block + age.** Each card shows the verified block and age; a green older than 1 block
+  (Ethereum) or 2 blocks (Base, Arbitrum) is re-verified or downgraded automatically.
+- **W1.3 Fast lane.** Candidates are verified inline as soon as they appear (no waiting for the next cycle).
+- **W1.4 Execute re-picks size.** The engine re-quotes the whole ladder ($1k/$3k/$10k/$30k/$100k and one
+  whole token, in parallel) plus midpoint sizes, picks the best net, `eth_call`s it, then signs and sends.
+- **W1.5 Faster scanning.** Per-chain loops, batched Uniswap fee-tier quotes, RPC latency measured per cycle.
+- **W1.6 Short skip reason.** Cards show one line ("Gone: now -$42.97 at $30k") with the full text only in
+  the expanded card; headers never overflow.
+
+### W2 — Execution every leg and chain
+- **W2.1** Full balance on verified Uniswap v3 legs; ParaSwap/Kyber legs keep minOut sizing with their
+  real dust loss priced at the intermediate token's USD price; card text says what is used.
+- **W2.3 Contract v3 (FlashExecutor.sol).** Per-call exact approvals are approved before the router call and
+  reset to 0 right after it (no permanent max approval). `executorVersion()` = 3. End check, owner-only,
+  allowed routers only, empty executor after run remain.
+- **W2.4 Executor recognition.** `PRIOR_RUNTIME_CODE_HASHES` holds every released runtime: v1.2/1.3
+  `0x3c674924…561b`, v1.4.0 shipped `0xd90c8cf8…9a34`, v1.4.0 rebuilds b71ed77 `0x76c5f3a0…c5be` and
+  d26da40 `0x3c21a241…2a91`, plus v1.5.0 asset `0x59042d29…ec99`. Older executors show
+  "Older executor found, upgrade" (one tap deploys v3).
+
+### W3 — Auto Flash and sending
+- **W3.1** Auto Flash is ON by default and the setting persists; an OFF saved by an older version is
+  reset to ON unless it was an explicit Stop (`autoFlashUserStopped`).
+- **W3.2–W3.4** Verified greens send through the same pipeline as a manual tap. Skips show a plain-word
+  reason toast (rate limited) and the same reason on the card: not enough native gas (amount needed),
+  no executor, older executor, router not allowed, chain disabled, green gone (new net), simulation
+  reverted (decoded), chain paused after repeated reverts. Sent vs landed tracked per chain.
+- **W3.6** Fork test: Auto Flash ON + forced green sends and lands with no tap; no-gas wallet gets the
+  reason and sends nothing.
+
+### W4 — Scanner smoothness and UI
+- **W4.1** Deal list updates in place with stable keys, throttled to ~4 per second; greens go to the top
+  once; no jumping or blank cards.
+- **W4.4** One status summary source: "Chains · N on · M armed". Red "Slow network" only for a measured
+  reason (RPC latency, timeout, cycle deadline) with the reason in the details.
+- **W4.5–W4.7** Colored wallet pill (name + short address, tap copies with a Copied toast), collapsed
+  card flash icon / expanded ⚡ Execute, Auto Flash chip in the strategy row (green ON, red OFF).
+- **W6.4** Activity Share button exports the on-phone trade log as a JSONL file (FileProvider).
+
+### W5/W6 — CI proofs that can fail and profitable trade report
+- Removed every `|| echo` / `continue-on-error` from proof jobs; proof jobs fail when a test fails or its
+  report is missing.
+- Live scan: up to 60 minutes and up to 3 hours (workflow_dispatch), stops after 10 verified greens; every
+  verified green is executed with the app's own signed tx on an anvil fork pinned to that block. The job
+  fails if any verified green does not land with profit, or if the summary is missing. Zero greens passes
+  with near-miss top 10 and stage timings.
+- Forced-green profit matrix on Ethereum, Base and Arbitrum forks (real scanner + real pipeline per chain).
+- Speed proof (Base, Arbitrum): p50/p95 per stage. Soak: 30 minutes, gap ≤ 15 s, memory flat.
+- Emulator on the signed release APK with screenshots and proof/emulator.md.
+- Reports: proof/trades.jsonl, proof/TRADES.md, proof/near-miss.md, proof/matrix.md, proof/speed.md,
+  proof/soak.md, proof/emulator.md, proof/forced-profit.md, proof/live-scan-summary.md, DIAGNOSTICS.md,
+  TEST_REPORT.md — each with the CI run id; assembled by `ci/assemble_release.py`.
+
 ## 1.4.0 (Round 8) — 2026-12-31
 
 Package `app.flash` · versionName `1.4.0` · versionCode `21` · app name **Flash**.

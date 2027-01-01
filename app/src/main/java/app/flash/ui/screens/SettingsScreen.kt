@@ -229,13 +229,13 @@ private fun SettingsContracts(state: FlashUiState, viewModel: FlashViewModel) {
                             }
                         }
                         val ver = state.executorVersionByChain[ch.id]
-                        if (exec != null && ver != null && ver < 2) {
-                            Text("This executor is an older build (Option 1 routes only).", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 2)
+                        if (exec != null && ver != null && ver < app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION) {
+                            Text("Older executor found (v$ver, current v${app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION}). One tap sweeps leftovers and deploys the new one.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, maxLines = 2, modifier = Modifier.testTag("executor_older_${ch.id}"))
                             Button(
                                 onClick = { viewModel.upgradeExecutor(ch.id) },
                                 enabled = !state.walletBusy,
                                 modifier = Modifier.fillMaxWidth().testTag("upgrade_executor_${ch.id}")
-                            ) { Text("Upgrade executor", color = MiuixTheme.colorScheme.onPrimary) }
+                            ) { Text("Older executor found, upgrade", color = MiuixTheme.colorScheme.onPrimary) }
                         }
                         state.deployGasByChain[ch.id]?.let {
                             Text("Est. cost: $it", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)

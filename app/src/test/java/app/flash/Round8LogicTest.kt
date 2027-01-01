@@ -193,7 +193,7 @@ class Round8LogicTest {
 
     @Test
     fun versionIsBumpedEverywhere() {
-        assertEquals("1.4.0", FlashSettings.APP_VERSION)
-        assertEquals(21, FlashSettings.VERSION_CODE)
+        assertEquals("1.5.0", FlashSettings.APP_VERSION)
+        assertEquals(22, FlashSettings.VERSION_CODE)
     }
 }

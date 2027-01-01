@@ -28,7 +28,13 @@ object ExecutorDiscovery {
      * Older Hark tags are not present in this repository's git history, so no hash is invented for them.
      */
     val PRIOR_RUNTIME_CODE_HASHES: List<String> = listOf(
-        "0x3c674924e35a1af987b9656fa969dec216db106a0be7386daa084db64289561b" // flash-v1.3.0, flash-v1.2.0
+        // flash-v1.3.0 / flash-v1.2.0 (contracts/src/FlashExecutor.sol at 14680ca)
+        "0x3c674924e35a1af987b9656fa969dec216db106a0be7386daa084db64289561b",
+        // flash-v1.4.0 shipped runtime (git 7924465, solc 0.8.24, optimizer 200, cancun, owner word zeroed)
+        "0xd90c8cf80adf2721b55aab375235efecbb8da1086252b92be6a3378298619a34",
+        // v1.4.0 intermediate builds: git b71ed77 and d26da40 (same compiler settings)
+        "0x76c5f3a026ba8921181a3c53c262fd70080c5b06c19d2a5dd45d405e898dc5be",
+        "0x3c21a2417b3a6af83f8b82363438c0821075afcd098abf69f0996fd779b52a91"
     )
 
     /** B2 fallback: function selectors present in every FlashExecutor runtime (sweep, setAllowedTargets,
@@ -203,6 +209,7 @@ object ExecutorDiscovery {
                 if (word != null && word.signum() > 0) allowed += target else missing += target
             }
         }
+        val older = version < app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION
         return DiscoveryResult(
             chainId = chainId,
             foundAddress = found,
@@ -210,7 +217,7 @@ object ExecutorDiscovery {
             candidatesWithCode = withCode.size,
             allowedTargets = allowed,
             missingTargets = missing,
-            note = if (isLegacy) "Older executor found" else "Executor found on-chain",
+            note = if (isLegacy || older) "Older executor found, upgrade" else "Executor found on-chain",
             version = version,
             isLegacy = isLegacy
         )

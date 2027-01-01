@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.flash.crypto.ChainRegistry
 import app.flash.data.AppTab
@@ -194,7 +196,7 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                     state.slowNetwork -> "Slow network · "
                     else -> ""
                 }
-                val text = "$netNote$pairs pairs · $greens green · ${cycleS}s cycle · updated ${updatedAgo(state.scanUpdatedAtMs, now)}"
+                val text = "$netNote${state.chainsSummary} · $pairs pairs · $greens green · ${cycleS}s cycle · updated ${updatedAgo(state.scanUpdatedAtMs, now)}"
                 Text(
                     text = text,
                     style = MiuixTheme.textStyles.footnote1,
@@ -279,7 +281,7 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Chains · ${state.settings.enabledChainIds.size} on · ${state.autoFlashArmedChains.size} armed",
+                        state.chainsSummary,
                         style = MiuixTheme.textStyles.headline2,
                         color = MiuixTheme.colorScheme.onSurface
                     )
@@ -343,7 +345,10 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 if (state.networkOffline) {
                     Text("Offline: no network. Scanning resumes on reconnect.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
                 } else if (state.slowNetwork) {
-                    Text("Slow network: last cycle took over 8 s.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                    Text("Slow network: ${state.slowReason.ifBlank { "RPC latency above 2 s" }}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                }
+                if (state.autoPausedChains.isNotEmpty()) {
+                    Text("Auto Flash paused after reverts: ${state.autoPausedChains.joinToString(", ") { ChainRegistry.chainById(it).name }}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
                 }
                 val stats = state.cycleStats
                 if (stats == null) {
@@ -388,8 +393,10 @@ private fun DealCard(
     val context = LocalContext.current
     val best: ScanOpportunity = deal.best
     val stale = now - best.quotedAtMs > FlashSettings.QUOTE_STALE_MS
+    val amber = Color(0xFFB8860B)
     val netColor = when {
         deal.isGreen -> Color(0xFF2E9E5B)
+        best.candidate -> amber
         best.netProfitUsd >= 0.0 -> MiuixTheme.colorScheme.onSurfaceVariantSummary
         else -> MiuixTheme.colorScheme.error
     }
@@ -434,12 +441,13 @@ private fun DealCard(
                         style = MiuixTheme.textStyles.footnote1,
                         color = badgeColor,
                         maxLines = 1,
-                        modifier = Modifier.clickable(enabled = badge.explorerUrl.startsWith("https://")) {
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 150.dp).clickable(enabled = badge.explorerUrl.startsWith("https://")) {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(badge.explorerUrl))) }
                         }.testTag("deal_badge_${deal.id}")
                     )
                 } else {
-                    Text(netText(best.netProfitUsd), style = MiuixTheme.textStyles.headline2, color = netColor, maxLines = 1)
+                    Text(if (best.candidate) "Candidate" else netText(best.netProfitUsd), style = MiuixTheme.textStyles.headline2, color = netColor, maxLines = 1)
                 }
                 if (!expanded) {
                     Spacer(Modifier.width(6.dp))
@@ -463,21 +471,37 @@ private fun DealCard(
                 modifier = Modifier.testTag("deal_line2_${deal.id}")
             )
             Text(
-                text = "Gross ${netText(best.grossDiffUsd)} · Gas ${ScanSizes.format(kotlin.math.round(best.gasUsd * 100) / 100)} · Dust ${ScanSizes.format(kotlin.math.round(best.dustLossUsd * 100) / 100)} · ${ago(best.quotedAtMs, now)}",
+                text = "Gross ${netText(best.grossDiffUsd)} · Gas ${ScanSizes.format(kotlin.math.round(best.gasUsd * 100) / 100)} · Dust ${ScanSizes.format(kotlin.math.round(best.dustLossUsd * 100) / 100)} · blk ${best.verifiedBlock} · ${ago(if (best.verifiedAtMs > 0) best.verifiedAtMs else best.quotedAtMs, now)}",
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("deal_line3_${deal.id}")
             )
+            // W1.6: one short skip/gone reason on the card, never more than one line.
+            if (best.skipReason.isNotBlank()) {
+                Text(
+                    text = best.skipReason,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = amber,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("deal_skip_${deal.id}")
+                )
+            }
 
             if (expanded) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.padding(top = 6.dp).testTag("deal_expanded_${deal.id}")
                 ) {
-                    best.legs.forEach { leg ->
+                    badge?.detail?.takeIf { it.isNotBlank() }?.let { detail ->
+                        Text("Reason: $detail", style = MiuixTheme.textStyles.footnote1, color = amber, modifier = Modifier.testTag("deal_detail_${deal.id}"))
+                    }
+                    best.legs.forEachIndexed { idx, leg ->
+                        val full = best.fullBalanceLegs.getOrNull(idx) == true
                         Text(
-                            "${leg.source}: ${amount(leg.amountOutHuman)} ${leg.toSymbol} (${leg.fromSymbol} → ${leg.toSymbol})",
+                            "${leg.source}: ${amount(leg.amountOutHuman)} ${leg.toSymbol} (${leg.fromSymbol} → ${leg.toSymbol})" + if (full) " · full balance" else "",
                             style = MiuixTheme.textStyles.footnote1,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                         )
@@ -485,7 +509,7 @@ private fun DealCard(
                     Text("Lender: ${best.lenderName} · fee ${if ((best.loanFeeBps ?: 0) == 0) "0%" else "${(best.loanFeeBps ?: 0) / 100.0}%"}",
                         style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     Text("Gas: ${best.gasNote}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    Text("Slippage: ${best.slippageBps} bps per leg · next leg sized on minimum guaranteed output",
+                    Text("Sizing: Uniswap v3 legs spend the full balance (no haircut, dust \$0). ParaSwap/Kyber legs are sized on minimum guaranteed output at ${best.slippageBps} bps and their real dust is counted in net.",
                         style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     Text("Sizes", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
                     deal.bySize.forEach { row ->

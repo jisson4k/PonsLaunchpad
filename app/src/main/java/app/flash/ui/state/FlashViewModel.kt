@@ -133,8 +133,16 @@ data class FlashUiState(
     /** A1: routers not yet allowlisted on the owner's executor, per chain. */
     val missingRoutersByChain: Map<String, List<String>> = emptyMap(),
     val networkOffline: Boolean = false,
-    val slowNetwork: Boolean = false
+    val slowNetwork: Boolean = false,
+    /** W4.4: real measured reason for the Slow network line (RPC latency / timeout / deadline). */
+    val slowReason: String = "",
+    /** W3.4: chains paused after a reverting trade, and sent-but-not-landed counts per chain. */
+    val autoPausedChains: Set<String> = emptySet(),
+    val autoSentNotLandedByChain: Map<String, Int> = emptyMap()
 ) {
+    /** W4.4: one source for the status wording everywhere (status line and chains header). */
+    val chainsSummary: String
+        get() = "Chains · ${settings.enabledChainIds.size} on · ${autoFlashArmedChains.size} armed"
     /** C2: deal list filtered by the single selected strategy chip. C4: starred deals pinned first. */
     val visibleDeals: List<Deal>
         get() = scanDeals
@@ -206,6 +214,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val lastGreenByDeal = ConcurrentHashMap<String, Boolean>()
     private val lastPendingPollMs = ConcurrentHashMap<String, Long>()
+    private var lastToastAtMs = 0L
+    private var lastToastMessage = ""
 
     private val crashHandler = CoroutineExceptionHandler { _, error ->
         runCatching { CrashReporter.noteHandled(getApplication(), error) }
@@ -346,7 +356,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAutoFlashEnabled(enabled: Boolean) {
-        val updated = _uiState.value.settings.copy(autoFlashEnabled = enabled)
+        // W3.1: only an explicit owner Stop persists as OFF across updates.
+        val updated = _uiState.value.settings.copy(autoFlashEnabled = enabled, autoFlashUserStopped = !enabled)
         prefs.saveSettings(updated)
         _uiState.update { it.copy(settings = updated) }
         updateForegroundService()
@@ -816,24 +827,63 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
         _uiState.update { it.copy(scanRunning = true) }
         try {
-            scanner.scan(scanRequest()).collect { deal ->
-                val starred = deal.id in _uiState.value.settings.starredDealIds
-                val wasGreen = lastGreenByDeal.put(deal.id, deal.isGreen)
-                if (deal.isGreen && starred && wasGreen == false) {
-                    runCatching {
-                        AutoFlashService.notifyStarred(
-                            appContext,
-                            "${deal.chainName} ${deal.pairLabel} green ${(if (deal.best.netProfitUsd >= 0) "+" else "") + app.flash.data.ScanSizes.format(deal.best.netProfitUsd)}"
-                        )
-                    }
-                }
+            // W4.1: UI updates are throttled to about 4 per second so cards update in place
+            // without jumping, flickering or going blank while the scanner keeps working.
+            val pending = ConcurrentHashMap<String, Deal>()
+            suspend fun flushPending() {
+                if (pending.isEmpty()) return
+                val batch = pending.keys.toList().mapNotNull { pending.remove(it) }
+                if (batch.isEmpty()) return
                 _uiState.update { st ->
-                    val merged = (st.scanDeals.filterNot { it.id == deal.id } + deal)
-                        .sortedWith(compareByDescending<Deal> { it.id in st.settings.starredDealIds }.thenByDescending { it.isGreen }.thenByDescending { it.best.netProfitUsd })
-                    st.copy(scanDeals = merged, scanUpdatedAtMs = System.currentTimeMillis())
+                    var list = st.scanDeals
+                    for (deal in batch) {
+                        val oldIdx = list.indexOfFirst { it.id == deal.id }
+                        val wasGreen = list.getOrNull(oldIdx)?.isGreen == true
+                        val updated = when {
+                            oldIdx >= 0 -> list.toMutableList().also { it[oldIdx] = deal }
+                            else -> (list + deal).toMutableList()
+                        }
+                        // Greens go to the top once (only when a deal turns green), otherwise cards keep order.
+                        val nowGreen = deal.isGreen && !wasGreen
+                        if (nowGreen) {
+                            val idx = updated.indexOfFirst { it.id == deal.id }
+                            if (idx > 0) {
+                                updated.removeAt(idx)
+                                val insertAt = updated.indexOfFirst { !it.isGreen && it.id !in st.settings.starredDealIds }.let { if (it < 0) updated.size else it }
+                                updated.add(insertAt.coerceIn(0, updated.size), deal)
+                            }
+                        }
+                        list = updated
+                    }
+                    st.copy(scanDeals = list, scanUpdatedAtMs = System.currentTimeMillis())
                 }
                 runCatching { scanCache.saveDeals(_uiState.value.scanDeals) }
-                considerAuto(deal)
+            }
+            val flushJob = viewModelScope.launch(crashHandler + Dispatchers.Default) {
+                while (isActive) {
+                    delay(250L)
+                    flushPending()
+                }
+            }
+            try {
+                scanner.scan(scanRequest()).collect { deal ->
+                    val starred = deal.id in _uiState.value.settings.starredDealIds
+                    val wasGreen = lastGreenByDeal.put(deal.id, deal.isGreen)
+                    if (deal.isGreen && starred && wasGreen == false) {
+                        runCatching {
+                            AutoFlashService.notifyStarred(
+                                appContext,
+                                "${deal.chainName} ${deal.pairLabel} green ${(if (deal.best.netProfitUsd >= 0) "+" else "") + app.flash.data.ScanSizes.format(deal.best.netProfitUsd)}"
+                            )
+                        }
+                    }
+                    pending[deal.id] = deal
+                    // Auto Flash decision runs immediately on the verified green (fast lane, W1.3).
+                    considerAuto(deal)
+                }
+            } finally {
+                flushJob.cancel()
+                flushPending()
             }
             val stats = scanner.lastCycle.value
             val stateNow = _uiState.value
@@ -841,7 +891,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             // Keep cached cards fresh at cycle end: drop deals not seen in this cycle only if older than 60 s.
             val cutoff = System.currentTimeMillis() - 60_000L
             val pruned = mergedNow.filter { it.updatedAtMs == 0L || it.updatedAtMs >= cutoff || it.id in stateNow.settings.starredDealIds }
-            runCatching { scanCache.saveDeals(pruned) }
+            // W4.4: Slow network only for a real measured reason (RPC latency / timeout / deadline).
+            val slowReason = stats?.slowReason.orEmpty()
             _uiState.update { st ->
                 st.copy(
                     scanRunning = false,
@@ -849,9 +900,14 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     cycleStats = stats,
                     scanCycleMs = stats?.durationMs ?: st.scanCycleMs,
                     scanUpdatedAtMs = stats?.finishedAtMs ?: System.currentTimeMillis(),
-                    slowNetwork = (stats?.durationMs ?: 0L) > 8_000L
+                    slowNetwork = slowReason.isNotBlank(),
+                    slowReason = slowReason
                 )
             }
+            // W1.2: a green older than 2 blocks (Base/Arbitrum) or 1 block (Ethereum) is downgraded
+            // to a candidate automatically until it is re-verified at the latest block.
+            downgradeOldGreens()
+            runCatching { scanCache.saveDeals(_uiState.value.scanDeals) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -880,13 +936,37 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val priceIn = s.nativePricesUsd[deal.chainId] ?: return
         val armed = s.autoFlashArmedChains
         var launch: Pair<Deal, ExecutionContext>? = null
+        // W3.3: plain-word reasons before/instead of a send, shown on the card and as a rate-limited toast.
+        val chainName = ChainRegistry.chainById(deal.chainId).name
+        val executorVersion = s.executorVersionByChain[deal.chainId]
+        val missingRouters = s.missingRoutersByChain[deal.chainId].orEmpty()
+        val preSkip: Pair<String, String>? = when {
+            deal.chainId !in s.settings.enabledChainIds -> "Chain disabled" to "$chainName is disabled in Chains"
+            !s.settings.autoFlashEnabled -> "Auto Flash off" to "Auto Flash is off (master Stop switch)"
+            deal.chainId !in armed -> "No executor" to "No executor on $chainName (deploy to arm)"
+            executorVersion != null && executorVersion < FlashSettings.CURRENT_EXECUTOR_VERSION ->
+                "Older executor on $chainName" to "Older executor on $chainName (v$executorVersion, need v${FlashSettings.CURRENT_EXECUTOR_VERSION}). Open Settings › Contracts to upgrade."
+            missingRouters.isNotEmpty() -> "${missingRouters.size} router(s) not allowed" to
+                "${missingRouters.size} router(s) not allowed on $chainName. Open Settings › Contracts and tap Allow routers."
+            autoState.pausedChains.contains(deal.chainId) -> "Paused on $chainName" to
+                "Auto Flash paused on $chainName after reverting trades. Fix the cause, then resume."
+            s.balances.firstOrNull { it.chainId == deal.chainId && it.isNative }?.let { it.usdValue ?: 0.0 < FlashUiState.MIN_GAS_USD } == true ->
+                "Not enough gas" to "Not enough native gas on $chainName: need about \$${"%.2f".format(java.util.Locale.US, FlashUiState.MIN_GAS_USD)} for gas."
+            deal.best.candidate -> deal.best.skipReason.ifBlank { "Candidate not verified" } to
+                "Green gone on $chainName (${deal.best.skipReason.ifBlank { "not verified" }})"
+            else -> null
+        }
+        if (preSkip != null) {
+            if (deal.best.netProfitUsd > 0.0) setSkipBadge(deal, preSkip.first, preSkip.second)
+            if (preSkip.first != "Auto Flash off") toastRateLimited(preSkip.second)
+            return
+        }
         synchronized(autoLock) {
             autoState = autoController.onQuote(autoState, deal)
             val decision = autoController.evaluate(deal, armed, s.settings, autoState, s.settings.strategyChip.strategies)
             if (decision is AutoDecision.Skip) {
-                // Plain-word reason toast for Auto Flash skips (Phase 3).
                 val plainReason = when (decision.reason) {
-                    "no executor" -> "No executor on ${ChainRegistry.chainById(deal.chainId).name}"
+                    "no executor" -> "No executor on $chainName"
                     "off" -> "Auto Flash is off"
                     "strategy hidden" -> "Strategy not shown"
                     "not green" -> "Not profitable"
@@ -894,12 +974,10 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     "cooldown" -> "Cooldown (15 s)"
                     "failed" -> "Last quote failed"
                     "newer quote" -> "Newer quote available"
-                    "paused" -> "Auto Flash paused on ${ChainRegistry.chainById(deal.chainId).name}"
+                    "paused" -> "Auto Flash paused on $chainName"
                     else -> decision.reason
                 }
-                runCatching {
-                    android.widget.Toast.makeText(appContext, plainReason, android.widget.Toast.LENGTH_SHORT).show()
-                }
+                if (decision.reason != "not green" && decision.reason != "strategy hidden") toastRateLimited(plainReason)
                 return
             }
             if (deal.chainId in inFlightChains) return
@@ -962,6 +1040,59 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         launchSafe { runTrade(deal, deal.best, ctx) }
     }
 
+    /** W3.3: rate-limited toast so a stream of skips cannot spam the screen. */
+    private fun toastRateLimited(message: String) {
+        val now = System.currentTimeMillis()
+        synchronized(autoLock) {
+            if (message == lastToastMessage && now - lastToastAtMs < 4_000L) return
+            if (now - lastToastAtMs < 1_500L) return
+            lastToastMessage = message
+            lastToastAtMs = now
+        }
+        runCatching {
+            android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** W3.3/W1.6: short reason in the card header, full reason only in the expanded card. */
+    private fun setSkipBadge(deal: Deal, short: String, detail: String) {
+        _uiState.update {
+            it.copy(execBadges = it.execBadges + (deal.id to ExecBadge(deal.id, ExecPhase.SKIPPED, "Skipped · $short", detail = detail)))
+        }
+    }
+
+    /** W1.2: downgrade greens older than 1 block (Ethereum) or 2 blocks (Base/Arbitrum). */
+    private suspend fun downgradeOldGreens() {
+        val s = _uiState.value
+        val greens = s.scanDeals.filter { it.isGreen && it.best.verifiedBlock > 0L }
+        if (greens.isEmpty()) return
+        val heads = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        supervisorScope {
+            greens.map { it.chainId }.distinct().forEach { cid ->
+                launch(crashHandler) {
+                    val ch = ChainRegistry.chainById(cid)
+                    evmRpc.getBlockNumber(rpcUrlFor(ch)).getOrNull()?.let { heads[cid] = it }
+                }
+            }
+        }
+        if (heads.isEmpty()) return
+        _uiState.update { st ->
+            val next = st.scanDeals.map { d ->
+                if (!d.isGreen || d.best.verifiedBlock <= 0L) return@map d
+                val head = heads[d.chainId] ?: return@map d
+                val maxAge = FlashSettings.maxGreenAgeBlocks(d.chainId)
+                if (d.best.verifiedBlock + maxAge < head) {
+                    val downgraded = d.best.copy(
+                        verified = false, candidate = true,
+                        skipReason = "Stale: block ${d.best.verifiedBlock}, head $head"
+                    )
+                    d.copy(best = downgraded, bySize = d.bySize.map { if (it.id == downgraded.id) downgraded else it })
+                } else d
+            }
+            st.copy(scanDeals = next)
+        }
+    }
+
     private suspend fun runTrade(deal: Deal, opp: app.flash.scanner.ScanOpportunity, baseCtx: ExecutionContext) {
         val ctx = baseCtx.copy(
             onPhase = { badge ->
@@ -977,21 +1108,25 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             val chain = baseCtx.chain
             val finalBadge: ExecBadge = when {
                 outcome.ok && outcome.txHash.isNotBlank() && outcome.reason == "pending" ->
-                    ExecBadge(deal.id, ExecPhase.SENT, "Sent (tx ${outcome.txHash.take(8)}…)", outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd)
+                    ExecBadge(deal.id, ExecPhase.SENT, "Sent (tx ${outcome.txHash.take(8)}…)", outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd, outcome.message)
                 outcome.ok -> ExecBadge(
                     deal.id, ExecPhase.DONE,
                     outcome.realizedNetUsd?.let { "Landed " + (if (it >= 0) "+" else "") + app.flash.data.ScanSizes.format(kotlin.math.round(it * 100) / 100) + " ✓" } ?: "Landed ✓",
-                    outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd
+                    outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd, outcome.message
                 )
                 outcome.reason == "reverted" || outcome.reason == "failed" || outcome.reason == "done" ->
-                    ExecBadge(deal.id, ExecPhase.FAILED, "Reverted · gas ${app.flash.data.ScanSizes.format(kotlin.math.round(outcome.gasPaidUsd * 100) / 100)}", outcome.txHash, outcome.explorerUrl)
+                    ExecBadge(deal.id, ExecPhase.FAILED, "Reverted · gas ${app.flash.data.ScanSizes.format(kotlin.math.round(outcome.gasPaidUsd * 100) / 100)}", outcome.txHash, outcome.explorerUrl, detail = outcome.message)
                 else -> ExecBadge(
                     deal.id, ExecPhase.SKIPPED,
-                    "Skipped (${outcome.message.takeIf { it.isNotBlank() }?.take(60) ?: outcome.reason})",
-                    outcome.txHash, outcome.explorerUrl, outcome.expectedNetUsd
+                    outcome.shortMessage.ifBlank { "Skipped · " + (outcome.message.takeIf { it.isNotBlank() }?.take(40) ?: outcome.reason) },
+                    outcome.txHash, outcome.explorerUrl, outcome.expectedNetUsd, outcome.message
                 )
             }
             _uiState.update { it.copy(execBadges = it.execBadges + (deal.id to finalBadge)) }
+            if (baseCtx.isAuto && !outcome.ok) {
+                val reason = outcome.message.ifBlank { outcome.shortMessage.ifBlank { outcome.reason } }
+                toastRateLimited("Auto Flash: $reason")
+            }
             synchronized(autoLock) {
                 if (outcome.ok) {
                     autoState = autoState.copy(lastSentAtMsByDeal = autoState.lastSentAtMsByDeal + (deal.id to System.currentTimeMillis()))
@@ -1001,10 +1136,17 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     autoState = autoState.copy(lastFailedQuoteAtMsByDeal = autoState.lastFailedQuoteAtMsByDeal + (deal.id to opp.quotedAtMs))
-                    // Pause Auto Flash on this chain if a trade failed to land.
+                    // Pause Auto Flash on this chain after a reverting trade.
                     if (outcome.txHash.isNotBlank() && !outcome.ok) {
                         autoState = autoController.pauseChain(autoState, deal.chainId)
+                        toastRateLimited("Auto Flash paused on ${chain.name} after a revert")
                     }
+                }
+                _uiState.update {
+                    it.copy(
+                        autoPausedChains = autoState.pausedChains,
+                        autoSentNotLandedByChain = autoState.sentNotLandedByChain
+                    )
                 }
                 if (outcome.txHash.isNotBlank() && outcome.gasPaidUsd > 0.0) {
                     val today = utcDayString()
@@ -1140,7 +1282,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                     walletBusy = false,
                                     deployInProgressChainId = null,
                                     executorDiscovery = it.executorDiscovery + (chainId to "Executor found on-chain"),
-                                    executorVersionByChain = it.executorVersionByChain + (chainId to 2),
+                                    executorVersionByChain = it.executorVersionByChain + (chainId to FlashSettings.CURRENT_EXECUTOR_VERSION),
                                     missingRoutersByChain = it.missingRoutersByChain - chainId,
                                     walletEditMessage = "Deployed $deployed on ${chain.name} (${targets.size} targets allowlisted)",
                                     walletActionMessage = "Deployed $deployed on ${chain.name}"
@@ -1365,6 +1507,34 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshPendingReceipts() {
         lastPendingPollMs.clear()
         launchSafe { pollPendingOnce() }
+    }
+
+    /**
+     * W6.4: on-phone trade log export, one JSON line per Activity record. Written to a file by
+     * ActivityScreen's Share button. No secrets: only chain, action, status, tx hash, net, gas, reason.
+     */
+    fun buildTradeLogJsonl(): String {
+        val sb = StringBuilder()
+        for (rec in _uiState.value.activity) {
+            val o = org.json.JSONObject()
+            o.put("app", "Flash")
+            o.put("version", app.flash.BuildConfig.VERSION_NAME)
+            o.put("time_utc", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(rec.timestampMillis)))
+            o.put("id", rec.id)
+            o.put("wallet_id", rec.walletId)
+            o.put("chain", rec.chainId)
+            o.put("route", rec.strategyOrAction)
+            o.put("summary", rec.summary)
+            o.put("status", rec.status.label)
+            o.put("tx_hash", rec.txHash)
+            o.put("explorer_url", rec.explorerUrl)
+            o.put("realized_net_usd", rec.realizedNetUsd ?: org.json.JSONObject.NULL)
+            o.put("gas_paid", rec.gasPaidLabel ?: org.json.JSONObject.NULL)
+            o.put("auto_flash", rec.isAuto)
+            o.put("reason", rec.errorReason ?: org.json.JSONObject.NULL)
+            sb.append(o.toString()).append('\n')
+        }
+        return sb.toString()
     }
 
     private fun appendActivity(

@@ -18,6 +18,7 @@ import app.flash.data.ScanSizes
 import app.flash.data.SwapQuoteResult
 import app.flash.data.TokenSpec
 import app.flash.execution.ExecutionMath
+import app.flash.execution.FlashExecutionEngine
 import app.flash.net.SourceRateLimiter
 import app.flash.net.TokenBucket
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     private val quotesRequested = AtomicInteger(0)
     private val quotesFailed = AtomicInteger(0)
     private val sourceStatus = ConcurrentHashMap<String, String>()
+    /** W1.1: fastest-lane verification engine (same quote/build/eth_call path as execution). */
+    private val verifier = FlashExecutionEngine(deps.evmRpc, deps.aggregators)
 
     // Caches: prices and gas for 10 s, liquidity for 10 s, decimals forever.
     @Volatile private var spotCache: Map<String, Double> = emptyMap()
@@ -106,6 +109,9 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         val chainLastRefresh = ConcurrentHashMap<String, Long>()
         val pairsScanned = AtomicInteger(0)
         val greens = AtomicInteger(0)
+        val rpcLatency = ConcurrentHashMap<String, Long>()
+        val slowReasons = ConcurrentHashMap<String, String>()
+        val verifyMsByChain = ConcurrentHashMap<String, Long>()
 
         val deadlineAt = started + request.cycleDeadlineMs.coerceAtLeast(1_000L)
         val chains = ChainRegistry.CHAINS.filter { it.id in request.enabledChainIds && it.family == ChainFamily.EVM }
@@ -118,13 +124,14 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                     try {
                         val remaining = (deadlineAt - System.currentTimeMillis()).coerceAtLeast(200L)
                         withTimeoutOrNull(remaining) {
-                            scanChain(chain, request, spot, errors, notes, dropped) { deal ->
+                            scanChain(chain, request, spot, errors, notes, dropped, rpcLatency, slowReasons, verifyMsByChain) { deal ->
                                 pairsScanned.incrementAndGet()
                                 if (deal.isGreen) greens.incrementAndGet()
                                 send(deal)
                             }
                         } ?: run {
                             notes["${chain.id}_deadline"] = "${chain.name}: cycle deadline hit, partial results kept"
+                            slowReasons[chain.id] = "${chain.name}: scan cycle hit its ${request.cycleDeadlineMs} ms deadline"
                             chainLastRefresh[chain.id] = System.currentTimeMillis()
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -154,7 +161,10 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             chainLastRefreshMs = chainLastRefresh.toMap(),
             errors = errors.values.toList(),
             notes = notes.values.toList(),
-            droppedRows = dropped.values.toList()
+            droppedRows = dropped.values.toList(),
+            rpcLatencyMsByChain = rpcLatency.toMap(),
+            slowReason = slowReasons.values.joinToString("; "),
+            verifyMsByChain = verifyMsByChain.toMap()
         )
         _lastCycle.value = stats
     }
@@ -205,6 +215,9 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         errors: ConcurrentHashMap<String, String>,
         notes: ConcurrentHashMap<String, String>,
         dropped: ConcurrentHashMap<String, String>,
+        rpcLatency: ConcurrentHashMap<String, Long>,
+        slowReasons: ConcurrentHashMap<String, String>,
+        verifyMsByChain: ConcurrentHashMap<String, Long>,
         emit: suspend (Deal) -> Unit
     ): Int {
         val rpcUrl = request.rpcUrls[chain.id]?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
@@ -219,9 +232,21 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             notes[chain.id] = "${chain.name}: no verified DEX quote source"
             return 0
         }
+        // W4.4: measured RPC latency (eth_blockNumber round trip) drives the Slow network line.
+        val rpcT0 = System.currentTimeMillis()
+        val head = deps.evmRpc.getBlockNumber(rpcUrl)
+        val rpcMs = System.currentTimeMillis() - rpcT0
+        rpcLatency[chain.id] = rpcMs
+        if (head.isFailure) {
+            errors[chain.id] = "${chain.name}: RPC down (${head.exceptionOrNull()?.message?.take(60) ?: "timeout"})"
+            slowReasons[chain.id] = "${chain.name}: RPC unreachable (${rpcMs} ms)"
+        } else if (rpcMs > 2_000L) {
+            slowReasons[chain.id] = "${chain.name}: RPC latency ${rpcMs} ms"
+        }
         val gas = gasFor(chain, rpcUrl, nativePrice)
         if (gas == null) {
             errors[chain.id] = "${chain.name}: gas fee read failed"
+            slowReasons[chain.id] = "${chain.name}: gas fee read timed out"
             return 0
         }
         // A4: small liquid token set per chain (wrapped native + up to two liquid stables), from the
@@ -263,6 +288,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                 val (a, b) = job as Pair<TokenSpec, TokenSpec>
                 val deal = scanPair(chain, rpcUrl, request, spot, a, b, gas, sources, errors, notes, dropped)
                 if (deal != null) {
+                    deal.best.verifyMs.takeIf { it > 0 }?.let { verifyMsByChain[chain.id] = it }
                     emit(deal)
                     emitted = 1
                 }
@@ -270,6 +296,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                 @Suppress("UNCHECKED_CAST")
                 val (a, b, c) = job as Triple<TokenSpec, TokenSpec, TokenSpec>
                 val deal = scanOneLoop(chain, rpcUrl, request, spot, a, b, c, gas, sources, notes, dropped)
+                if (deal != null) deal.best.verifyMs.takeIf { it > 0 }?.let { verifyMsByChain[chain.id] = it }
                 if (deal != null) {
                     emit(deal)
                     emitted = 1
@@ -440,6 +467,58 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         return null
     }
 
+    /**
+     * W1.1/W1.2/W1.3: latest-block verification gate. A positive-net row is shown green ONLY after:
+     * fresh quotes for every leg at the latest block, the exact executor calldata is built, and
+     * eth_call of that transaction from the owner wallet at the latest block returns success.
+     * Otherwise the row stays a candidate (amber, never green) with a one-line reason.
+     * Runs immediately after the quote (fast lane), so candidate -> verified green needs no
+     * extra cycle. Tries up to the top 3 positive-net rows before giving up.
+     */
+    private suspend fun verifyBest(
+        opps: List<ScanOpportunity>,
+        chain: ChainSpec,
+        rpcUrl: String,
+        spot: Map<String, Double>,
+        request: ScanRequest
+    ): ScanOpportunity? {
+        val ranked = opps.sortedByDescending { it.netProfitUsd }
+        val top = ranked.firstOrNull() ?: return null
+        if (top.netProfitUsd <= 0.0 || !top.netProfitUsd.isFinite()) {
+            return top.copy(verified = false, candidate = false, skipReason = "", verifiedBlock = 0L, verifiedAtMs = 0L)
+        }
+        val executor = request.executorByChain[chain.id].orEmpty()
+        val owner = request.walletAddress
+        if (executor.isBlank() || !EvmCrypto.isValidAddress(executor) || owner.isBlank() || !EvmCrypto.isValidAddress(owner)) {
+            return top.copy(verified = false, candidate = true, skipReason = "No executor (deploy to arm)", verifiedBlock = 0L, verifiedAtMs = 0L, verifyMs = 0L)
+        }
+        val nativeUsd = spot[chain.id] ?: 0.0
+        val override = request.verifyStateOverrideByChain[chain.id]
+        var lastFail: ScanOpportunity? = null
+        for (cand in ranked.filter { it.netProfitUsd > 0.0 }.take(3)) {
+            val t0 = System.currentTimeMillis()
+            val v = try {
+                verifier.verifyGreen(cand, chain, rpcUrl, nativeUsd, executor, owner, request.slippageBps, override)
+            } catch (e: Exception) {
+                app.flash.execution.FlashExecutionEngine.VerifyResult(false, e.message?.take(100) ?: "verify error", shortReason = "Verify error")
+            }
+            val elapsed = System.currentTimeMillis() - t0
+            if (v.ok) {
+                return cand.copy(
+                    verified = true, candidate = false, verifiedBlock = v.block, verifiedAtMs = System.currentTimeMillis(),
+                    skipReason = "", verifyMs = elapsed
+                )
+            }
+            lastFail = cand.copy(
+                verified = false, candidate = true, verifiedBlock = v.block, verifiedAtMs = System.currentTimeMillis(),
+                skipReason = v.shortReason.ifBlank { v.reason.take(48) }, verifyMs = elapsed
+            )
+        }
+        return lastFail ?: top.copy(
+            verified = false, candidate = true, skipReason = "Verify failed", verifiedBlock = 0L, verifiedAtMs = 0L, verifyMs = 0L
+        )
+    }
+
     private suspend fun scanPair(
         chain: ChainSpec,
         rpcUrl: String,
@@ -474,8 +553,9 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         }
         val all = sizeOpps.flatten().filter { it.amountInRaw.isNotBlank() }
         if (all.isEmpty()) return null
-        val best = all.maxByOrNull { it.netProfitUsd } ?: return null
+        val best = verifyBest(all, chain, rpcUrl, spot, request) ?: return null
         val bySize = all.groupBy { it.sizeUsd }.map { (_, l) -> l.maxByOrNull { it.netProfitUsd }!! }.sortedBy { it.sizeUsd }
+            .map { row -> if (row.id == best.id) best else row.copy(verified = false, candidate = true, skipReason = "Candidate (not verified)") }
         return Deal(
             id = "${chain.id}_${tokenA.symbol}_${tokenB.symbol}",
             chainId = chain.id,
@@ -650,7 +730,9 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             }.awaitAll().filterNotNull()
         }
         if (opps.isEmpty()) return null
-        val best = opps.maxByOrNull { it.netProfitUsd } ?: return null
+        val best = verifyBest(opps, chain, rpcUrl, spot, request) ?: return null
+        val verifiedBySize = opps.sortedBy { it.sizeUsd }
+            .map { row -> if (row.id == best.id) best else row.copy(verified = false, candidate = true, skipReason = "Candidate (not verified)") }
         return Deal(
             id = "${chain.id}_LOOP_${a.symbol}_${b.symbol}_${c.symbol}",
             chainId = chain.id,
@@ -661,7 +743,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             tokenInSymbol = a.symbol,
             tokenOutSymbol = a.symbol,
             best = best,
-            bySize = opps.sortedBy { it.sizeUsd },
+            bySize = verifiedBySize,
             updatedAtMs = best.quotedAtMs,
             sizesFound = opps.size,
             totalQuotes = opps.size

@@ -18,6 +18,7 @@ class LocalPrefsStore(context: Context) {
             put("themeMode", settings.themeMode.name)
             put("appIconVariant", settings.appIconVariant)
             put("autoFlashEnabled", settings.autoFlashEnabled)
+            put("autoFlashUserStopped", settings.autoFlashUserStopped)
             put("backgroundMode", settings.backgroundMode)
             put("executionMode", settings.executionMode.name)
             put("manualLoanSizeUsd", settings.manualLoanSizeUsd)
@@ -56,7 +57,14 @@ class LocalPrefsStore(context: Context) {
                 themeMode = runCatching { AppThemeMode.valueOf(o.optString("themeMode")) }
                     .getOrDefault(AppThemeMode.SYSTEM),
                 appIconVariant = o.optString("appIconVariant", "navy").takeIf { it.isNotBlank() } ?: "navy",
-                autoFlashEnabled = o.optBoolean("autoFlashEnabled", true),
+                // W3.1: Auto Flash is ON by default. A stored OFF is only trusted when the owner
+                // explicitly stopped it (autoFlashUserStopped). Older builds wrote OFF without that
+                // flag; such a value is reset to ON on load so updates never leave Auto Flash off.
+                autoFlashUserStopped = o.optBoolean("autoFlashUserStopped", false),
+                autoFlashEnabled = when {
+                    o.has("autoFlashUserStopped") -> o.optBoolean("autoFlashEnabled", true)
+                    else -> true
+                },
                 backgroundMode = o.optBoolean("backgroundMode", true),
                 executionMode = runCatching { ExecutionMode.valueOf(o.optString("executionMode")) }
                     .getOrDefault(ExecutionMode.AUTO),

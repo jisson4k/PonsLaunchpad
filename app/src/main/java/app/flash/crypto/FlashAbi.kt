@@ -284,6 +284,18 @@ object FlashAbi {
         ).associate { (sig, msg) -> TradeAbi.sel(sig) to msg }
     }
 
+    /**
+     * Decodes the args of Error(string). Standard ABI args start with the offset word (0x20);
+     * some encoders emit [length][data] directly, so both layouts are accepted. Only printable
+     * text is returned (a binary revert payload must not turn into NUL characters).
+     */
+    private fun decodeErrorString(argsHex: String): String? {
+        fun clean(s: String?): String? = s?.takeIf { t -> t.isNotEmpty() && t.all { it.code in 32..126 } }
+        clean(TradeAbi.decodeString("0x" + argsHex))?.let { return it }
+        clean(TradeAbi.decodeString("0x" + TradeAbi.word(32L) + argsHex))?.let { return it }
+        return null
+    }
+
     private fun hexBytesAt(d: String, offsetBytes: Int): String? {
         val start = offsetBytes * 2
         if (start + 64 > d.length) return null
@@ -299,13 +311,13 @@ object FlashAbi {
         if (d.length < 8) return "Router refused (no reason)"
         val sel = d.substring(0, 8)
         if (sel == "08c379a0") {
-            // Error(string) args are (length, data); decodeString expects an offset word first.
-            TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return "Router: $it" }
+            // Error(string) args are [offset=32][length][data]; decodeString reads the offset word itself.
+            decodeErrorString(d.substring(8))?.let { return "Router: $it" }
         }
         if (sel == "4e487b71") return "Router arithmetic error (panic)"
         ROUTER_ERRORS[sel]?.let { return it }
         if (sel == TradeAbi.sel("Error(string)")) {
-            TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return "Router: $it" }
+            decodeErrorString(d.substring(8))?.let { return "Router: $it" }
         }
         return "Router refused (code 0x$sel)"
     }
@@ -346,11 +358,11 @@ object FlashAbi {
                 return "Step failed inside the router"
             }
             "08c379a0" -> {
-                TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return it }
+                decodeErrorString(d.substring(8))?.let { return it }
             }
             "4e487b71" -> return "Arithmetic error (panic)"
             TradeAbi.sel("Error(string)") -> {
-                TradeAbi.decodeString("0x" + TradeAbi.word(32L) + d.substring(8))?.let { return it }
+                decodeErrorString(d.substring(8))?.let { return it }
             }
         }
         EXECUTOR_ERRORS[sel]?.let { return it }
