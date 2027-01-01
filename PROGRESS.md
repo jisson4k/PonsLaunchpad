@@ -36,3 +36,9 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - P1 CI reliability: pinned anvil forks to `cast block-number` (`--fork-block-number`) and added `--auto-impersonate --compute-units-per-second 0` for forced-profit and speed jobs; e2e base fork also pinned.
 - P1 skew: arb forced-profit skew 800 -> 350 WETH; SpeedProofTest skew now env-configurable (default arb 350, eth 600, base 1200) to target 0.3-1% net/size.
 - Next: push [proof], read CI run, fix the real arb revert from diagnostics, then P3/P4/P5/P6, then [release].
+
+## Update (local, not pushed; CI 53207878139 still in progress)
+- CI 53207878139: PASS contracts/build/e2e/forced-profit(eth,base)/speed(base)/soak. FAIL forced-profit(arb)=receipt not mined in ForkGreenExecutor; FAIL speed(arb)=send timeout but anvil mined tx (HTTP timeout flake). IN PROGRESS: live-scan, emulator.
+- Local fixes ready: DAI full-balance fork test added (`testForkEthFullBalanceDaiTwoLeg`); E2E diagnostics null-safe; SpeedProofTest sendAndWait recovers timeout by nonce+receipt lookup; ForkGreenExecutor keeps anvil tail/alive in error and waits 90s.
+- Local checks: `forge build` PASS; `./gradlew :app:compileDebugUnitTestKotlin` PASS.
+- Next: wait for run 53207878139 to finish, read live-scan/emulator results, then push one batched `[proof]` commit.

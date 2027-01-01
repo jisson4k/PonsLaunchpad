@@ -82,7 +82,13 @@ object ForkGreenExecutor {
         val logFile = File.createTempFile("anvil-green-", ".log")
         var proc: Process? = null
         try {
-            val cmd = mutableListOf("anvil", "--fork-url", chainRpcUrl, "--chain-id", chain.chainId.toString(), "--port", port.toString(), "--silent")
+            val cmd = mutableListOf(
+                "anvil", "--fork-url", chainRpcUrl,
+                "--chain-id", chain.chainId.toString(),
+                "--port", port.toString(),
+                "--compute-units-per-second", "0",
+                "--silent"
+            )
             if (blockNumber > 0) {
                 cmd += listOf("--fork-block-number", blockNumber.toString())
             }
@@ -133,14 +139,40 @@ object ForkGreenExecutor {
                     quoteMs = tBuild - t0, simMs = tSim - tBuild
                 )
             }
+            val nonceBefore = rpc.getNonce(forkUrl, owner).getOrNull()
             val tx = rpc.sendSignedTransaction(chain, forkUrl, ANVIL_KEY, owner, executor, calldata, BigInteger.ZERO, BigInteger.valueOf(4_000_000L))
-            if (tx !is EvmTxResult.Sent) {
-                return started.copy(ethCallOk = true, ethCallReason = "ok", error = "send failed: $tx")
+            val hash = when (tx) {
+                is EvmTxResult.Sent -> tx.txHash
+                is EvmTxResult.Error -> {
+                    val msg = tx.message
+                    if (msg.contains("timeout", ignoreCase = true) && nonceBefore != null) {
+                        val end = System.currentTimeMillis() + 90_000L
+                        var recovered = ""
+                        while (System.currentTimeMillis() < end && recovered.isEmpty()) {
+                            val nonceNow = rpc.getNonce(forkUrl, owner).getOrNull()
+                            if (nonceNow != null && nonceBefore != null && nonceNow > nonceBefore) {
+                                recovered = receiptHashByNonce(rpc, forkUrl, owner, nonceBefore) ?: ""
+                            }
+                            if (recovered.isEmpty()) delay(500L)
+                        }
+                        if (recovered.isEmpty()) {
+                            val tail = runCatching { logFile.takeIf { it.exists() }?.readText()?.takeLast(600).orEmpty() }.getOrDefault("")
+                            return started.copy(ethCallOk = true, ethCallReason = "ok", error = "send failed: $tx anvilAlive=${proc?.isAlive} anvilTail=$tail")
+                        }
+                        recovered
+                    } else {
+                        val tail = runCatching { logFile.takeIf { it.exists() }?.readText()?.takeLast(600).orEmpty() }.getOrDefault("")
+                        return started.copy(ethCallOk = true, ethCallReason = "ok", error = "send failed: $tx anvilAlive=${proc?.isAlive} anvilTail=$tail")
+                    }
+                }
             }
             val tSend = System.currentTimeMillis()
-            val rc = pollReceipt(rpc, forkUrl, tx.txHash, 60_000L)
+            val rc = pollReceipt(rpc, forkUrl, hash, 90_000L)
             val tReceipt = System.currentTimeMillis()
-            if (rc == null) return started.copy(ethCallOk = true, ethCallReason = "ok", txHash = tx.txHash, error = "receipt not mined")
+            if (rc == null) {
+                val tail = runCatching { logFile.takeIf { it.exists() }?.readText()?.takeLast(800).orEmpty() }.getOrDefault("")
+                return started.copy(ethCallOk = true, ethCallReason = "ok", txHash = hash, error = "receipt not mined anvilAlive=${proc?.isAlive} anvilTail=$tail")
+            }
             val ownerAfter = erc20Balance(rpc, forkUrl, green.tokenInAddress, owner)
             val profitHuman = LoanSizing.rawToHuman(ownerAfter.subtract(ownerBefore), green.tokenInDecimals)
             val gasUsd = app.flash.execution.ExecutionMath.gasUsd(
@@ -150,7 +182,7 @@ object ForkGreenExecutor {
                 ethCallOk = true,
                 ethCallReason = "ok",
                 receiptStatusOk = rc.statusOk,
-                txHash = tx.txHash,
+                txHash = hash,
                 forkNetUsd = profitHuman * tokenUsd,
                 actualProfitHuman = profitHuman,
                 actualProfitUsd = profitHuman * tokenUsd,
@@ -165,6 +197,35 @@ object ForkGreenExecutor {
             runCatching { proc?.destroyForcibly() }
             runCatching { logFile.delete() }
         }
+    }
+
+
+    private suspend fun receiptHashByNonce(rpc: EvmRpcClient, forkUrl: String, from: String, nonce: BigInteger): String? {
+        val bn = rpc.getBlockNumber(forkUrl).getOrNull() ?: return null
+        for (b in bn downTo (bn - 20).coerceAtLeast(0L)) {
+            val body = org.json.JSONArray().put(org.json.JSONObject().apply {
+                put("jsonrpc", "2.0"); put("id", 1); put("method", "eth_getBlockByNumber")
+                put("params", org.json.JSONArray().put("0x" + java.lang.Long.toHexString(b)).put(true))
+            }).toString()
+            val block = runCatching {
+                val req = okhttp3.Request.Builder().url(forkUrl)
+                    .post(body.toRequestBody("application/json".toMediaType())).build()
+                okhttp3.OkHttpClient().newCall(req).execute().use { it.body?.string().orEmpty() }
+            }.getOrNull() ?: continue
+            val obj = runCatching { org.json.JSONObject(block).optJSONObject("result") }.getOrNull() ?: continue
+            val txs = obj.optJSONArray("transactions") ?: continue
+            for (i in 0 until txs.length()) {
+                val t = txs.optJSONObject(i) ?: continue
+                if (!t.optString("from").equals(from, ignoreCase = true)) continue
+                val n = t.optString("nonce").removePrefix("0x")
+                val txNonce = if (n.isEmpty()) BigInteger.ZERO else BigInteger(n, 16)
+                if (txNonce == nonce) {
+                    val hash = t.optString("hash")
+                    if (hash.startsWith("0x")) return hash
+                }
+            }
+        }
+        return null
     }
 
     private fun freePort(preferred: Int): Int {

@@ -170,9 +170,54 @@ class SpeedProofTest {
         assertTrue("WETH deposit failed", rc?.statusOk == true)
     }
     private suspend fun sendAndWait(rpc: EvmRpcClient, chain: app.flash.data.ChainSpec, rpcUrl: String, key: String, from: String, to: String, data: String, value: BigInteger, gasLimit: Long): EvmReceipt? {
+        val nonceBefore = rpc.getNonce(rpcUrl, from).getOrNull()
         val tx = rpc.sendSignedTransaction(chain, rpcUrl, key, from, to, data, value, BigInteger.valueOf(gasLimit))
+        if (tx is EvmTxResult.Sent) {
+            return pollReceipt(rpc, rpcUrl, tx.txHash, 90_000L)
+        }
+        val msg = (tx as EvmTxResult.Error).message
+        // Anvil can mine the tx but the HTTP response can time out; recover by nonce check.
+        if (msg.contains("timeout", ignoreCase = true) && nonceBefore != null) {
+            val end = System.currentTimeMillis() + 90_000L
+            while (System.currentTimeMillis() < end) {
+                val nonceNow = rpc.getNonce(rpcUrl, from).getOrNull()
+                if (nonceNow != null && nonceNow > nonceBefore) {
+                    val rc = receiptByNonce(rpc, rpcUrl, from, nonceBefore)
+                    if (rc != null) return rc
+                }
+                delay(500L)
+            }
+        }
         assertTrue("send failed: $tx", tx is EvmTxResult.Sent)
-        return pollReceipt(rpc, rpcUrl, (tx as EvmTxResult.Sent).txHash, 60_000L)
+        return null
+    }
+
+    private suspend fun receiptByNonce(rpc: EvmRpcClient, rpcUrl: String, from: String, nonce: BigInteger): EvmReceipt? {
+        val bn = rpc.getBlockNumber(rpcUrl).getOrNull() ?: return null
+        for (b in bn downTo (bn - 20).coerceAtLeast(0L)) {
+            val block = runCatching {
+                val body = org.json.JSONArray().put(org.json.JSONObject().apply {
+                    put("jsonrpc", "2.0"); put("id", 1); put("method", "eth_getBlockByNumber")
+                    put("params", org.json.JSONArray().put("0x" + java.lang.Long.toHexString(b)).put(true))
+                }).toString()
+                val req = okhttp3.Request.Builder().url(rpcUrl)
+                    .post(body.toRequestBody("application/json".toMediaType())).build()
+                okhttp3.OkHttpClient().newCall(req).execute().use { it.body?.string().orEmpty() }
+            }.getOrNull() ?: continue
+            val obj = runCatching { org.json.JSONObject(block).optJSONObject("result") }.getOrNull() ?: continue
+            val txs = obj.optJSONArray("transactions") ?: continue
+            for (i in 0 until txs.length()) {
+                val t = txs.optJSONObject(i) ?: continue
+                if (!t.optString("from").equals(from, ignoreCase = true)) continue
+                val n = t.optString("nonce").removePrefix("0x")
+                val txNonce = if (n.isEmpty()) BigInteger.ZERO else BigInteger(n, 16)
+                if (txNonce == nonce) {
+                    val hash = t.optString("hash")
+                    if (hash.startsWith("0x")) return pollReceipt(rpc, rpcUrl, hash, 30_000L)
+                }
+            }
+        }
+        return null
     }
     private suspend fun pollReceipt(rpc: EvmRpcClient, rpcUrl: String, hash: String, timeoutMs: Long): EvmReceipt? {
         val end = System.currentTimeMillis() + timeoutMs

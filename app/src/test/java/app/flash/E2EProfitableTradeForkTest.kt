@@ -127,11 +127,12 @@ class E2EProfitableTradeForkTest {
                 emptyList()
             }
             val greens = deals.filter { it.isGreen }
-            diagnostics.appendLine("cycle $cycle: deals=${deals.size} greens=${greens.size} " +
-                deals.sortedByDescending { it.best.netProfitUsd }.take(6).joinToString("; ") {
-                    val o = it.best
-                    "${it.id} net=${"%.4f".format(Locale.US, o.netProfitUsd)} verified=${o.verified} cand=${o.candidate} via ${o.routeLabel} srcs=${o.legSourceIds} skip=${o.skipReason.take(140)} block=${o.verifiedBlock}"
-                })
+            val st = scanner.lastCycle.value
+            diagnostics.appendLine("cycle $cycle: deals=${deals.size} greens=${greens.size} errors=${st?.errors} notes=${st?.notes} dropped=${st?.droppedRows}")
+            diagnostics.appendLine("  " + deals.sortedByDescending { it.best.netProfitUsd }.take(6).joinToString("; ") {
+                val o = it.best
+                "${it.id} net=${"%.4f".format(Locale.US, o.netProfitUsd)} verified=${o.verified} cand=${o.candidate} via ${o.routeLabel} srcs=${o.legSourceIds} skip=${o.skipReason.take(140)} block=${o.verifiedBlock}"
+            })
             // A pure Uniswap round trip is fork-reproducible (no live aggregator quote).
             val pureUni = greens.firstOrNull { d -> d.best.legSourceIds.all { it == "uni" } }
             if (pureUni != null) {

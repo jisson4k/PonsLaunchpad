@@ -163,6 +163,7 @@ contract FlashExecutorTest {
     // A2 fork-test route constants (verified live on both chains: all three pools exist with liquidity).
     address internal constant QUOTER_V2_ETH = 0x61fFE014bA17989E743c5F6cB21bF9697530B21e;
     address internal constant USDT_ETH = 0xdAC17F958D2ee523a2206206994597C13D831ec7;
+    address internal constant DAI_ETH = 0x6B175474E89094C44Da98b954EedeAC495271d0F;
     address internal constant SWAP_ROUTER02_BASE = 0x2626664c2603336E57B271c5C0b26F421741e481;
     address internal constant QUOTER_V2_BASE = 0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a;
     address internal constant USDC_BASE = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
@@ -803,6 +804,29 @@ contract FlashExecutorTest {
         ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, r.usdt, 100e6, steps, 0);
         require(IERC20(r.usdt).balanceOf(address(ex)) == 0, "USDT executor not empty");
         require(IERC20(r.usdt).balanceOf(address(this)) > before, "USDT buffer not swept");
+    }
+
+    function _runFullBalanceDaiEth() internal {
+        _fork("ETH_RPC_URL", "https://ethereum-rpc.publicnode.com", "ETH_FORK_BLOCK");
+        address[] memory allow = new address[](1);
+        allow[0] = SWAP_ROUTER02;
+        FlashExecutor ex = new FlashExecutor(allow);
+        _fundToken(DAI_ETH, address(ex), 2e18);
+        (uint256 q1, uint24 fee1) = _bestQuote(QUOTER_V2_ETH, DAI_ETH, WETH_ETH, 1000e18);
+        require(q1 > 0, "no DAI leg1");
+        (uint256 q2, uint24 fee2) = _bestQuote(QUOTER_V2_ETH, WETH_ETH, DAI_ETH, q1);
+        require(q2 > 0, "no DAI leg2");
+        FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](2);
+        steps[0] = _swapStep(SWAP_ROUTER02, DAI_ETH, WETH_ETH, fee1, 1000e18, _minOut(q1), address(ex));
+        steps[1] = _fullBalanceSwapStep(SWAP_ROUTER02, WETH_ETH, DAI_ETH, fee2, _minOut(q2), address(ex));
+        uint256 before = IERC20(DAI_ETH).balanceOf(address(this));
+        ex.run(BALANCER_V2, FlashExecutor.LenderKind.BALANCER_V2, DAI_ETH, 1000e18, steps, 0);
+        require(IERC20(DAI_ETH).balanceOf(address(ex)) == 0, "DAI executor not empty");
+        require(IERC20(DAI_ETH).balanceOf(address(this)) > before, "DAI buffer not swept");
+    }
+
+    function testForkEthFullBalanceDaiTwoLeg() public {
+        _runFullBalanceDaiEth();
     }
 
     function testForkEthFullBalanceMultiAssetLoans() public {
