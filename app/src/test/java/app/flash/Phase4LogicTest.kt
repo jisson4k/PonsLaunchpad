@@ -3,7 +3,7 @@ package app.flash
 import app.flash.crypto.EvmCrypto
 import app.flash.data.FlashSettings
 import app.flash.execution.ExecutionMath
-import app.flash.execution.ExecutionModels
+import app.flash.execution.ExecOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,7 +44,7 @@ class Phase4LogicTest {
             "receipt" to 200L,
             "quote_to_sent" to 95L
         )
-        val outcome = ExecutionModels.ExecOutcome(
+        val outcome = ExecOutcome(
             ok = true, skipped = false, reason = "done",
             txHash = "0xabc", explorerUrl = "https://example.com/tx/0xabc",
             realizedNetUsd = 1.0, gasPaidUsd = 0.05, message = "Confirmed",
@@ -57,7 +57,7 @@ class Phase4LogicTest {
 
     @Test
     fun phase4_execOutcomeHasAllFields() {
-        val outcome = ExecutionModels.ExecOutcome(
+        val outcome = ExecOutcome(
             ok = false, skipped = true, reason = "sim failed",
             message = "Simulation reverted"
         )

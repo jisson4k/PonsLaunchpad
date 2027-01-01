@@ -12,9 +12,12 @@ import app.flash.crypto.TradeAbi
 import app.flash.crypto.UniswapV3
 import app.flash.data.ChainSpec
 import app.flash.data.FlashSettings
+import app.flash.data.FlashStrategy
+import app.flash.data.PriceService
 import app.flash.execution.ExecutionContext
 import app.flash.execution.FlashExecutionEngine
 import app.flash.scanner.FlashScanner
+import app.flash.scanner.Deal
 import app.flash.scanner.ScanOpportunity
 import app.flash.scanner.ScanRequest
 import kotlinx.coroutines.delay
@@ -75,7 +78,7 @@ class ExecutionMatrixForkTest {
         val rpcUrl = System.getenv("MATRIX_RPC_URL")?.trim().orEmpty()
         assumeTrue("Set MATRIX_RPC_URL to an anvil fork", rpcUrl.startsWith("http"))
         val chainId = System.getenv("MATRIX_CHAIN_ID")?.trim()?.toLongOrNull() ?: 8453L
-        val chain = ChainRegistry.chains().firstOrNull { it.chainId == chainId }
+        val chain = ChainRegistry.CHAINS.firstOrNull { it.chainId == chainId }
             ?: ChainRegistry.chainById("base")
         val key = System.getenv("MATRIX_KEY")?.trim()?.takeIf { it.isNotEmpty() }
             ?: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
@@ -122,7 +125,7 @@ class ExecutionMatrixForkTest {
         val opp = chosenOpp!!
 
         // Execute via real pipeline.
-        val prices = runCatching { PriceService().fetchNativePricesUsd() }.getOrDefault(emptyMap())
+        val prices = runCatching { PriceService().fetchNativePricesUsd() }.getOrDefault(emptyMap<String, Double>())
         val ethUsd = prices[chain.id] ?: prices["eth"] ?: 0.0
         assertTrue("no ETH price", ethUsd > 0.0)
         val engine = FlashExecutionEngine()
