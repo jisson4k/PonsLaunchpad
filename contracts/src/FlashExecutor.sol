@@ -167,6 +167,10 @@ contract FlashExecutor {
         activeLender = address(0);
 
         uint256 afterBal = IERC20(asset).balanceOf(address(this));
+        // Contract end check: the contract must hold at least loan + fee + minProfit after the
+        // flash loan is repaid. profit = afterBal - beforeBal represents the net gain (final out
+        // minus loan minus fee). If profit < minProfit the trade lost money or did not clear
+        // the safety margin, so revert and leave no state change.
         profit = afterBal > beforeBal ? afterBal - beforeBal : 0;
         if (profit < minProfit) revert InsufficientProfit(profit, minProfit);
 

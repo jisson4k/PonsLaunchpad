@@ -68,7 +68,26 @@ object ExecutionMath {
     }
 
     /** A1: sources whose router amountIn offset is verified (Uniswap V3 SwapRouter02) can spend the
-     *  full balance the previous leg delivered, so that intermediate leg carries no dust loss. */
+     *  full balance the previous leg delivered, so that intermediate leg carries no dust loss.
+     *
+     *  ParaSwap Augustus v6: swapExactAmountIn takes GenericData with fromAmount. The Aave protocol
+     *  docs confirm a swapAllBalanceOffset parameter exists for this purpose. The fromAmount field
+     *  sits at byte offset 100 in the calldata (selector 4 + executor 32 + srcToken 32 + destToken 32).
+     *  However, the calldata returned by the ParaSwap API includes additional dynamic fields
+     *  (partnerAndFee, permit, executorData) whose offsets vary per quote, and the fromAmount
+     *  position depends on the specific swap type (swapExactAmountIn vs swapExactAmountOut).
+     *  We cannot verify a fixed offset from the deployed bytecode without a live trace, so
+     *  ParaSwap legs are NOT patched and carry real dust loss.
+     *  Sources: Aave Swap Features docs (swapAllBalanceOffset), IParaSwapV6AugustusSwapper.sol
+     *  (IParaSwapV6AugustusSwapper.GenericData.fromAmount), VeloraDEX/paraswap-dex-lib.
+     *
+     *  KyberSwap MetaRouter V2: swap() takes a SwapDescription with amount and minReturnAmount.
+     *  The symbiosis SDK computes offsets dynamically (srcAmounts[0] at a variable offset).
+     *  The MetaRouter's srcAmounts[0] field is patched at a dynamic offset that depends on the
+     *  route structure (single path vs multi-hop, split amounts). We cannot verify a fixed offset
+     *  from the deployed bytecode, so KyberSwap legs are NOT patched and carry real dust loss.
+     *  Sources: KyberSwap MetaAggregationRouterV2 ABI, symbiosis-finance/js-sdk kyberSwapTrade.ts.
+     */
     fun supportsFullBalance(sourceId: String): Boolean = sourceId == "uni"
 
     /**
