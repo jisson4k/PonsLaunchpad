@@ -72,7 +72,7 @@ class SpeedProofTest {
         assertNotNull("deploy not mined", depRc)
         assertTrue("deploy reverted", depRc!!.statusOk)
         val executor = depRc.contractAddress!!
-        val skewAmount = BigInteger("500").multiply(BigInteger.TEN.pow(18))
+        val skewAmount = BigInteger("1500").multiply(BigInteger.TEN.pow(18))
         wrapEth(rpc, chain, rpcUrl, key, owner, weth, skewAmount)
         val approve = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approve, BigInteger.ZERO, 200_000L)
@@ -102,7 +102,7 @@ class SpeedProofTest {
         for (i in 0 until runs) {
             // Re-skew a little before each run so the next pipeline run is green again.
             if (i > 0) {
-                sendAndWait(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, 3000, owner, BigInteger("30").multiply(BigInteger.TEN.pow(18)), BigInteger.ZERO), BigInteger.ZERO, 3_000_000L)
+                sendAndWait(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, 3000, owner, BigInteger("100").multiply(BigInteger.TEN.pow(18)), BigInteger.ZERO), BigInteger.ZERO, 3_000_000L)
             }
             val ctx = ExecutionContext(
                 walletAddress = owner, privateKeyHex = key, executorAddress = executor, chain = chain,

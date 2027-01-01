@@ -72,7 +72,7 @@ class AutoFlashForkTest {
         assertNotNull("deploy failed", executor)
 
         // Skew the 0.30% WETH/USDC pool, then find a real verified green with the real scanner.
-        val skewAmount = BigInteger("500").multiply(BigInteger.TEN.pow(18))
+        val skewAmount = BigInteger("1500").multiply(BigInteger.TEN.pow(18))
         wrapEth(rpc, chain, rpcUrl, key, owner, weth, skewAmount)
         val approveData = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approveData, BigInteger.ZERO, 200_000L)

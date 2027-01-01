@@ -93,7 +93,7 @@ class ExecutionMatrixForkTest {
         assertNotNull("deploy failed", executor)
 
         // Skew pool: sell 500 WETH into 0.30% pool.
-        val skewAmount = BigInteger("500").multiply(BigInteger.TEN.pow(18))
+        val skewAmount = BigInteger("1500").multiply(BigInteger.TEN.pow(18))
         wrapEth(rpc, chain, rpcUrl, key, owner, skewAmount)
         val approveData = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approveData, BigInteger.ZERO, 200_000L)

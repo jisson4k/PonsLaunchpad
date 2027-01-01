@@ -158,7 +158,9 @@ jobs:
             skew: '1500'
           - chain: arb
             chain_id: 42161
-            rpc: https://arbitrum-one-rpc.publicnode.com
+            # Anvil needs archive state while mining on the fork; publicnode returns HTTP 403
+            # for those storage reads on Arbitrum. The official Arbitrum RPC serves them.
+            rpc: https://arb1.arbitrum.io/rpc
             skew: '800'
     steps:
       - uses: actions/checkout@v4
@@ -426,7 +428,7 @@ jobs:
             rpc: https://base-rpc.publicnode.com
           - chain: arb
             chain_id: 42161
-            rpc: https://arbitrum-one-rpc.publicnode.com
+            rpc: https://arb1.arbitrum.io/rpc
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -625,6 +627,18 @@ jobs:
         with:
           name: speed-proof-arb
           path: artifacts/speed-proof-arb
+      - uses: actions/download-artifact@v4
+        with:
+          name: forced-profit-eth
+          path: artifacts/forced-profit-eth
+      - uses: actions/download-artifact@v4
+        with:
+          name: forced-profit-base
+          path: artifacts/forced-profit-base
+      - uses: actions/download-artifact@v4
+        with:
+          name: forced-profit-arb
+          path: artifacts/forced-profit-arb
       - name: Assemble proof/ reports and TEST_REPORT.md from this run
         env:
           GITHUB_TOKEN: ${{ github.token }}

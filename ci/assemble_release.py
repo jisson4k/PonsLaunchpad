@@ -65,11 +65,18 @@ if not speed_parts:
     sys.exit(1)
 (PROOF / "speed.md").write_text(f"<!-- Flash v1.5.0 · CI run {RUN_ID} -->\n" + "\n\n".join(speed_parts))
 
-e2e_parts = []
+# Forced-profit proof: one report per chain. The e2e-fork job also writes a Base report with
+# the same file name as forced-profit-base, so dedupe by file name (prefer forced-profit-*).
+e2e_by_name = {}
 for f in sorted(ART.rglob("e2e-profit-proof-*.md")):
-    e2e_parts.append(f.read_text())
-if e2e_parts:
-    (PROOF / "forced-profit.md").write_text(f"<!-- Flash v1.5.0 · CI run {RUN_ID} -->\n" + "\n\n".join(e2e_parts))
+    key = f.name
+    if key not in e2e_by_name or "forced-profit-" in str(f):
+        e2e_by_name[key] = f
+e2e_parts = [e2e_by_name[k].read_text() for k in sorted(e2e_by_name)]
+if not e2e_parts:
+    print("::error::Missing forced-profit proof reports")
+    sys.exit(1)
+(PROOF / "forced-profit.md").write_text(f"<!-- Flash v1.5.0 · CI run {RUN_ID} -->\n" + "\n\n".join(e2e_parts))
 
 # Parse live-scan summary numbers (honest: zero when numbers are zero).
 def grab(pattern, text, default="n/a"):
