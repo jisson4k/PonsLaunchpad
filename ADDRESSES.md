@@ -1,4 +1,16 @@
-# Flash — Live-Verified Addresses (Round 6, 2026-12-30)
+# Flash — Live-Verified Addresses (Round 8, 2026-12-31)
+
+Round 8 (Flash v1.4.0) adds no new external contract address. Changes:
+- **FlashExecutor v2** (same constructor and lender/router allowlist; new runtime hash
+  `0xd90c8cf80adf2721b55aab375235efecbb8da1086252b92be6a3378298619a34`, creation bytecode 8,215 B).
+  Old v1.3.0/v1.2.0 runtime hash `0x3c674924e35a1af987b9656fa969dec216db106a0be7386daa084db64289561b`
+  is still recognised by `ExecutorDiscovery`; Settings offers "Upgrade executor".
+- **Uniswap SwapRouter02 calldata offsets** verified against live bytecode: `exactInputSingle`
+  amountIn word at byte **132** (selector `0x04e45aaf`), `exactInput` (selector `0xb858183f`)
+  amountIn word at byte **100**. Routers: Ethereum/Arbitrum
+  `0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45`, Base `0x2626664c2603336E57B271c5C0b26F421741e481`.
+- **Scanner** re-uses the existing verified quote endpoints and fee tiers from the sections below
+  (USDC/USDT/DAI/GHO token addresses from the chain registry).
 
 Round 7 (Flash v1.3.0) keeps only the flash-loan path and adds executor rediscovery (CREATE address scan, runtime code hash) and Base/Arbitrum L1 gas oracles already listed below. Every enabled address/endpoint below was re-queried live on 2026-12-30 (curl against the live RPC/API) or was verified in Round 4/5 and is still used unchanged.
 

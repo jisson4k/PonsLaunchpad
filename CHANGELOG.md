@@ -1,5 +1,64 @@
 # Flash — CHANGELOG
 
+## 1.4.0 (Round 8) — 2026-12-31
+
+Package `app.flash` · versionName `1.4.0` · versionCode `21` · app name **Flash**.
+
+Remove the 10 bps haircut with full-balance executor steps, multi-asset loans, best DEX per leg, more
+loops, faster/block-driven sending, recognise all old executors, scanner always smooth, full CI proof.
+
+### A — Blockers
+- **A1 Full-balance executor steps (contract v2, no haircut, no dust).** `FlashExecutor.Step` adds
+  `bool useFullBalance` and `uint256 amountOffset`. When set, `_executeSteps` reads
+  `IERC20(approveToken).balanceOf(address(this))` and patches that amount into the calldata word at
+  `amountOffset` (Uniswap SwapRouter02 `exactInputSingle` offset **132**; `exactInput` selector
+  `0xb858183f` offset **100**, both verified against the live SwapRouter02 bytecode). Non-standard
+  routers (ParaSwap/Kyber) keep Option 1 (minOut sizing with real dust). New errors
+  `InvalidAmountOffset()`, `ZeroBalance()`. `executorVersion()` returns **2**.
+- **A2 Multi-asset loans.** The scanner builds a small liquid token set per chain (wrapped native +
+  up to two stables: USDC, USDT, DAI, GHO), loans every token the verified lender really holds, and
+  values each token at its own USD price (stables $1, wrapped native = live ETH price).
+- **A3 Best DEX per leg.** Every ordered pair and every ordered 3-token loop compares all sources
+  (ParaSwap, KyberSwap, Uniswap v3) per leg, mixes sources in one route, and records
+  `legSourceIds`/`fullBalanceLegs`; the engine builds each leg from the fresh best quote (full
+  balance for Uniswap V3 legs, minOut + dust otherwise).
+- **A4 More loops + fixed scanner scheduling.** All ordered pairs and all ordered 3-token loops over
+  the token set are scanned in a fair per-chain rotation (pairs and loops interleaved), one job per
+  chain per cycle, so every cycle finishes inside the 12 s deadline and the per-source rate limits
+  (live local run: avg 7.2 s, p95 11.6 s, quote failure 2.7% in 108 s). Uniswap fee-tier quotes
+  use one JSON-RPC batch instead of four round trips. Nothing stale is re-emitted.
+- **A5 Fast / block-driven sending.** The engine records stage timings (`quote_build`, `simulate`,
+  `sign`, `send`, `receipt`, `quote_to_sent`) on every trade (E2E fork: quote_to_sent 664 ms, simulate 624 ms, sign
+  13 ms, send 2 ms), re-quotes once on simulation failure, enforces quote age ≤ 3 s at send, and
+  rejects fresh net below the threshold before signing.
+- **B6 Approvals max once.** `_executeSteps` approves `type(uint256).max` once per token/spender
+  and reuses the allowance on later runs.
+- **B2/B3 Executor discovery v2.** `ExecutorDiscovery` recognises the v2 runtime hash and the prior
+  released runtime hash (`0x3c674924…561b`, v1.3.0/v1.2.0), falls back to selector probing
+  (`executorVersion()` / old `run` selector `0xba58b4a0` / new `0xe5f40d89`), shows the version per
+  chain in Settings, and offers **"Upgrade executor"** (sweep old balances, then deploy v2 at the
+  fresh nonce) while still recognising old executors on all supported EVM chains.
+- **D1 Release target.** The release job checks out the release commit (`--target "$GITHUB_SHA"`)
+  and publishes a prerelease (`make_latest=false`), never Latest.
+
+### E — Proof
+- Foundry: full-balance 2-leg and 3-leg fork tests on Ethereum/Base/Arbitrum, mixed DEX, each loan
+  asset (WETH/USDC/USDT), leg-1-delivers-less than quoted, `exactInput` offset, offset/balance
+  validation, `minProfit` revert, old-executor compatibility, and a `forge test --gas-report`
+  artifact.
+- E2E profitable trade on a Base anvil fork: skews the Uniswap V3 0.30% WETH/USDC pool, the real
+  scanner (Uniswap v3 quotes only, so the route is fork-reproducible) finds the green WETH/USDC
+  round trip, the real pipeline lands profit in the owner wallet (local run: scanner net $51.78,
+  expected $51.75, realized $51.77, tx statusOk, gasUsed 419,089, quote_to_sent 664 ms), and the
+  same green is also executed on a fresh anvil fork pinned at the scan block (statusOk, profit
+  $51.84).
+- Live scan (up to 60 min, stops early after 10 unique greens): every green gets a live-state
+  `eth_call` simulation and an anvil-fork pinned-block execution with receipt and wallet profit
+  measurement; top-10 near-misses by net bps; cycle and quote-time p50/p95.
+- 30-minute nonstop soak (no gap > 15 s between completed cycles, no crash, flat memory).
+- Emulator check + instrumented UI tests on the signed release APK.
+
+
 ## 1.3.0 (Round 7) — 2026-12-31
 
 Package `app.flash` · versionName `1.3.0` · versionCode `20` · app name **Flash**.
