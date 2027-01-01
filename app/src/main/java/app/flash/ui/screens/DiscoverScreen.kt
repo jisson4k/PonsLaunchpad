@@ -152,37 +152,35 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                             )
                         }
                     }
-                }
-            }
-
-            // 2. Auto Flash pill. Red "Auto Flash OFF" only when the owner turned it off; tap turns it on.
-            item(key = "auto_pill") {
-                val wallet = state.activeWallet
-                val pillText = when {
-                    wallet == null || armed.isEmpty() -> "Deploy to arm"
-                    !state.settings.autoFlashEnabled -> "Auto Flash OFF"
-                    else -> "Auto Flash ON · ${armed.size} chains armed"
-                }
-                val pillColor = when {
-                    wallet == null || armed.isEmpty() -> MiuixTheme.colorScheme.primary
-                    !state.settings.autoFlashEnabled -> MiuixTheme.colorScheme.error
-                    else -> Color(0xFF2E9E5B)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(pillColor.copy(alpha = 0.14f))
-                        .clickable {
-                            when {
-                                wallet == null || armed.isEmpty() -> viewModel.openSettings(SettingsPage.CONTRACTS)
-                                !state.settings.autoFlashEnabled -> viewModel.setAutoFlashEnabled(true)
-                                else -> viewModel.openSettings(SettingsPage.AUTO_FLASH)
+                    // Auto Flash indicator on the same row, same height as chips.
+                    val wallet = state.activeWallet
+                    val armed = state.autoFlashArmedChains
+                    val pillText = when {
+                        wallet == null || armed.isEmpty() -> "Auto"
+                        !state.settings.autoFlashEnabled -> "Auto OFF"
+                        else -> "Auto ON"
+                    }
+                    val pillColor = when {
+                        wallet == null || armed.isEmpty() -> MiuixTheme.colorScheme.primary
+                        !state.settings.autoFlashEnabled -> MiuixTheme.colorScheme.error
+                        else -> Color(0xFF2E9E5B)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(pillColor.copy(alpha = 0.14f))
+                            .clickable {
+                                when {
+                                    wallet == null || armed.isEmpty() -> viewModel.openSettings(SettingsPage.CONTRACTS)
+                                    !state.settings.autoFlashEnabled -> viewModel.setAutoFlashEnabled(true)
+                                    else -> viewModel.openSettings(SettingsPage.AUTO_FLASH)
+                                }
                             }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("auto_flash_pill")
-                ) {
-                    Text(pillText, style = MiuixTheme.textStyles.footnote1, color = pillColor, maxLines = 1)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("auto_flash_pill")
+                    ) {
+                        Text(pillText, style = MiuixTheme.textStyles.footnote1, color = pillColor, maxLines = 1)
+                    }
                 }
             }
 
@@ -279,7 +277,7 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Chains · ${state.settings.enabledChainIds.size} on",
+                        "Chains · ${state.settings.enabledChainIds.size} on · ${state.autoFlashArmedChains.size} armed",
                         style = MiuixTheme.textStyles.headline2,
                         color = MiuixTheme.colorScheme.onSurface
                     )
@@ -440,6 +438,19 @@ private fun DealCard(
                     )
                 } else {
                     Text(netText(best.netProfitUsd), style = MiuixTheme.textStyles.headline2, color = netColor, maxLines = 1)
+                }
+                if (!expanded) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .clickable { viewModel.executeDealManually(deal.id) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("deal_flash_${deal.id}")
+                    ) {
+                        Text("⚡", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                    }
                 }
             }
             Text(

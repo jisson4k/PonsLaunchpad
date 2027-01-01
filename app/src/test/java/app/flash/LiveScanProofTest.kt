@@ -125,7 +125,7 @@ class LiveScanProofTest {
                     val chain = ChainRegistry.chainById(opp.chainId)
                     val block = runCatching { rpc.getBlockNumber(settings.rpcUrlFor(chain)).getOrNull() }.getOrNull() ?: 0L
                     greenBlockById[opp.id] = block
-                    println("GREEN FOUND id=${opp.id} chain=${opp.chainId} pair=${opp.pairLabel} size=${opp.sizeUsd} route=${opp.routeLabel} net=${opp.netProfitUsd} block=$block")
+                    println("GREEN FOUND id=${opp.id} chain=${opp.chainId} pair=${opp.pairLabel} size=${opp.sizeUsd} route=${opp.routeLabel} legs=${opp.legSourceIds} full=${opp.fullBalanceLegs} gross=${opp.grossDiffUsd} gas=${opp.gasUsd} dust=${opp.dustLossUsd} net=${opp.netProfitUsd} netBps=${opp.netBps} block=$block")
                 }
                 if (greensEver.size >= stopGreens) stoppedEarly = true
             }

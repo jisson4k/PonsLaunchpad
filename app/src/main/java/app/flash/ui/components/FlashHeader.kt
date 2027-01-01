@@ -20,6 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,6 +31,8 @@ import app.flash.R
 import app.flash.data.AppTab
 import app.flash.ui.state.FlashUiState
 import app.flash.ui.state.FlashViewModel
+import android.content.ClipData
+import android.widget.Toast
 import app.flash.ui.state.SettingsPage
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -97,28 +102,32 @@ fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
                 color = MiuixTheme.colorScheme.onSurface,
                 maxLines = 1
             )
-            Spacer(Modifier.width(8.dp))
-            Column(
-                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable {
-                    viewModel.selectTab(AppTab.WALLET)
-                }.testTag("header_wallet"),
-                verticalArrangement = Arrangement.Center
+            Spacer(Modifier.width(8.dp).weight(1f))
+        }
+        val context = LocalContext.current
+        val clipboard = LocalClipboardManager.current
+        if (wallet != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .clickable {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(wallet.evmAddress))
+                        runCatching { context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("address", wallet.evmAddress)) }
+                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("wallet_pill")
             ) {
                 Text(
-                    text = wallet?.nickname ?: "No wallet",
+                    text = "${wallet.nickname} · ${middleEllipsis(wallet.evmAddress, 6, 4)}",
                     style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = wallet?.evmAddress?.let { middleEllipsis(it, 6, 4) } ?: "Create in Wallet",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = MiuixTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(Modifier.width(6.dp))
         }
         IconButton(
             onClick = {

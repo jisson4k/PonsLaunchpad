@@ -76,7 +76,8 @@ class E2EProfitableTradeForkTest {
         // Fund the test owner on the local anvil fork (no real funds involved).
         anvilSetBalance(rpcUrl, owner, "0x21e19e0c9bab2400000") // 10,000 ETH
         val executor = deployExecutor(rpc, chain, rpcUrl, key, owner, bytecode, ChainRegistry.allowlistedTargetsForChain("base"))
-        assertNotNull("executor deploy failed", executor)
+        println("E2E DEPLOY RESULT executor=$executor bytecodeBytes=${bytecode.length}")
+        assertNotNull("executor deploy failed (see deploy result above)", executor)
 
         // 1. Skew the 0.30% WETH/USDC pool: sell 1500 WETH into it from the owner account.
         val skewAmount = BigInteger("1500").multiply(BigInteger.TEN.pow(18))
@@ -227,10 +228,12 @@ class E2EProfitableTradeForkTest {
     private suspend fun deployExecutor(rpc: EvmRpcClient, chain: app.flash.data.ChainSpec, rpcUrl: String, key: String, from: String, bytecode: String, targets: List<String>): String? {
         val initCode = FlashAbi.executorConstructorCalldata(bytecode, targets)
         val tx = rpc.sendSignedDeployment(chain, rpcUrl, key, from, initCode)
+        println("E2E DEPLOY send result: $tx")
         assertTrue("deploy send failed: $tx", tx is EvmTxResult.Sent)
         val rc = pollReceipt(rpc, rpcUrl, (tx as EvmTxResult.Sent).txHash, 60_000L)
+        println("E2E DEPLOY receipt: $rc")
         assertNotNull("deploy not mined", rc)
-        assertTrue("deploy reverted", rc!!.statusOk)
+        assertTrue("deploy reverted (receipt=$rc)", rc!!.statusOk)
         return rc.contractAddress
     }
 

@@ -60,6 +60,7 @@ class SoakScanTest {
             }
             cycles++
             greens += deals.count { it.isGreen }
+            deals.filter { it.isGreen }.forEach { d -> println("SOAK GREEN id=${d.id} chain=${d.chainName} pair=${d.pairLabel} size=${d.best.sizeUsd} route=${d.best.routeLabel} legs=${d.best.legSourceIds} net=${d.best.netProfitUsd} netBps=${d.best.netBps}") }
             val done = System.currentTimeMillis()
             completionTimes += done
             durations += done - t0
