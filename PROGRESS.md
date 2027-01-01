@@ -27,3 +27,12 @@ State: IN PROGRESS (WIP commit from continuation chat; code fixes applied, CI pr
 
 ## Exact next command
 git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diagnostics [skip ci]" && git push origin HEAD:pons-flash
+
+## Round 9 continuation (this chat, 2027-01-01)
+- Workspace: installed JDK 21 (Temurin 21.0.7), Android cmdline-tools + platform 37.0 + build-tools 35.0.0, Foundry 1.6.0-nightly. No sudo.
+- Verified local: `cd contracts && forge build && forge test --no-match-test Fork` PASS (9 passed). `./gradlew testDebugUnitTest` PASS after compile fix. `compileDebugUnitTestKotlin` PASS.
+- P0 fix: 59c74ea did not compile. Fixed `FlashExecutionEngine.verifyGreen()` (`getCode()` returns Result<String>; code used `runCatching{...}.getOrNull().orEmpty()` causing type error). Compiled and unit tests pass locally.
+- P1 diagnostics: E2E/Speed proof tests now print verified/candidate/skipReason/block for each top deal so CI shows the real arb revert cause.
+- P1 CI reliability: pinned anvil forks to `cast block-number` (`--fork-block-number`) and added `--auto-impersonate --compute-units-per-second 0` for forced-profit and speed jobs; e2e base fork also pinned.
+- P1 skew: arb forced-profit skew 800 -> 350 WETH; SpeedProofTest skew now env-configurable (default arb 350, eth 600, base 1200) to target 0.3-1% net/size.
+- Next: push [proof], read CI run, fix the real arb revert from diagnostics, then P3/P4/P5/P6, then [release].

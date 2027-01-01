@@ -338,7 +338,7 @@ class FlashExecutionEngine(
             return VerifyResult(false, "No executor or wallet for verification", shortReason = "No executor", netUsd = net, calldata = calldata)
         }
         // P1.b diagnostics: confirm the executor actually has code on this chain.
-        val executorCode = runCatching { evmRpc.getCode(rpcUrl, executor) }.getOrNull().orEmpty()
+        val executorCode = evmRpc.getCode(rpcUrl, executor).getOrNull().orEmpty()
         val executorHasCode = executorCode.isNotBlank() && executorCode != "0x" && executorCode.length > 4
         if (!executorHasCode) {
             return VerifyResult(false, "Executor has no code at $executor (not deployed on this chain)", shortReason = "No executor code", netUsd = net, calldata = calldata)

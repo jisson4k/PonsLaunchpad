@@ -101,7 +101,11 @@ jobs:
         run: |
           nohup python3 ci/rpc_proxy.py 8544 > rpc-proxy.log 2>&1 &
           sleep 2
-          nohup anvil --fork-url http://127.0.0.1:8544/base --chain-id 8453 --host 127.0.0.1 --port 8545 > anvil.log 2>&1 &
+          PIN_BLOCK=$(cast block-number --rpc-url http://127.0.0.1:8544/base 2>/dev/null || true)
+          echo "PIN_BLOCK=$PIN_BLOCK"
+          ANVIL_ARGS=(--fork-url http://127.0.0.1:8544/base --chain-id 8453 --host 127.0.0.1 --port 8545 --auto-impersonate --compute-units-per-second 0)
+          if [ -n "$PIN_BLOCK" ]; then ANVIL_ARGS+=(--fork-block-number "$PIN_BLOCK"); fi
+          nohup anvil "${ANVIL_ARGS[@]}" > anvil.log 2>&1 &
           for i in $(seq 1 60); do
             if cast block-number --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1; then echo "anvil ready at block $(cast block-number --rpc-url http://127.0.0.1:8545)"; break; fi
             sleep 2
@@ -159,7 +163,7 @@ jobs:
           - chain: arb
             chain_id: 42161
             proxy: arb
-            skew: '800'
+            skew: '350'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -188,7 +192,11 @@ jobs:
         run: |
           nohup python3 ci/rpc_proxy.py 8544 > rpc-proxy.log 2>&1 &
           sleep 2
-          nohup anvil --fork-url http://127.0.0.1:8544/${{ matrix.proxy }} --chain-id ${{ matrix.chain_id }} --host 127.0.0.1 --port 8547 > anvil-profit.log 2>&1 &
+          PIN_BLOCK=$(cast block-number --rpc-url http://127.0.0.1:8544/${{ matrix.proxy }} 2>/dev/null || true)
+          echo "PIN_BLOCK=$PIN_BLOCK"
+          ANVIL_ARGS=(--fork-url http://127.0.0.1:8544/${{ matrix.proxy }} --chain-id ${{ matrix.chain_id }} --host 127.0.0.1 --port 8547 --auto-impersonate --compute-units-per-second 0)
+          if [ -n "$PIN_BLOCK" ]; then ANVIL_ARGS+=(--fork-block-number "$PIN_BLOCK"); fi
+          nohup anvil "${ANVIL_ARGS[@]}" > anvil-profit.log 2>&1 &
           for i in $(seq 1 60); do
             if cast block-number --rpc-url http://127.0.0.1:8547 >/dev/null 2>&1; then echo "anvil ready"; break; fi
             sleep 2
@@ -457,7 +465,11 @@ jobs:
         run: |
           nohup python3 ci/rpc_proxy.py 8544 > rpc-proxy.log 2>&1 &
           sleep 2
-          nohup anvil --fork-url http://127.0.0.1:8544/${{ matrix.proxy }} --chain-id ${{ matrix.chain_id }} --host 127.0.0.1 --port 8548 > anvil-speed.log 2>&1 &
+          PIN_BLOCK=$(cast block-number --rpc-url http://127.0.0.1:8544/${{ matrix.proxy }} 2>/dev/null || true)
+          echo "PIN_BLOCK=$PIN_BLOCK"
+          ANVIL_ARGS=(--fork-url http://127.0.0.1:8544/${{ matrix.proxy }} --chain-id ${{ matrix.chain_id }} --host 127.0.0.1 --port 8548 --auto-impersonate --compute-units-per-second 0)
+          if [ -n "$PIN_BLOCK" ]; then ANVIL_ARGS+=(--fork-block-number "$PIN_BLOCK"); fi
+          nohup anvil "${ANVIL_ARGS[@]}" > anvil-speed.log 2>&1 &
           for i in $(seq 1 60); do
             if cast block-number --rpc-url http://127.0.0.1:8548 >/dev/null 2>&1; then echo "anvil ready"; break; fi
             sleep 2

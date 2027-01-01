@@ -74,7 +74,9 @@ class SpeedProofTest {
         assertNotNull("deploy not mined", depRc)
         assertTrue("deploy reverted", depRc!!.statusOk)
         val executor = depRc.contractAddress!!
-        val skewAmount = BigInteger("1500").multiply(BigInteger.TEN.pow(18))
+        val skewWeth = System.getenv("SPEED_SKEW_WETH")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: when (chainId) { "arb" -> "350"; "eth" -> "600"; else -> "1200" }
+        val skewAmount = BigInteger(skewWeth).multiply(BigInteger.TEN.pow(18))
         wrapEth(rpc, chain, rpcUrl, key, owner, weth, skewAmount)
         val approve = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approve, BigInteger.ZERO, 200_000L)
@@ -86,16 +88,26 @@ class SpeedProofTest {
             walletAddress = owner, executorByChain = mapOf(chainId to executor), allowAggregators = false
         )
         var deal: app.flash.scanner.Deal? = null
+        val speedDiag = StringBuilder()
         for (i in 0 until 6) {
             // Fresh scanner each attempt keeps the first job (wrapped native / USDC) under test.
             val scanner = FlashScanner()
-            val deals = runCatching { scanner.scan(request).toList() }.getOrDefault(emptyList())
-            deal = deals.filter { it.isGreen }.maxByOrNull { it.best.netProfitUsd }
+            val deals = runCatching { scanner.scan(request).toList() }.getOrElse { err ->
+                speedDiag.appendLine("cycle ${i + 1} crashed: ${err.message}")
+                emptyList()
+            }
+            val greens = deals.filter { it.isGreen }
+            speedDiag.appendLine("cycle ${i + 1}: deals=${deals.size} greens=${greens.size} " +
+                deals.sortedByDescending { it.best.netProfitUsd }.take(6).joinToString("; ") {
+                    val o = it.best
+                    "${it.id} net=${"%.4f".format(Locale.US, o.netProfitUsd)} verified=${o.verified} cand=${o.candidate} via ${o.routeLabel} skip=${o.skipReason.take(140)} block=${o.verifiedBlock}"
+                })
+            deal = greens.maxByOrNull { it.best.netProfitUsd }
             if (deal != null) break
             delay(300L)
         }
         val green = deal?.best
-        assertNotNull("scanner found no verified green on the skewed ${chain.name} fork", green)
+        assertNotNull("scanner found no verified green on the skewed ${chain.name} fork\n$speedDiag", green)
         val prices = runCatching { PriceService().fetchNativePricesUsd() }.getOrDefault(emptyMap())
         val ethUsd = prices[chainId] ?: prices["eth"] ?: 0.0
         assertTrue("no live ETH price for gas USD", ethUsd > 0.0)

@@ -129,7 +129,8 @@ class E2EProfitableTradeForkTest {
             val greens = deals.filter { it.isGreen }
             diagnostics.appendLine("cycle $cycle: deals=${deals.size} greens=${greens.size} " +
                 deals.sortedByDescending { it.best.netProfitUsd }.take(6).joinToString("; ") {
-                    "${it.id} net=${"%.4f".format(Locale.US, it.best.netProfitUsd)} via ${it.best.routeLabel} srcs=${it.best.legSourceIds}"
+                    val o = it.best
+                    "${it.id} net=${"%.4f".format(Locale.US, o.netProfitUsd)} verified=${o.verified} cand=${o.candidate} via ${o.routeLabel} srcs=${o.legSourceIds} skip=${o.skipReason.take(140)} block=${o.verifiedBlock}"
                 })
             // A pure Uniswap round trip is fork-reproducible (no live aggregator quote).
             val pureUni = greens.firstOrNull { d -> d.best.legSourceIds.all { it == "uni" } }
