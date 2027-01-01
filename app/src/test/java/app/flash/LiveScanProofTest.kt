@@ -61,7 +61,7 @@ class LiveScanProofTest {
     @Test
     fun liveScanProof() = runBlocking {
         assumeTrue("Set LIVE_SCAN=1 to run the live scan proof", System.getenv("LIVE_SCAN") == "1")
-        val seconds = System.getenv("LIVE_SCAN_SECONDS")?.toLongOrNull()?.coerceIn(10L, 4000L) ?: 600L
+        val seconds = System.getenv("LIVE_SCAN_SECONDS")?.toLongOrNull()?.coerceIn(10L, 10800L) ?: 600L
         val stopGreens = System.getenv("LIVE_SCAN_STOP_GREENS")?.toIntOrNull()?.coerceAtLeast(1) ?: 10
         val rawOut = System.getenv("LIVE_SCAN_OUT") ?: "build/scan-proof"
         val outDir = (if (File(rawOut).isAbsolute) File(rawOut) else File(repoRoot(), rawOut)).apply { mkdirs() }

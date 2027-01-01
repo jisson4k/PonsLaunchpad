@@ -37,26 +37,8 @@ jobs:
       - name: Forge build
         working-directory: contracts
         run: forge build
-      - name: Pin recent fork blocks
-        run: |
-          pin() {
-            local rpc_var="$1" block_var="$2"
-            local url="${!rpc_var}"
-            local n
-            n=$(cast block-number --rpc-url "$url" 2>/dev/null || true)
-            if [ -n "$n" ]; then
-              local blk=$((n - 10))
-              if [ "$blk" -lt 1 ]; then blk=1; fi
-              echo "$block_var=$blk" >> "$GITHUB_ENV"
-              echo "$rpc_var -> block $blk"
-            else
-              echo "::warning::Could not read block number from $rpc_var; fork will use the latest block"
-            fi
-          }
-          pin ETH_RPC_URL ETH_FORK_BLOCK
-          pin BASE_RPC_URL BASE_FORK_BLOCK
-          pin ARB_RPC_URL ARB_FORK_BLOCK
-          pin RH_RPC_URL RH_FORK_BLOCK
+      # Fork tests use the latest block on the public RPCs. Pinned older blocks on the free
+      # publicnode endpoints return HTTP 403 "Archive requests require a personal token".
       - name: Forge fork tests + gas report
         working-directory: contracts
         shell: bash
