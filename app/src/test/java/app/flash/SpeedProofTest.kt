@@ -80,14 +80,15 @@ class SpeedProofTest {
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approve, BigInteger.ZERO, 200_000L)
         // Initial skew and a real scanner green (verified with eth_call on the fork).
         sendAndWait(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, skewFee, owner, skewAmount, BigInteger.ZERO), BigInteger.ZERO, 2_000_000L)
-        val scanner = FlashScanner()
         val request = ScanRequest(
             enabledChainIds = setOf(chainId), strategies = setOf(FlashStrategy.ARBITRAGE), rpcUrls = mapOf(chainId to rpcUrl),
-            slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS, cycleDeadlineMs = if (chainId == "arb") 90_000L else 45_000L,
+            slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS, cycleDeadlineMs = if (chainId == "arb") 180_000L else 45_000L,
             walletAddress = owner, executorByChain = mapOf(chainId to executor), allowAggregators = false
         )
         var deal: app.flash.scanner.Deal? = null
         for (i in 0 until 6) {
+            // Fresh scanner each attempt keeps the first job (wrapped native / USDC) under test.
+            val scanner = FlashScanner()
             val deals = runCatching { scanner.scan(request).toList() }.getOrDefault(emptyList())
             deal = deals.filter { it.isGreen }.maxByOrNull { it.best.netProfitUsd }
             if (deal != null) break

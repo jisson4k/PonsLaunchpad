@@ -68,15 +68,15 @@ MAX_CACHE = 200000
 HOST_INTERVAL = {
     "arb1.arbitrum.io": 0.12,
     "arbitrum.meowrpc.com": 0.3,
-    "arb-mainnet.public.blastapi.io": 0.25,
-    "base-mainnet.public.blastapi.io": 0.2,
-    "base.rpc.thirdweb.com": 0.25,
-    "mainnet.base.org": 0.2,
-    "rpc.flashbots.net": 0.15,
-    "eth.drpc.org": 0.3,
-    "eth.merkle.io": 0.6,
+    "arb-mainnet.public.blastapi.io": 0.2,
+    "base-mainnet.public.blastapi.io": 0.08,
+    "base.rpc.thirdweb.com": 0.08,
+    "mainnet.base.org": 0.08,
+    "rpc.flashbots.net": 0.06,
+    "eth.drpc.org": 0.12,
+    "eth.merkle.io": 0.3,
 }
-DEFAULT_INTERVAL = 0.08
+DEFAULT_INTERVAL = 0.05
 
 cache = {}
 cache_lock = threading.Lock()

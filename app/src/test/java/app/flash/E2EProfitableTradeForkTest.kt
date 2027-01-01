@@ -70,7 +70,7 @@ class E2EProfitableTradeForkTest {
         val skewPoolFee = skewPoolFeeFor(chainId)
         val chain = ChainRegistry.chainById(chainId)
         // Fork RPCs load state lazily through a public endpoint; give the scan more room on forks.
-        val forkDeadlineMs = if (chainId == "arb") 90_000L else 30_000L
+        val forkDeadlineMs = if (chainId == "arb") 180_000L else 30_000L
         val weth = ChainRegistry.tokensForChain(chainId).first { it.symbol == "WETH" }.address
         val usdc = ChainRegistry.tokensForChain(chainId).first { it.symbol == "USDC" }.address
         // Uniswap SwapRouter02 is the verified router in the registry for eth/base/arb.
@@ -102,8 +102,9 @@ class E2EProfitableTradeForkTest {
         assertNotNull("skew swap not mined", skewTx)
         assertTrue("skew swap reverted: $skewHash", skewTx!!.statusOk)
 
-        // 2. Real scanner against the fork.
-        val scanner = FlashScanner()
+        // 2. Real scanner against the fork. A fresh scanner per attempt restarts the fair job
+        // rotation at the first pair (wrapped native / USDC), so the skewed WETH/USDC pool is
+        // always the job under test while the fork RPC warms its state cache.
         val request = ScanRequest(
             enabledChainIds = setOf(chainId),
             strategies = setOf(FlashStrategy.ARBITRAGE),
@@ -120,6 +121,7 @@ class E2EProfitableTradeForkTest {
         var chosenOpp: app.flash.scanner.ScanOpportunity? = null
         val diagnostics = StringBuilder()
         for (cycle in 1..8) {
+            val scanner = FlashScanner()
             val deals = runCatching { scanner.scan(request).toList() }.getOrElse { err ->
                 diagnostics.appendLine("cycle $cycle crashed: ${err.message}")
                 emptyList()
