@@ -14,12 +14,15 @@ Usage: rpc_proxy.py PORT
 Chains are selected by URL path: /eth, /base, /arb.
 """
 import json
+import os
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DEBUG = bool(os.environ.get("RPC_PROXY_DEBUG"))
 
 UPSTREAMS = {
     "eth": [
@@ -37,6 +40,8 @@ UPSTREAMS = {
     ],
     "arb": [
         "https://arb1.arbitrum.io/rpc",
+        "https://arbitrum.meowrpc.com",
+        "https://arb-mainnet.public.blastapi.io",
         "https://arbitrum-one-rpc.publicnode.com",
         "https://arbitrum.drpc.org",
     ],
@@ -59,10 +64,40 @@ PROVIDER_ERROR_MARKERS = (
 TIMEOUT = 12
 MAX_CACHE = 200000
 
+# Minimum seconds between requests to each host (keeps free tiers inside their rate limits).
+HOST_INTERVAL = {
+    "arb1.arbitrum.io": 0.12,
+    "arbitrum.meowrpc.com": 0.3,
+    "arb-mainnet.public.blastapi.io": 0.25,
+    "base-mainnet.public.blastapi.io": 0.2,
+    "base.rpc.thirdweb.com": 0.25,
+    "mainnet.base.org": 0.2,
+    "rpc.flashbots.net": 0.15,
+    "eth.drpc.org": 0.3,
+    "eth.merkle.io": 0.6,
+}
+DEFAULT_INTERVAL = 0.08
+
 cache = {}
 cache_lock = threading.Lock()
 rr_index = {c: 0 for c in UPSTREAMS}
 rr_lock = threading.Lock()
+host_locks = {}
+host_last = {}
+host_locks_lock = threading.Lock()
+
+
+def _throttle(url):
+    host = url.split("/")[2]
+    interval = HOST_INTERVAL.get(host, DEFAULT_INTERVAL)
+    with host_locks_lock:
+        lock = host_locks.setdefault(host, threading.Lock())
+    with lock:
+        now = time.monotonic()
+        wait = host_last.get(host, 0.0) + interval - now
+        if wait > 0:
+            time.sleep(wait)
+        host_last[host] = time.monotonic()
 
 
 def is_provider_error(msg):
@@ -71,6 +106,7 @@ def is_provider_error(msg):
 
 
 def call_upstream(url, payload, timeout=TIMEOUT):
+    _throttle(url)
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         url, data=data,
@@ -114,24 +150,45 @@ def handle_single(chain, req):
             out["result"] = hit
             return out
     last_err = None
-    for url in ordered_upstreams(chain):
-        try:
-            resp = call_upstream(url, req)
-        except Exception as e:  # HTTPError, URLError, timeout, bad JSON
-            last_err = "transport: %s" % e
+    # Up to two passes over the upstream list; a short pause on rate-limit/transient errors
+    # gives the same upstream a second chance before the request fails.
+    for _pass in range(2):
+        for url in ordered_upstreams(chain):
+            for _try in range(3):
+                try:
+                    resp = call_upstream(url, req)
+                except Exception as e:  # HTTPError, URLError, timeout, bad JSON
+                    last_err = "transport: %s" % e
+                    if DEBUG:
+                        print("UPSTREAM FAIL %s %s: %s" % (url, method, last_err[:200]), file=sys.stderr, flush=True)
+                    time.sleep(0.4)
+                    continue
+                if not isinstance(resp, dict):
+                    last_err = "bad response type"
+                    if DEBUG:
+                        print("UPSTREAM BADTYPE %s %s" % (url, method), file=sys.stderr, flush=True)
+                    advance_upstream(chain, url)
+                    break
+                if "error" in resp:
+                    emsg = str(resp.get("error", ""))
+                    last_err = emsg
+                    providerish = is_provider_error(emsg) or resp["error"].get("code") in (-32001, -32005, 429, -32029, -32603, -32000)
+                    if DEBUG and providerish:
+                        print("UPSTREAM ERROR %s %s: %s" % (url, method, emsg[:200]), file=sys.stderr, flush=True)
+                    if providerish:
+                        time.sleep(0.3)
+                        continue
+                    return resp
+                if "result" in resp:
+                    if key is not None:
+                        with cache_lock:
+                            if len(cache) >= MAX_CACHE:
+                                cache.clear()
+                            cache[key] = resp["result"]
+                    return resp
+                return resp
             advance_upstream(chain, url)
-            continue
-        if not isinstance(resp, dict):
-            last_err = "bad response type"
-            advance_upstream(chain, url)
-            continue
-        if "error" in resp:
-            emsg = str(resp.get("error", ""))
-            last_err = emsg
-            if is_provider_error(emsg) or resp["error"].get("code") in (-32001, -32005, 429, -32029, -32603, -32000):
-                advance_upstream(chain, url)
-                continue
-            return resp
+        time.sleep(0.4)
         if "result" in resp:
             if key is not None:
                 with cache_lock:
@@ -141,6 +198,8 @@ def handle_single(chain, req):
             return resp
         return resp
     # all upstreams failed: return a JSON-RPC error envelope with the last provider message
+    if DEBUG:
+        print("ALL FAIL %s %s: %s" % (chain, method, (last_err or "")[:300]), file=sys.stderr, flush=True)
     return {"jsonrpc": "2.0", "id": req.get("id"),
             "error": {"code": -32000, "message": "rpc_proxy: all upstreams failed: %s" % (last_err or "unknown")}}
 

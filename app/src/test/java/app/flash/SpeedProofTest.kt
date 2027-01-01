@@ -63,6 +63,8 @@ class SpeedProofTest {
         val weth = ChainRegistry.tokensForChain(chainId).first { it.symbol == "WETH" }.address
         val usdc = ChainRegistry.tokensForChain(chainId).first { it.symbol == "USDC" }.address
         val router = ChainRegistry.routersForChain(chainId).last()
+        // Liquid WETH/USDC fee tier: Arbitrum 0.05% (500), Ethereum/Base 0.30% (3000).
+        val skewFee = if (chainId == "arb") 500 else 3000
 
         anvilSetBalance(rpcUrl, owner, "0x21e19e0c9bab2400000")
         val initCode = FlashAbi.executorConstructorCalldata(bytecode, ChainRegistry.allowlistedTargetsForChain(chainId))
@@ -77,11 +79,11 @@ class SpeedProofTest {
         val approve = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approve, BigInteger.ZERO, 200_000L)
         // Initial skew and a real scanner green (verified with eth_call on the fork).
-        sendAndWait(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, 3000, owner, skewAmount, BigInteger.ZERO), BigInteger.ZERO, 3_000_000L)
+        sendAndWait(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, skewFee, owner, skewAmount, BigInteger.ZERO), BigInteger.ZERO, 2_000_000L)
         val scanner = FlashScanner()
         val request = ScanRequest(
             enabledChainIds = setOf(chainId), strategies = setOf(FlashStrategy.ARBITRAGE), rpcUrls = mapOf(chainId to rpcUrl),
-            slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS, cycleDeadlineMs = 30_000L,
+            slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS, cycleDeadlineMs = if (chainId == "arb") 90_000L else 45_000L,
             walletAddress = owner, executorByChain = mapOf(chainId to executor), allowAggregators = false
         )
         var deal: app.flash.scanner.Deal? = null
@@ -102,7 +104,7 @@ class SpeedProofTest {
         for (i in 0 until runs) {
             // Re-skew a little before each run so the next pipeline run is green again.
             if (i > 0) {
-                sendAndWait(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, 3000, owner, BigInteger("100").multiply(BigInteger.TEN.pow(18)), BigInteger.ZERO), BigInteger.ZERO, 3_000_000L)
+                sendAndWait(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, skewFee, owner, BigInteger("100").multiply(BigInteger.TEN.pow(18)), BigInteger.ZERO), BigInteger.ZERO, 2_000_000L)
             }
             val ctx = ExecutionContext(
                 walletAddress = owner, privateKeyHex = key, executorAddress = executor, chain = chain,

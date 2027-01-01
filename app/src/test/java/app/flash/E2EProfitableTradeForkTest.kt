@@ -55,7 +55,9 @@ import java.util.Locale
 @Config(sdk = [34])
 class E2EProfitableTradeForkTest {
 
-    private val skewPoolFee = 3000
+    // Fee tier of the liquid WETH/USDC pool used to force the green: Arbitrum uses 0.05% (500),
+    // Ethereum and Base use 0.30% (3000).
+    private fun skewPoolFeeFor(chainId: String): Int = if (chainId == "arb") 500 else 3000
 
     @Test
     fun scannerFindsGreenAndPipelineLandsProfitOnBaseFork() = runBlocking {
@@ -65,7 +67,10 @@ class E2EProfitableTradeForkTest {
             ?: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
         // W6.1: forced-green profit proof on Ethereum, Base and Arbitrum (E2E_CHAIN=eth|base|arb).
         val chainId = System.getenv("E2E_CHAIN")?.trim()?.takeIf { it.isNotEmpty() } ?: "base"
+        val skewPoolFee = skewPoolFeeFor(chainId)
         val chain = ChainRegistry.chainById(chainId)
+        // Fork RPCs load state lazily through a public endpoint; give the scan more room on forks.
+        val forkDeadlineMs = if (chainId == "arb") 90_000L else 30_000L
         val weth = ChainRegistry.tokensForChain(chainId).first { it.symbol == "WETH" }.address
         val usdc = ChainRegistry.tokensForChain(chainId).first { it.symbol == "USDC" }.address
         // Uniswap SwapRouter02 is the verified router in the registry for eth/base/arb.
@@ -89,7 +94,10 @@ class E2EProfitableTradeForkTest {
         val approveData = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approveData, BigInteger.ZERO, 200_000L)
         val skewData = UniswapV3.exactInputSingleData(weth, usdc, skewPoolFee, owner, skewAmount, BigInteger.ZERO)
-        val skewHash = sendTx(rpc, chain, rpcUrl, key, owner, router, skewData, BigInteger.ZERO, 3_000_000L)
+        // 2,000,000 explicit -> 2,500,000 tx gas after the client's 1.25x headroom. Anvil 1.x
+        // on an Arbitrum fork stalls on swaps with tx gas limit 3,750,000 (3M * 1.25); 2.5M
+        // covers the ~2.25M estimate and mines normally.
+        val skewHash = sendTx(rpc, chain, rpcUrl, key, owner, router, skewData, BigInteger.ZERO, 2_000_000L)
         val skewTx = pollReceipt(rpc, rpcUrl, skewHash, 60_000L)
         assertNotNull("skew swap not mined", skewTx)
         assertTrue("skew swap reverted: $skewHash", skewTx!!.statusOk)
@@ -101,7 +109,7 @@ class E2EProfitableTradeForkTest {
             strategies = setOf(FlashStrategy.ARBITRAGE),
             rpcUrls = mapOf(chainId to rpcUrl),
             slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS,
-            cycleDeadlineMs = 30_000L,
+            cycleDeadlineMs = forkDeadlineMs,
             // W1.1: the scanner verifies the green with eth_call of the exact executor tx on the fork.
             walletAddress = owner,
             executorByChain = mapOf(chainId to executor!!),

@@ -76,14 +76,14 @@ class AutoFlashForkTest {
         wrapEth(rpc, chain, rpcUrl, key, owner, weth, skewAmount)
         val approveData = "0x095ea7b3" + TradeAbi.wordAddr(router) + TradeAbi.word(BigInteger.valueOf(2).pow(256).subtract(BigInteger.ONE))
         sendAndWait(rpc, chain, rpcUrl, key, owner, weth, approveData, BigInteger.ZERO, 200_000L)
-        val skewHash = sendTx(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, 3000, owner, skewAmount, BigInteger.ZERO), BigInteger.ZERO, 3_000_000L)
+        val skewHash = sendTx(rpc, chain, rpcUrl, key, owner, router, UniswapV3.exactInputSingleData(weth, usdc, 3000, owner, skewAmount, BigInteger.ZERO), BigInteger.ZERO, 2_000_000L)
         val skewTx = pollReceipt(rpc, rpcUrl, skewHash, 60_000L)
         assertTrue("skew reverted", skewTx != null && skewTx.statusOk)
 
         val scanner = FlashScanner()
         val request = ScanRequest(
             enabledChainIds = setOf("base"), strategies = setOf(FlashStrategy.ARBITRAGE), rpcUrls = mapOf("base" to rpcUrl),
-            slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS, cycleDeadlineMs = 30_000L,
+            slippageBps = FlashSettings.AUTO_SLIPPAGE_BPS, cycleDeadlineMs = 45_000L,
             walletAddress = owner, executorByChain = mapOf("base" to executor!!), allowAggregators = false
         )
         var deal: Deal? = null
