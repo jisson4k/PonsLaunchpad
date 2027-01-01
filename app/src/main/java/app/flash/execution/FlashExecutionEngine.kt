@@ -337,6 +337,12 @@ class FlashExecutionEngine(
         if (executor.isBlank() || !EvmCrypto.isValidAddress(executor) || from.isBlank() || !EvmCrypto.isValidAddress(from)) {
             return VerifyResult(false, "No executor or wallet for verification", shortReason = "No executor", netUsd = net, calldata = calldata)
         }
+        // P1.b diagnostics: confirm the executor actually has code on this chain.
+        val executorCode = runCatching { evmRpc.getCode(rpcUrl, executor) }.getOrNull().orEmpty()
+        val executorHasCode = executorCode.isNotBlank() && executorCode != "0x" && executorCode.length > 4
+        if (!executorHasCode) {
+            return VerifyResult(false, "Executor has no code at $executor (not deployed on this chain)", shortReason = "No executor code", netUsd = net, calldata = calldata)
+        }
         val block = evmRpc.getBlockNumber(rpcUrl).getOrDefault(0L)
         val simStart = clock()
         val call = evmRpc.ethCall(rpcUrl, executor, calldata, from = from, gasLimit = 8_000_000L, stateOverride = stateOverride)
@@ -348,7 +354,10 @@ class FlashExecutionEngine(
                 build.quoteMs, build.buildMs, verifyMs, build.finalOutHuman
             )
         } else {
-            val reason = if (call.isFailure) (call.exceptionOrNull()?.message?.take(160) ?: "eth_call reverted") else "Fresh net $netStr <= \$0"
+            val reason = if (call.isFailure) {
+            val revert = call.exceptionOrNull()?.message?.take(200) ?: "eth_call reverted"
+            "eth_call reverted at block $block (minProfit=$minProfitRaw): $revert"
+        } else "Fresh net $netStr <= \$0"
             VerifyResult(
                 false, reason, block, net, if (net.isFinite() && net <= 0.0) short else "Simulation reverted", calldata,
                 EvmCrypto.keccak256Hex(EvmCrypto.hexToBytes(calldata.removePrefix("0x"))),

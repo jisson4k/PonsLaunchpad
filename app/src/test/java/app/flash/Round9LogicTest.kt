@@ -116,6 +116,20 @@ class Round9LogicTest {
     }
 
     @Test
+    fun netCapGuardsBadQuotesButDoesNotDropDeals() {
+        // Under the 2% cap: not a sanity failure (normal green path possible).
+        org.junit.Assert.assertNull(ExecutionMath.sanityFailure(10.0, 12.0, 1000.0, 6, 18, 6, 18, true))
+        // Over the 2% cap: still reported as a sanity reason (guard), but the scanner keeps the
+        // row as a candidate that needs proof instead of dropping it (P1.a).
+        val reason = ExecutionMath.sanityFailure(25.0, 30.0, 1000.0, 6, 18, 6, 18, true)
+        org.junit.Assert.assertNotNull(reason)
+        org.junit.Assert.assertTrue(reason!!.contains("exceeds"))
+        // Hard gates (decimals mismatch, token mismatch, net>gross) are still real drops.
+        org.junit.Assert.assertTrue(ExecutionMath.sanityFailure(0.4, 0.5, 1000.0, 18, 18, 6, 18, true)!!.contains("decimals mismatch for tokenIn"))
+        org.junit.Assert.assertTrue(ExecutionMath.sanityFailure(0.4, 0.5, 1000.0, 6, 18, 6, 18, false)!!.contains("quote token mismatch"))
+    }
+
+    @Test
     fun fullBalanceStaysUniswapOnlyAndDustIsReal() {
         assertTrue(ExecutionMath.supportsFullBalance("uni"))
         assertFalse(ExecutionMath.supportsFullBalance("paraswap"))

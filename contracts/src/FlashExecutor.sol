@@ -309,6 +309,13 @@ contract FlashExecutor {
     }
 
     function _safeApprove(address token, address spender, uint256 amount) internal {
+        // Force-approve pattern (SafeERC20.forceApprove): USDT-style tokens revert when the
+        // current allowance is non-zero and the new amount is non-zero, so reset to 0 first.
+        uint256 current = IERC20(token).allowance(address(this), spender);
+        if (current != 0 && amount != 0 && current != amount) {
+            (bool ok0, bytes memory data0) = token.call(abi.encodeWithSelector(IERC20.approve.selector, spender, 0));
+            if (!ok0 || (data0.length > 0 && !abi.decode(data0, (bool)))) revert TransferFailed();
+        }
         (bool ok, bytes memory data) = token.call(abi.encodeWithSelector(IERC20.approve.selector, spender, amount));
         if (!ok || (data.length > 0 && !abi.decode(data, (bool)))) revert TransferFailed();
     }

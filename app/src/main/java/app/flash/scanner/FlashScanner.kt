@@ -642,7 +642,11 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                         registryOutDecimals = tokenB.decimals.takeIf { it > 0 },
                         quoteTokensMatch = true
                     )
-                    if (gate != null) {
+                    // P1.a: the 2%-of-size cap guards against bad quotes, but it must NOT delete a
+                    // deal. Above the cap the row stays as a candidate that needs proof; if the
+                    // exact executor calldata passes eth_call at the latest block it is a real green.
+                    val capOnly = gate != null && gate.contains("exceeds")
+                    if (gate != null && !capOnly) {
                         dropped["${chain.id}_${tokenA.symbol}_${tokenB.symbol}_${buy.first}_$sellSrc"] =
                             "${chain.name} ${tokenA.symbol}/${tokenB.symbol} ${ScanSizes.format(size.sizeUsd)}: dropped ($gate)"
                         return@async null
@@ -689,7 +693,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                         dustLossUsd = dustUsd,
                         slippageBps = slippageBps,
                         legSourceIds = listOf(buy.first, sellSrc),
-                        fullBalanceLegs = listOf(false, fullBalance)
+                        fullBalanceLegs = listOf(false, fullBalance),
+                        verified = !capOnly,
+                        candidate = capOnly,
+                        skipReason = if (capOnly) (gate ?: "") else "",
+                        verifiedBlock = 0L,
+                        verifiedAtMs = 0L
                     )
                 }
             }.awaitAll().filterNotNull()
@@ -825,7 +834,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             registryInDecimals = a.decimals, registryOutDecimals = a.decimals,
             quoteTokensMatch = true
         )
-        if (gate != null) {
+        val capOnly = gate != null && gate.contains("exceeds")
+        if (gate != null && !capOnly) {
             dropped["${chain.id}_LOOP_${a.symbol}_${b.symbol}_${c.symbol}_${size.sizeUsd.toInt()}"] =
                 "${chain.name} ${a.symbol}/${b.symbol}/${c.symbol} ${ScanSizes.format(size.sizeUsd)}: dropped ($gate)"
             return null
@@ -873,7 +883,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             dustLossUsd = dustUsd,
             slippageBps = slippageBps,
             legSourceIds = srcNames,
-            fullBalanceLegs = listOf(false, full2, full3)
+            fullBalanceLegs = listOf(false, full2, full3),
+            verified = !capOnly,
+            candidate = capOnly,
+            skipReason = if (capOnly) (gate ?: "") else "",
+            verifiedBlock = 0L,
+            verifiedAtMs = 0L
         )
     }
 
