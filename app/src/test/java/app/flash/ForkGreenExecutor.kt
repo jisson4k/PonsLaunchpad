@@ -123,7 +123,7 @@ object ForkGreenExecutor {
             val calldata = built.second
             val tBuild = System.currentTimeMillis()
             // eth_call on the fork (exact tx, before send).
-            val call = rpc.ethCall(forkUrl, executor, calldata, from = owner, gasLimit = 25_000_000L)
+            val call = rpc.ethCall(forkUrl, executor, calldata, from = owner, gasLimit = 8_000_000L)
             val tSim = System.currentTimeMillis()
             if (call.isFailure) {
                 return started.copy(

@@ -28,6 +28,8 @@ data class AggregatedSwapTx(
  * their build endpoints are not live-verified in this build, so they stay off (see ADDRESSES.md).
  * All calls share one OkHttp client with a 4 s call timeout.
  */
+class RateLimitedException(msg: String) : RuntimeException(msg)
+
 class DexAggregatorClient(
     private val apiKeys: (String) -> String? = { null },
     private val http: OkHttpClient = Http.shared
@@ -83,31 +85,46 @@ class DexAggregatorClient(
         recipientAddress: String,
         slippageBps: Int = 100
     ): Result<AggregatedSwapTx> = withContext(Dispatchers.IO) {
-        runCatching {
-            val data = JSONObject(routeDataJson)
-            val payload = JSONObject().apply {
-                put("routeSummary", data.getJSONObject("routeSummary"))
-                put("sender", senderAddress)
-                put("recipient", recipientAddress)
-                put("slippageTolerance", slippageBps)
+        // Retry on 429 with exponential backoff so a rate-limited build is never recorded as a
+        // permanent failure for a green deal.
+        var lastErr: Throwable? = null
+        for (attempt in 0 until 4) {
+            val res = runCatching {
+                val data = JSONObject(routeDataJson)
+                val payload = JSONObject().apply {
+                    put("routeSummary", data.getJSONObject("routeSummary"))
+                    put("sender", senderAddress)
+                    put("recipient", recipientAddress)
+                    put("slippageTolerance", slippageBps)
+                }
+                val url = "https://aggregator-api.kyberswap.com/${chain.kyberChainSlug}/api/v1/route/build"
+                val req = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .header("Accept", "application/json")
+                    .header("x-client-id", "flash-app")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        if (resp.code == 429) throw RateLimitedException("KyberSwap build HTTP 429" + (resp.header("Retry-After")?.let { " retry-after=$it" } ?: ""))
+                        error("KyberSwap build HTTP ${resp.code}" + (resp.header("Retry-After")?.let { " retry-after=$it" } ?: "") + ": ${body.take(140)}")
+                    }
+                    val d = JSONObject(body).getJSONObject("data")
+                    val router = d.getString("routerAddress")
+                    val dataHex = d.getString("data")
+                    val value = d.optString("transactionValue", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                    AggregatedSwapTx("Kyber", router, dataHex, value, router)
+                }
             }
-            val url = "https://aggregator-api.kyberswap.com/${chain.kyberChainSlug}/api/v1/route/build"
-            val req = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(jsonMedia))
-                .header("Accept", "application/json")
-                .header("x-client-id", "flash-app")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("KyberSwap build HTTP ${resp.code}" + (resp.header("Retry-After")?.let { " retry-after=$it" } ?: "") + ": ${body.take(140)}")
-                val d = JSONObject(body).getJSONObject("data")
-                val router = d.getString("routerAddress")
-                val dataHex = d.getString("data")
-                val value = d.optString("transactionValue", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
-                AggregatedSwapTx("Kyber", router, dataHex, value, router)
-            }
+            if (res.isSuccess) return@withContext res
+            lastErr = res.exceptionOrNull()
+            val msg = lastErr?.message.orEmpty()
+            if (msg.contains("429") || msg.contains("rate", ignoreCase = true) || lastErr is RateLimitedException) {
+                kotlinx.coroutines.delay(4_000L * (attempt + 1))
+            } else break
         }
+        Result.failure(lastErr ?: IllegalStateException("Kyber build failed"))
     }
 
     suspend fun fetchParaSwapQuote(
@@ -157,37 +174,52 @@ class DexAggregatorClient(
         userAddress: String,
         ignoreChecks: Boolean = true
     ): Result<AggregatedSwapTx> = withContext(Dispatchers.IO) {
-        runCatching {
-            val pr = JSONObject(priceRouteJson)
-            val destAmt = BigInteger(pr.getString("destAmount"))
-            val minDest = destAmt.multiply(BigInteger.valueOf((10_000 - slippageBps).coerceAtLeast(1).toLong()))
-                .divide(BigInteger.valueOf(10_000L))
-            val payload = JSONObject().apply {
-                put("srcToken", pr.getString("srcToken"))
-                put("destToken", pr.getString("destToken"))
-                put("srcAmount", pr.getString("srcAmount"))
-                put("destAmount", minDest.toString())
-                put("priceRoute", pr)
-                put("userAddress", userAddress)
-                put("partner", "flashapp")
+        // Retry on 429 with exponential backoff so a rate-limited build is never recorded as a
+        // permanent failure for a green deal.
+        var lastErr: Throwable? = null
+        for (attempt in 0 until 4) {
+            val res = runCatching {
+                val pr = JSONObject(priceRouteJson)
+                val destAmt = BigInteger(pr.getString("destAmount"))
+                val minDest = destAmt.multiply(BigInteger.valueOf((10_000 - slippageBps).coerceAtLeast(1).toLong()))
+                    .divide(BigInteger.valueOf(10_000L))
+                val payload = JSONObject().apply {
+                    put("srcToken", pr.getString("srcToken"))
+                    put("destToken", pr.getString("destToken"))
+                    put("srcAmount", pr.getString("srcAmount"))
+                    put("destAmount", minDest.toString())
+                    put("priceRoute", pr)
+                    put("userAddress", userAddress)
+                    put("partner", "flashapp")
+                }
+                val url = "https://api.paraswap.io/transactions/${chain.chainId}?ignoreChecks=$ignoreChecks"
+                val req = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Flash/1.3 (Android)")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        if (resp.code == 429) throw RateLimitedException("ParaSwap build HTTP 429" + (resp.header("Retry-After")?.let { " retry-after=$it" } ?: ""))
+                        error("ParaSwap build HTTP ${resp.code}" + (resp.header("Retry-After")?.let { " retry-after=$it" } ?: "") + ": ${body.take(140)}")
+                    }
+                    val tx = JSONObject(body)
+                    val to = tx.getString("to")
+                    val data = tx.getString("data")
+                    val value = tx.optString("value", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
+                    val spender = pr.optString("tokenTransferProxy", to).ifBlank { to }
+                    AggregatedSwapTx("ParaSwap", to, data, value, spender)
+                }
             }
-            val url = "https://api.paraswap.io/transactions/${chain.chainId}?ignoreChecks=$ignoreChecks"
-            val req = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(jsonMedia))
-                .header("Accept", "application/json")
-                .header("User-Agent", "Flash/1.3 (Android)")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("ParaSwap build HTTP ${resp.code}" + (resp.header("Retry-After")?.let { " retry-after=$it" } ?: "") + ": ${body.take(140)}")
-                val tx = JSONObject(body)
-                val to = tx.getString("to")
-                val data = tx.getString("data")
-                val value = tx.optString("value", "0").toBigIntegerOrNull() ?: BigInteger.ZERO
-                val spender = pr.optString("tokenTransferProxy", to).ifBlank { to }
-                AggregatedSwapTx("ParaSwap", to, data, value, spender)
-            }
+            if (res.isSuccess) return@withContext res
+            lastErr = res.exceptionOrNull()
+            val msg = lastErr?.message.orEmpty()
+            if (msg.contains("429") || msg.contains("rate", ignoreCase = true) || lastErr is RateLimitedException) {
+                kotlinx.coroutines.delay(4_000L * (attempt + 1))
+            } else break
         }
+        Result.failure(lastErr ?: IllegalStateException("ParaSwap build failed"))
     }
 }

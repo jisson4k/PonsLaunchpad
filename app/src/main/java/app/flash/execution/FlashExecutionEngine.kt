@@ -363,7 +363,7 @@ class FlashExecutionEngine(
         val gasUsd = ExecutionMath.gasUsd(320_000L, BigInteger.valueOf(1_000_000_000L), nativePriceUsd)
         val net = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenPrice, feeBps, gasUsd, build.dustLossUsd)
         val simStart = clock()
-        val call = evmRpc.ethCall(rpcUrl, executor, calldata, from = from, gasLimit = 25_000_000L, stateOverride = stateOverride)
+        val call = evmRpc.ethCall(rpcUrl, executor, calldata, from = from, gasLimit = 8_000_000L, stateOverride = stateOverride)
         val simMs = clock() - simStart
         return if (call.isSuccess) {
             SimResult(true, "ok", net, 320_000L, (calldata.length - 2) / 2, call.getOrDefault(""), calldata, net, build.quoteMs, build.buildMs, simMs, build.finalOutHuman)

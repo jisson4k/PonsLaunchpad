@@ -17,7 +17,11 @@ data class AutoFlashState(
     val dailyGasSpentUsd: Double = 0.0,
     val gasBalanceUsdByChain: Map<String, Double> = emptyMap(),
     val latestQuoteAtMsByDeal: Map<String, Long> = emptyMap(),
-    val latestNetUsdByDeal: Map<String, Double> = emptyMap()
+    val latestNetUsdByDeal: Map<String, Double> = emptyMap(),
+    /** Per-chain sent-vs-landed tracking: chain -> number of trades sent but not yet landed. */
+    val sentNotLandedByChain: Map<String, Int> = emptyMap(),
+    /** Per-chain pause flag: true when a trade failed to land and Auto Flash is paused on that chain. */
+    val pausedChains: Set<String> = emptySet()
 )
 
 /**
@@ -47,6 +51,7 @@ class AutoFlashController(private val clock: () -> Long = System::currentTimeMil
         shownStrategies: Set<FlashStrategy> = settings.strategyChip.strategies
     ): AutoDecision {
         val opp = deal.best
+        if (deal.chainId in state.pausedChains) return AutoDecision.Skip("paused")
         if (deal.chainId !in armedChains) return AutoDecision.Skip("no executor")
         if (!settings.autoFlashEnabled) return AutoDecision.Skip("off")
         if (opp.strategy !in shownStrategies) return AutoDecision.Skip("strategy hidden")
@@ -61,5 +66,25 @@ class AutoFlashController(private val clock: () -> Long = System::currentTimeMil
             return AutoDecision.Skip("newer quote")
         }
         return AutoDecision.Execute()
+    }
+
+    /** Mark a chain as paused (trade failed to land). */
+    fun pauseChain(state: AutoFlashState, chainId: String): AutoFlashState =
+        state.copy(pausedChains = state.pausedChains + chainId)
+
+    /** Unpause a chain (user resumed). */
+    fun resumeChain(state: AutoFlashState, chainId: String): AutoFlashState =
+        state.copy(pausedChains = state.pausedChains - chainId)
+
+    /** Increment sent-not-landed counter for a chain. */
+    fun markSent(state: AutoFlashState, chainId: String): AutoFlashState {
+        val cur = state.sentNotLandedByChain[chainId] ?: 0
+        return state.copy(sentNotLandedByChain = state.sentNotLandedByChain + (chainId to (cur + 1)))
+    }
+
+    /** Decrement sent-not-landed counter when trade lands. */
+    fun markLanded(state: AutoFlashState, chainId: String): AutoFlashState {
+        val cur = state.sentNotLandedByChain[chainId] ?: 0
+        return state.copy(sentNotLandedByChain = state.sentNotLandedByChain + (chainId to (cur - 1).coerceAtLeast(0)))
     }
 }

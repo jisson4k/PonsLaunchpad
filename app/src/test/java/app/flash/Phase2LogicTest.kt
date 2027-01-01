@@ -184,6 +184,39 @@ class Phase2LogicTest {
         assertTrue(cd.contains(TradeAbi.word(132L)))
     }
 
+    // ---------- Phase 2.1 gap closure: dust priced at real USD, not flat $1 ----------
+
+    @Test
+    fun phase21_dustPricedAtRealUsd_notFlatOne() {
+        // WETH intermediate ($3000): dust = 1.0 WETH * 10bps * $3000 = $3.00, NOT $0.001 (flat $1).
+        val wethDust = ExecutionMath.routeDustLossUsd(
+            quotedOutsHuman = listOf(1.0),
+            slippageBps = 10,
+            pricesUsd = listOf(3000.0),
+            fullBalanceNext = listOf(false)
+        )
+        assertEquals(1.0 * 0.001 * 3000.0, wethDust, 1e-9)
+        // USDC intermediate ($1): dust = 3000 USDC * 10bps * $1 = $3.00.
+        val usdcDust = ExecutionMath.routeDustLossUsd(
+            quotedOutsHuman = listOf(3000.0),
+            slippageBps = 10,
+            pricesUsd = listOf(1.0),
+            fullBalanceNext = listOf(false)
+        )
+        assertEquals(3000.0 * 0.001 * 1.0, usdcDust, 1e-9)
+        // Full-balance leg: $0 dust regardless of price.
+        val fullBalDust = ExecutionMath.routeDustLossUsd(
+            quotedOutsHuman = listOf(3000.0),
+            slippageBps = 10,
+            pricesUsd = listOf(3000.0),
+            fullBalanceNext = listOf(true)
+        )
+        assertEquals(0.0, fullBalDust, 1e-9)
+        // ParaSwap and Kyber do NOT support full balance -> real dust applies.
+        assertFalse(ExecutionMath.supportsFullBalance("paraswap"))
+        assertFalse(ExecutionMath.supportsFullBalance("kyber"))
+    }
+
     @Test
     fun goldenVector_supportsFullBalanceOnlyUni() {
         assertTrue(ExecutionMath.supportsFullBalance("uni"))

@@ -269,9 +269,14 @@ contract FlashExecutor {
             }
 
             // B6: approve max once per router/token, then reuse the allowance on later runs.
+            // USDT-safe: reset to 0 first if the current allowance is non-zero but insufficient,
+            // because USDT reverts on approve when allowance is already non-zero.
             if (s.approveToken != address(0) && s.approveSpender != address(0) && amount > 0) {
                 uint256 current = IERC20(s.approveToken).allowance(address(this), s.approveSpender);
                 if (current < amount) {
+                    if (current > 0) {
+                        _safeApprove(s.approveToken, s.approveSpender, 0);
+                    }
                     _safeApprove(s.approveToken, s.approveSpender, type(uint256).max);
                 }
             }

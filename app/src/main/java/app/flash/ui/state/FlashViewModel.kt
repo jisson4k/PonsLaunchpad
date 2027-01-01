@@ -883,9 +883,28 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         synchronized(autoLock) {
             autoState = autoController.onQuote(autoState, deal)
             val decision = autoController.evaluate(deal, armed, s.settings, autoState, s.settings.strategyChip.strategies)
-            if (decision !is AutoDecision.Execute) return
+            if (decision is AutoDecision.Skip) {
+                // Plain-word reason toast for Auto Flash skips (Phase 3).
+                val plainReason = when (decision.reason) {
+                    "no executor" -> "No executor on ${ChainRegistry.chainById(deal.chainId).name}"
+                    "off" -> "Auto Flash is off"
+                    "strategy hidden" -> "Strategy not shown"
+                    "not green" -> "Not profitable"
+                    "in flight" -> "Trade in flight"
+                    "cooldown" -> "Cooldown (15 s)"
+                    "failed" -> "Last quote failed"
+                    "newer quote" -> "Newer quote available"
+                    "paused" -> "Auto Flash paused on ${ChainRegistry.chainById(deal.chainId).name}"
+                    else -> decision.reason
+                }
+                runCatching {
+                    android.widget.Toast.makeText(appContext, plainReason, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
             if (deal.chainId in inFlightChains) return
             inFlightChains.add(deal.chainId)
+            autoState = autoController.markSent(autoState, deal.chainId)
             launch = deal to ExecutionContext(
                 walletAddress = wallet.evmAddress,
                 privateKeyHex = pk,
@@ -978,9 +997,14 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                     autoState = autoState.copy(lastSentAtMsByDeal = autoState.lastSentAtMsByDeal + (deal.id to System.currentTimeMillis()))
                     if (outcome.txHash.isNotBlank()) {
                         autoState = autoState.copy(lastFailedQuoteAtMsByDeal = autoState.lastFailedQuoteAtMsByDeal - deal.id)
+                        autoState = autoController.markLanded(autoState, deal.chainId)
                     }
                 } else {
                     autoState = autoState.copy(lastFailedQuoteAtMsByDeal = autoState.lastFailedQuoteAtMsByDeal + (deal.id to opp.quotedAtMs))
+                    // Pause Auto Flash on this chain if a trade failed to land.
+                    if (outcome.txHash.isNotBlank() && !outcome.ok) {
+                        autoState = autoController.pauseChain(autoState, deal.chainId)
+                    }
                 }
                 if (outcome.txHash.isNotBlank() && outcome.gasPaidUsd > 0.0) {
                     val today = utcDayString()
