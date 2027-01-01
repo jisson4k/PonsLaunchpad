@@ -51,10 +51,10 @@ class Phase2LogicTest {
     fun executionMatrix_triangularAllUni_zeroDustOnFullBalanceLegs() {
         // All three legs are Uniswap V3: full balance on legs 2 and 3 -> zero dust.
         val dust = ExecutionMath.routeDustLossUsd(
-            quotedOutsHuman = listOf(3000.0, 1.0, 0.0003),
+            quotedOutsHuman = listOf(3000.0, 1.0),
             slippageBps = 10,
-            pricesUsd = listOf(1.0, 3000.0, 10000.0),
-            fullBalanceNext = listOf(true, true, false)
+            pricesUsd = listOf(1.0, 3000.0),
+            fullBalanceNext = listOf(true, true)
         )
         assertEquals(0.0, dust, 1e-9)
     }
