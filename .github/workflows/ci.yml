@@ -25,11 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # Foundry fork tests read a lot of fork storage: use endpoints that serve archive state
-      # without a token (publicnode returns 403 "Archive requests require a personal token"
-      # and 429 after ~1200 requests/minute for fork tests).
-      ETH_RPC_URL: 'https://eth.drpc.org'
-      BASE_RPC_URL: 'https://base.drpc.org'
+      # Fork tests run single-threaded (-j 1) with fork retries/backoff. These endpoints serve
+      # archive storage without a token (publicnode returns 403 "Archive requests require a
+      # personal token" and 429 under fork-test load; drpc public hits 429 too).
+      ETH_RPC_URL: 'https://rpc.flashbots.net'
+      BASE_RPC_URL: 'https://mainnet.base.org'
       ARB_RPC_URL: 'https://arb1.arbitrum.io/rpc'
       RH_RPC_URL: 'https://rpc.mainnet.chain.robinhood.com'
     steps:
@@ -47,17 +47,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # Public RPCs occasionally return HTTP 429 (rate limit) or 403 (archive request) while
-          # reading fork storage. Retry the whole suite up to 3 times; a real test failure still
-          # fails the job after the last attempt (never masked).
-          for attempt in 1 2 3; do
-            if forge test -vvv --gas-report 2>&1 | tee gas-report.txt; then
-              exit 0
-            fi
-            echo "::warning::forge test attempt $attempt failed (retrying; RPC provider errors are transient)"
-            sleep 10
-          done
-          exit 1
+          # Single thread keeps free public RPC use under its rate limit; fork retries/backoff
+          # handle transient provider errors. A real test failure still fails the job.
+          forge test -j 1 --fork-retries 6 --fork-retry-backoff 1500 -vvv --gas-report 2>&1 | tee gas-report.txt
       - uses: actions/upload-artifact@v4
         with:
           name: flash-executor
