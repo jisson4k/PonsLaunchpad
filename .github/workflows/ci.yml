@@ -115,7 +115,7 @@ jobs:
           AUTOFLASH_RPC_URL: http://127.0.0.1:8546
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.E2ESigningForkTest' --tests 'app.flash.ExecutorDiscoveryForkTest' --tests 'app.flash.E2EProfitableTradeForkTest' --tests 'app.flash.AutoFlashForkTest'
+          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.E2ESigningForkTest' --tests 'app.flash.ExecutorDiscoveryForkTest' --tests 'app.flash.E2EProfitableTradeForkTest' --tests 'app.flash.AutoFlashForkTest'
       - name: Publish E2E proof summary
         if: always()
         run: |
@@ -193,7 +193,7 @@ jobs:
           E2E_SKEW_WETH: ${{ matrix.skew }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.E2EProfitableTradeForkTest'
+          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.E2EProfitableTradeForkTest'
       - name: Publish forced-profit summary
         if: always()
         run: |
@@ -272,7 +272,7 @@ jobs:
           echo "::add-mask::$STORE"; echo "::add-mask::$KEYPW"
           { echo "KEYSTORE_PASSWORD=$STORE"; echo "KEY_PASSWORD_A=$KEYPW"; } >> "$GITHUB_ENV"
       - name: Unit tests (incl. Robolectric Compose UI tests)
-        run: chmod +x gradlew && ./gradlew --no-daemon testDebugUnitTest
+        run: chmod +x gradlew && ./gradlew --no-daemon --no-build-cache --rerun-tasks testDebugUnitTest
       - name: Android lint
         run: ./gradlew --no-daemon lintDebug
       - name: Assemble debug APK
@@ -381,7 +381,7 @@ jobs:
           SIM_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.LiveScanProofTest'
+          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.LiveScanProofTest'
       - name: Publish scan proof summary
         if: always()
         run: |
@@ -460,7 +460,7 @@ jobs:
           SPEED_OUT: speed-proof
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.SpeedProofTest'
+          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.SpeedProofTest'
       - name: Publish speed summary
         if: always()
         run: |
@@ -503,7 +503,7 @@ jobs:
           SOAK_OUT: soak-proof
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.SoakScanTest'
+          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.SoakScanTest'
       - name: Publish soak summary
         if: always()
         run: |
