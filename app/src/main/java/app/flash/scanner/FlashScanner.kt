@@ -477,14 +477,11 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         var fetched: BigInteger? = null
         for (attempt in 1..3) {
             val res = runCatching {
-                val holder = if (lender.isAaveFork) {
-                    val resData = FlashAbi.decodeAaveReserveData(
-                        deps.evmRpc.ethCall(rpcUrl, lender.address, FlashAbi.aaveGetReserveData(asset.address)).getOrNull()
-                    )
-                    resData?.aTokenAddress?.takeIf { EvmCrypto.isValidAddress(it) } ?: ""
-                } else lender.address
-                if (holder.isBlank()) null
-                else TradeAbi.words(deps.evmRpc.ethCall(rpcUrl, asset.address, TradeAbi.erc20BalanceOf(holder)).getOrNull()).firstOrNull()
+                // Read balanceOf(vault) of the loan token at the fork block from the real token
+                // contract. The lender address is the vault/pool that holds the underlying asset
+                // (Balancer/Morpho vault, Aave V3 pool, ...); reading aToken balances instead
+                // returns 0 and hides real liquidity.
+                TradeAbi.words(deps.evmRpc.ethCall(rpcUrl, asset.address, TradeAbi.erc20BalanceOf(lender.address)).getOrNull()).firstOrNull()
             }.getOrNull()
             if (res != null) { fetched = res; break }
             if (attempt < 3) kotlinx.coroutines.delay(300L * attempt)
