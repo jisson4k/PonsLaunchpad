@@ -182,8 +182,9 @@ State: IN PROGRESS.
 - ROUND12_INSTRUCTIONS.md committed (81d82609).
 - Base lender read fixed: balanceOf(vault) on real token contract (b65ceda2).
 - localBestOut now tries the next Uni v3 fee tier when the excluded (buy) pool matches (ec59300b).
-### NEXT
-- STEP A: trigger CI build on pons-flash (no [skip ci]) and read results; fix Base forced-green lender fallback (borrow USDC, route from USDC) if still red.
+### NEXT (updated 2027-01-02)
+- Pushed lender read + localBestOut fixes; triggering [proof] run to verify Base forced-green on the fork.
+- If Base still red with 'no verified lender holds WETH/USDC', implement USDC-borrow fallback in scanPair (borrow primary stablecoin when native lender missing).
 - STEP B: VenueRegistry per chain (addresses verified, cited).
 - STEP C: route search across venues, localBestOut ranking, triangles, token set, optimal size.
 - STEP D: strategy scanner modules (Peg, Vault rate, Keeper, Liquidation, Legacy).
