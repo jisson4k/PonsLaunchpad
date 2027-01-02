@@ -73,7 +73,7 @@ jobs:
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon testDebugUnitTest 2>&1 | tee unit-tests.log || { bash ci/report_failure.sh unit-tests unit-tests.log; exit 1; }
+          bash ci/gradle_retry.sh unit-tests.log ./gradlew --no-daemon testDebugUnitTest || { bash ci/report_failure.sh unit-tests unit-tests.log; exit 1; }
 
   lint:
     name: Android lint
@@ -90,7 +90,7 @@ jobs:
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon lintDebug 2>&1 | tee lint.log || { bash ci/report_failure.sh lint lint.log; exit 1; }
+          bash ci/gradle_retry.sh lint.log ./gradlew --no-daemon lintDebug || { bash ci/report_failure.sh lint lint.log; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -143,8 +143,8 @@ jobs:
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon assembleDebug 2>&1 | tee assemble.log || { bash ci/report_failure.sh apk assemble.log; exit 1; }
-          (KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease) 2>&1 | tee -a assemble.log || { bash ci/report_failure.sh apk assemble.log; exit 1; }
+          bash ci/gradle_retry.sh assemble.log ./gradlew --no-daemon assembleDebug || { bash ci/report_failure.sh apk assemble.log; exit 1; }
+          KEY_PASSWORD="$KEY_PASSWORD_A" bash ci/gradle_retry.sh assemble-release.log ./gradlew --no-daemon assembleRelease || { cat assemble-release.log >> assemble.log; bash ci/report_failure.sh apk assemble.log; exit 1; }
       - name: Verify signature, report APK sizes and rename APKs
         run: |
           mkdir -p out
@@ -241,7 +241,7 @@ jobs:
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.E2EProfitableTradeForkTest' 2>&1 | tee forced-profit-${{ matrix.chain }}.log || { bash ci/report_failure.sh "forced-profit-${{ matrix.chain }}" forced-profit-${{ matrix.chain }}.log; exit 1; }
+          bash ci/gradle_retry.sh forced-profit-${{ matrix.chain }}.log ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.E2EProfitableTradeForkTest' || { bash ci/report_failure.sh "forced-profit-${{ matrix.chain }}" forced-profit-${{ matrix.chain }}.log; exit 1; }
       - name: Publish forced-profit summary
         if: always() && steps.gate.outputs.run == 'true'
         run: |
