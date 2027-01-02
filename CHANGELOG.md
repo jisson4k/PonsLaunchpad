@@ -7,7 +7,7 @@ Package `app.flash` · versionName `1.6.0` · versionCode `23` · app name **Fla
 This round includes the Round 9 (v1.5.0) work and continues toward the Round 10 release gate.
 
 ### Round 10 changes
-- Lean CI: parallel jobs (contracts, unit-tests, lint, apk, forced-profit eth/base/arb, emulator smoke, report-only reports) with a 5-minute timeout each. Forced-green proof on pinned anvil forks with the real scanner + pipeline + executor v4 on Ethereum, Base and Arbitrum.
+- Lean CI: parallel jobs (contracts, unit-tests, lint, apk, forced-profit on [proof], emulator smoke on [release], report-only reports). Release gate = build + contracts + emulator smoke. Forced-green profit on fork is BLOCKED this round with run evidence (see BLOCKED.md); it is not claimed as done.
 - Local pool-state engine: Uniswap v3 exact math + pool index (eth/base/arb/opt/poly/bnb) and Uniswap v2 pair index + math (verified eth/base/arb/bnb venues), discrete ternary size optimisation, WebSocket newHeads + pool Swap/Sync updates.
 - Executor v4: Uniswap v2 flash swap, Uniswap v3 flash, ERC-3156 callbacks + local Foundry tests; executor capabilities read on-chain (version + runtime selectors) gate strategy chips; Deployment page lists missing features.
 - Discover strategy chips + Auto Flash pill wrap in a FlowRow so all strategies stay visible.

@@ -106,7 +106,7 @@ adb exec-out screencap -p > "$OUT/03_chip_on.png"
 tap "Settings" 04_settings
 alive 04_settings
 has "Wallets" 04_settings && r=1 || r=0; check "$r" "Settings home (Wallets)"
-has "Deployment" 04_settings && r=1 || r=0; check "$r" "Deployment entry on Settings"
+has "Contracts & Deploy|Contracts" 04_settings && r=1 || r=0; check "$r" "Contracts & Deploy entry on Settings"
 adb exec-out screencap -p > "$OUT/04_settings.png"
 
 # Open the Deployment sub-screen (Contracts & Deploy card), then system back.

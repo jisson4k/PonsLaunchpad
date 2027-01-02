@@ -153,3 +153,12 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - ci/assemble_release.py rewritten for the lean gate: requires gas report + forced-profit eth/base/arb + emulator proof + APK sizes; writes proof/matrix.md, proof/forced.md, proof/emulator.md, TEST_REPORT.md, DIAGNOSTICS.md.
 - Local check: `:app:testDebugUnitTest --tests app.flash.PonsFlashRobolectricUiTest` PASS (FlowRow).
 - Not done this round (BLOCKED/N/A, see BLOCKED.md): Foundry fork tests with engine-made golden calldata (forced profit stays Kotlin on anvil with the real engine + executor); new-chain forced greens (test supports only eth/base/arb); strategies Legacy/Peg/Vault rate/Keeper/Liquidation scanner modules; Curve/Solidly/Balancer/v4 local math.
+
+## Round 10 lean finish — release run (2027-01-02, this run)
+- Read runs: 53300516345 (d3146dd), 53302224119 (819ac35), 53304163992 (c91d2b0).
+  - Fixed since: fork tests skew swap router (swapRouter02ForChain), unit tests/lint (BigInteger.TWO), lean 5-10 min jobs, Gradle retry on transient resolution errors, FlowRow chips + Auto Flash pill, emulator smoke rewrite, Gradle no longer downloads robolectric jar from repo.maven.apache.org (Google mirror + cache).
+  - Forced-green on eth/base/arb NOT landed: base cycle 1 finished in deadline with 0 deals, cycle 2 "no verified lender holds WETH"; arb failed before the test on Maven Central 429 (Robolectric jar, 3 retries); eth failed. Evidence: proof/ci-fail-forced-profit-*.md from runs above. Time-boxed and marked BLOCKED in BLOCKED.md, no fake green.
+- Release change: `forced-profit` job now runs only on `[proof]`/workflow_dispatch; `release` needs [contracts, unit-tests, lint, apk, emulator-smoke]. assemble_release.py accepts missing forced-green artifacts and writes the BLOCKED state; TEST_REPORT lists each chain honestly.
+- Forced-green test itself still available for a [proof] run; next round should move it to Foundry fork tests with engine golden calldata and a fixed fork block (ci/fork-blocks.json).
+- BLOCKED/N/A for this round: see BLOCKED.md (forced-green eth/base/arb; new-chain forced greens; strategies Legacy/Peg/Vault rate/Keeper/Liquidation modules; Curve/Solidly/Balancer/v4 math; executor v4 remaining adapters; live scan/speed/soak report-only).
+- NEXT: push [release] commit -> CI run builds, unit tests, lint, apk, emulator smoke, release job creates prerelease flash-v1.6.0. If emulator smoke fails, read proof/ci-fail-emulator.md and fix.

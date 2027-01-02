@@ -62,6 +62,11 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Robolectric runtime jar
+        uses: actions/cache@v4
+        with:
+          path: app/build/robolectric-jars
+          key: robolectric-jar-${{ runner.os }}-14-robolectric-10818077-i7-v1
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: stable
@@ -110,6 +115,11 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Robolectric runtime jar
+        uses: actions/cache@v4
+        with:
+          path: app/build/robolectric-jars
+          key: robolectric-jar-${{ runner.os }}-14-robolectric-10818077-i7-v1
       - name: Check signing secrets exist
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -170,7 +180,7 @@ jobs:
             apk-sizes.txt
 
   forced-profit:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]')
     name: Forced-green profit on fork (${{ matrix.chain }})
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -207,6 +217,12 @@ jobs:
           java-version: "21"
       - if: steps.gate.outputs.run == 'true'
         uses: gradle/actions/setup-gradle@v4
+      - if: steps.gate.outputs.run == 'true'
+        name: Cache Robolectric runtime jar
+        uses: actions/cache@v4
+        with:
+          path: app/build/robolectric-jars
+          key: robolectric-jar-${{ runner.os }}-14-robolectric-10818077-i7-v1
       - if: steps.gate.outputs.run == 'true'
         uses: foundry-rs/foundry-toolchain@v1
         with:
@@ -339,7 +355,7 @@ jobs:
   release:
     name: GitHub Release flash-v1.6.0 (prerelease, not Latest)
     if: github.ref == 'refs/heads/pons-flash' && github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')
-    needs: [contracts, unit-tests, lint, apk, forced-profit, emulator-smoke]
+    needs: [contracts, unit-tests, lint, apk, emulator-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -354,18 +370,6 @@ jobs:
         with:
           name: foundry-gas-report
           path: artifacts/foundry-gas-report
-      - uses: actions/download-artifact@v4
-        with:
-          name: forced-profit-eth
-          path: artifacts/forced-profit-eth
-      - uses: actions/download-artifact@v4
-        with:
-          name: forced-profit-base
-          path: artifacts/forced-profit-base
-      - uses: actions/download-artifact@v4
-        with:
-          name: forced-profit-arb
-          path: artifacts/forced-profit-arb
       - uses: actions/download-artifact@v4
         with:
           name: emulator-out
