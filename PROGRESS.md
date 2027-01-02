@@ -176,6 +176,20 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - Owner action on the phone: install Flash-v1.6.0.apk; connect wallet; Settings > Contracts & Deploy: deploy (or upgrade to) executor v4 on each chain to trade (eth/base/arb first), then enable strategies. Live trading needs gas on the chain.
 - NEXT ROUND: forced-green proof on Foundry fork tests with engine golden calldata + pinned fork blocks (ci/fork-blocks.json); new-chain forced greens; strategy modules Legacy/Peg/Vault rate/Keeper/Liquidation; Curve/Solidly/Balancer/v4 local math; remaining executor v4 adapters; live scan / speed / soak reports.
 
+## Round 12 (in progress) — 2027-01-02
+State: IN PROGRESS.
+### Done (local)
+- ROUND12_INSTRUCTIONS.md committed (81d82609).
+- Base lender read fixed: balanceOf(vault) on real token contract (b65ceda2).
+- localBestOut now tries the next Uni v3 fee tier when the excluded (buy) pool matches (ec59300b).
+### NEXT
+- STEP A: trigger CI build on pons-flash (no [skip ci]) and read results; fix Base forced-green lender fallback (borrow USDC, route from USDC) if still red.
+- STEP B: VenueRegistry per chain (addresses verified, cited).
+- STEP C: route search across venues, localBestOut ranking, triangles, token set, optimal size.
+- STEP D: strategy scanner modules (Peg, Vault rate, Keeper, Liquidation, Legacy).
+- STEP E: executor v4 adapters + deployment.
+- STEP F: execution flow.
+
 ## Round 11 (in progress) — 2027-01-02
 State: IN PROGRESS. Local compile + unit tests PASS (127 tests). Pushing WIP.
 
