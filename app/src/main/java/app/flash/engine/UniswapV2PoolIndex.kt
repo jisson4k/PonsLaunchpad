@@ -144,6 +144,29 @@ class UniswapV2PoolIndex(private val rpc: EvmRpcClient) {
         return fresh
     }
 
+    /** Addresses of the pairs this index has looked up (for the WebSocket log filter). */
+    fun trackedAddresses(): List<String> = pairCache.values.filter { it.isNotBlank() }.map { it.lowercase(Locale.US) }.distinct()
+
+    /** Round 10 section 3.1: newHeads over WebSocket moves the cached head forward without a poll. */
+    fun noteHead(rpcUrl: String, block: Long) {
+        if (block <= 0) return
+        val cur = headCache[rpcUrl]?.first ?: 0L
+        if (block >= cur) headCache[rpcUrl] = block to System.currentTimeMillis()
+    }
+
+    /** Round 10 section 3.1: apply a pair Sync log (reserve0, reserve1) to the cached reserves. */
+    fun applySync(pair: String, reserve0: BigInteger, reserve1: BigInteger, block: Long): Boolean {
+        val suffix = "|${pair.lowercase(Locale.US)}"
+        var applied = false
+        reservesCache.entries.forEach { (key, r) ->
+            if (key.endsWith(suffix) && block >= r.block) {
+                reservesCache[key] = Reserves(reserve0, reserve1, block)
+                applied = true
+            }
+        }
+        return applied
+    }
+
     private fun wordToAddress(w: BigInteger): String {
         val hex = w.toString(16).padStart(64, '0')
         return "0x" + hex.substring(24)

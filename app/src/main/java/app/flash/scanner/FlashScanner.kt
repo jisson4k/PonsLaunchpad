@@ -17,6 +17,7 @@ import app.flash.data.ScanCacheStore
 import app.flash.data.ScanSizes
 import app.flash.data.SwapQuoteResult
 import app.flash.data.TokenSpec
+import app.flash.engine.PoolStateStream
 import app.flash.engine.UniswapV2PoolIndex
 import app.flash.engine.UniswapV2Venues
 import app.flash.engine.UniswapV3PoolIndex
@@ -76,6 +77,18 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     private val v3Index = UniswapV3PoolIndex(deps.evmRpc)
     /** Round 10 section 3.2: in-memory Uniswap v2-style pair reserves + local constant-product math. */
     private val v2Index = UniswapV2PoolIndex(deps.evmRpc)
+    /** Round 10 section 3.1: WebSocket newHeads + Swap/Sync log streams per chain (public hosts only). */
+    private val poolStreams = ConcurrentHashMap<String, PoolStateStream>()
+
+    private fun ensurePoolStream(chain: ChainSpec, rpcUrl: String) {
+        if (poolStreams.containsKey(chain.id)) return
+        val wsUrl = PoolStateStream.endpointFor(rpcUrl) ?: return
+        val stream = PoolStateStream(wsUrl, rpcUrl, v3Index, v2Index) {
+            (v3Index.trackedAddresses() + v2Index.trackedAddresses())
+        }
+        poolStreams[chain.id] = stream
+        runCatching { stream.start() }
+    }
 
     // Caches: prices and gas for 10 s, liquidity for 10 s, decimals forever.
     @Volatile private var spotCache: Map<String, Double> = emptyMap()
@@ -228,6 +241,9 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         emit: suspend (Deal) -> Unit
     ): Int {
         val rpcUrl = request.rpcUrls[chain.id]?.takeIf { it.startsWith("http") } ?: chain.defaultRpcUrl
+        // Round 10 section 3.1: live pool-state stream when the chain has a verified WebSocket host.
+        // Local/fork RPCs are HTTP only, so the indexes fall back to per-block eth_call refresh.
+        ensurePoolStream(chain, rpcUrl)
         val nativePrice = spot[chain.id] ?: 0.0
         if (nativePrice <= 0.0) {
             errors[chain.id] = "${chain.name}: no live native price"

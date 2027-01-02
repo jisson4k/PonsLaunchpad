@@ -1,5 +1,7 @@
 package app.flash
 
+import app.flash.engine.PoolLogs
+import app.flash.engine.PoolStateStream
 import app.flash.engine.UniswapV2Math
 import app.flash.engine.UniswapV2Venues
 import app.flash.engine.UniswapV3Math
@@ -159,5 +161,39 @@ class Round10EngineTest {
         assertNotNull(UniswapV2Venues.venueById("arb", "sushi2"))
         assertNotNull(UniswapV2Venues.venueById("base", "baseswap"))
         assertNotNull(UniswapV2Venues.venueById("bnb", "cake2"))
+    }
+
+    @Test
+    fun poolLogTopicsAndDecoding() {
+        // Topics from `cast keccak` of the official Uniswap v3/v2 event signatures.
+        assertEquals("0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67", PoolLogs.TOPIC_V3_SWAP)
+        assertEquals("0x1c411e9a96e071241c2f21f7726b17ae89e3cab4c78be50e062b03a9fffbbad1", PoolLogs.TOPIC_V2_SYNC)
+        // Swap data: amount0, amount1, sqrtPriceX96, liquidity, tick.
+        val sqrt = UniswapV3Math.Q96
+        val data = "0x" + app.flash.crypto.TradeAbi.word(-500L) + app.flash.crypto.TradeAbi.word(1000L) +
+            app.flash.crypto.TradeAbi.word(sqrt) + app.flash.crypto.TradeAbi.word(BigInteger.TEN.pow(18)) +
+            app.flash.crypto.TradeAbi.word(-203022L)
+        val swap = PoolLogs.decodeV3Swap(data)
+        assertNotNull(swap)
+        assertEquals(sqrt, swap!!.sqrtPriceX96)
+        assertEquals(BigInteger.TEN.pow(18), swap.liquidity)
+        assertEquals(-203022, swap.tick)
+        assertTrue(PoolLogs.decodeV3Swap("0x") == null)
+        // Sync data: reserve0, reserve1.
+        val syncData = "0x" + app.flash.crypto.TradeAbi.word(123456789L) + app.flash.crypto.TradeAbi.word(987654321L)
+        val sync = PoolLogs.decodeV2Sync(syncData)
+        assertNotNull(sync)
+        assertEquals(BigInteger.valueOf(123456789L), sync!!.reserve0)
+        assertEquals(BigInteger.valueOf(987654321L), sync.reserve1)
+    }
+
+    @Test
+    fun poolStreamOnlyUpgradesVerifiedPublicHosts() {
+        assertEquals("wss://ethereum-rpc.publicnode.com", PoolStateStream.endpointFor("https://ethereum-rpc.publicnode.com"))
+        assertEquals("wss://base-rpc.publicnode.com", PoolStateStream.endpointFor("https://base-rpc.publicnode.com/"))
+        assertEquals("wss://arbitrum-one-rpc.publicnode.com", PoolStateStream.endpointFor("https://arbitrum-one-rpc.publicnode.com"))
+        // Fork / local / arbitrary RPCs never get a WebSocket stream.
+        assertTrue(PoolStateStream.endpointFor("http://127.0.0.1:8547") == null)
+        assertTrue(PoolStateStream.endpointFor("https://example.invalid/rpc") == null)
     }
 }

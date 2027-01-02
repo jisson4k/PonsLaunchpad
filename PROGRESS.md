@@ -107,9 +107,12 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - [ ] 7. [release] commit once the section 8 gate passes.
 
 ### CI runs
-- 53284751652 (b3afad1): Foundry build + fork tests + gas report GREEN; build job in progress when this entry was written; proof jobs skipped (no [proof]).
+- 53284751652 (b3afad1): COMPLETED SUCCESS. Foundry build + fork tests + gas report GREEN; Unit tests + lint + debug & signed release APKs GREEN; proof jobs skipped (no [proof]). Step 1 (green CI build run) is proven on this commit.
+- Next: ede9e94 + log-stream commit pushed with [proof] -> forced-green profit on eth/base/arb with the local v3+v2 engine, plus speed/e2e/live-scan/soak/emulator.
+
+### Round 10 engine update (after b3afad1)
+- DONE (code + local test): `app/src/main/java/app/flash/engine/PoolLogs.kt` + `PoolStateStream.kt` — WebSocket `newHeads` plus pool `Swap`/`Sync` log subscriptions (topics verified with `cast keccak`) for the verified publicnode WSS hosts (eth/base/arb/opt/poly/bnb, live `cast block-number` on wss for eth/base/arb). Updates the v3/v2 in-memory indexes from logs; custom/local/fork RPCs keep the per-block eth_call fallback. `Round10EngineTest` extended (log decoding + host whitelist), PASS locally.
 
 ### NEXT
-1. Push this commit with [proof] once run 53284751652 ends, so forced-green profit runs on eth/base/arb with the new engine (local v3+v2 discovery) plus speed/e2e/live-scan.
-2. Read forced-profit results; fix failures from the committed proof files / proof-out artifacts.
-3. Continue engine: log-driven state updates (WebSocket newHeads + Swap/Mint/Burn), size optimisation (ternary/golden), then executor v4 full, Deployment page, strategies C-G.
+1. Read forced-proof results for the [proof] push (forced-profit eth/base/arb, speed, e2e, live scan, soak, emulator); fix failures from committed proof files / artifacts.
+2. Continue engine: size optimisation (ternary/golden), then executor v4 full, Deployment page, strategies C-G.

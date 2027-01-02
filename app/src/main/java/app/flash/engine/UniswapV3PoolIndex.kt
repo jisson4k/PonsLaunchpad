@@ -74,6 +74,35 @@ class UniswapV3PoolIndex(private val rpc: EvmRpcClient) {
     /** Number of pools currently tracked (diagnostics/tests). */
     fun trackedPools(): Int = stateCache.size
 
+    /** Addresses of the pools this index has loaded (for the WebSocket log filter). */
+    fun trackedAddresses(): List<String> = metaCache.values.map { it.pool.lowercase(Locale.US) }.distinct()
+
+    /** Round 10 section 3.1: newHeads over WebSocket moves the cached head forward without a poll. */
+    fun noteHead(rpcUrl: String, block: Long) {
+        if (block <= 0) return
+        val cur = headCache[rpcUrl]?.first ?: 0L
+        if (block >= cur) headCache[rpcUrl] = block to System.currentTimeMillis()
+    }
+
+    /**
+     * Round 10 section 3.1: apply a pool Swap log to the cached snapshot (sqrtPriceX96, tick,
+     * liquidity are snapshotted after the swap in UniswapV3Pool.Swap). Returns true when applied.
+     */
+    fun applySwap(pool: String, sqrtPriceX96: BigInteger, liquidity: BigInteger, tick: Int, block: Long): Boolean {
+        if (sqrtPriceX96.signum() <= 0) return false
+        val suffix = "|${pool.lowercase(Locale.US)}"
+        var applied = false
+        stateCache.entries.forEach { (key, st) ->
+            if (key.endsWith(suffix) && block >= st.snapshot.block) {
+                stateCache[key] = st.copy(snapshot = st.snapshot.copy(
+                    sqrtPriceX96 = sqrtPriceX96, tick = tick, liquidity = liquidity, block = block
+                ), loadedAtMs = System.currentTimeMillis())
+                applied = true
+            }
+        }
+        return applied
+    }
+
     data class LocalQuote(val amountOut: BigInteger, val fee: Int)
 
     /**
