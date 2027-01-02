@@ -20,3 +20,4 @@ debug.keystore
 contracts/out/
 contracts/cache/
 /tools/
+logs/

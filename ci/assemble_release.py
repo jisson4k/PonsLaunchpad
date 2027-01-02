@@ -32,7 +32,7 @@ def find(name, required=True):
 
 def copy_report(src, dst):
     text = src.read_text()
-    header = f"<!-- Flash v1.5.0 · CI run {RUN_ID} -->\n"
+    header = f"<!-- Flash v1.6.0 · CI run {RUN_ID} -->\n"
     if not text.startswith("<!--"):
         text = header + text
     (PROOF / dst).write_text(text)
@@ -50,7 +50,7 @@ emu_text = copy_report(find("emulator-proof.md"), "emulator.md")
 gas_files = sorted(ART.rglob("gas-report.txt"))
 gas_text = gas_files[0].read_text() if gas_files else "gas-report.txt missing"
 (PROOF / "matrix.md").write_text(
-    f"<!-- Flash v1.5.0 · CI run {RUN_ID} -->\n# Execution matrix and contract gas report (run {RUN_ID})\n\n"
+    f"<!-- Flash v1.6.0 · CI run {RUN_ID} -->\n# Execution matrix and contract gas report (run {RUN_ID})\n\n"
     "Forced-green 2-leg/3-leg full-balance routes on Ethereum, Base and Arbitrum forks, each lender, each loan asset, safety cases and golden vectors (Foundry).\n\n"
     "```\n" + gas_text[-20000:] + "\n```\n"
 )
@@ -63,7 +63,7 @@ for chain in ("base", "arb"):
 if not speed_parts:
     print("::error::Missing speed proof files")
     sys.exit(1)
-(PROOF / "speed.md").write_text(f"<!-- Flash v1.5.0 · CI run {RUN_ID} -->\n" + "\n\n".join(speed_parts))
+(PROOF / "speed.md").write_text(f"<!-- Flash v1.6.0 · CI run {RUN_ID} -->\n" + "\n\n".join(speed_parts))
 
 # Forced-profit proof: one report per chain. The e2e-fork job also writes a Base report with
 # the same file name as forced-profit-base, so dedupe by file name (prefer forced-profit-*).
@@ -76,7 +76,7 @@ e2e_parts = [e2e_by_name[k].read_text() for k in sorted(e2e_by_name)]
 if not e2e_parts:
     print("::error::Missing forced-profit proof reports")
     sys.exit(1)
-(PROOF / "forced-profit.md").write_text(f"<!-- Flash v1.5.0 · CI run {RUN_ID} -->\n" + "\n\n".join(e2e_parts))
+(PROOF / "forced-profit.md").write_text(f"<!-- Flash v1.6.0 · CI run {RUN_ID} -->\n" + "\n\n".join(e2e_parts))
 
 # Parse live-scan summary numbers (honest: zero when numbers are zero).
 def grab(pattern, text, default="n/a"):
@@ -101,8 +101,8 @@ for line in trades_jsonl:
         if o.get("receipt_status_ok") and (o.get("real_profit_usd") or 0) > 0:
             landed += 1
 
-diagnostics = f"""<!-- Flash v1.5.0 · CI run {RUN_ID} -->
-# Flash v1.5.0 — Diagnostics (run {RUN_ID})
+diagnostics = f"""<!-- Flash v1.6.0 · CI run {RUN_ID} -->
+# Flash v1.6.0 — Diagnostics (run {RUN_ID})
 
 Run: {RUN_URL}
 
@@ -139,10 +139,10 @@ apk_sizes = ""
 size_files = list(ROOT.rglob("apk-sizes.txt"))
 if size_files:
     apk_sizes = size_files[0].read_text().strip()
-test_report = f"""<!-- Flash v1.5.0 · CI run {RUN_ID} -->
-# Flash — Test Report (v1.5.0, run {RUN_ID})
+test_report = f"""<!-- Flash v1.6.0 · CI run {RUN_ID} -->
+# Flash — Test Report (v1.6.0, run {RUN_ID})
 
-Date: {os.popen('date -u +%Y-%m-%d').read().strip()} · branch `pons-flash` · package `app.flash` · versionName `1.5.0` · versionCode `22`.
+Date: {os.popen('date -u +%Y-%m-%d').read().strip()} · branch `pons-flash` · package `app.flash` · versionName `1.6.0` · versionCode `23`.
 CI run: {RUN_URL}
 
 ## CI jobs (run {RUN_ID})

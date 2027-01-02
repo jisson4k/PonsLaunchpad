@@ -202,7 +202,7 @@ done
 
 # ---- Write emulator proof (W5.5/W6.6): screenshots + checks ----
 {
-  echo "<!-- Flash v1.5.0 · CI run ${GITHUB_RUN_ID:-local} · emulator proof -->"
+  echo "<!-- Flash v1.6.0 · CI run ${GITHUB_RUN_ID:-local} · emulator proof -->"
   echo "# Emulator proof (signed release APK, API 30, run ${GITHUB_RUN_ID:-local})"
   echo ""
   echo "- APK under test: \`$APK\`"

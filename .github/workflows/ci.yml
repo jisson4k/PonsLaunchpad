@@ -289,9 +289,20 @@ jobs:
           echo "::add-mask::$STORE"; echo "::add-mask::$KEYPW"
           { echo "KEYSTORE_PASSWORD=$STORE"; echo "KEY_PASSWORD_A=$KEYPW"; } >> "$GITHUB_ENV"
       - name: Unit tests (incl. Robolectric Compose UI tests)
-        run: chmod +x gradlew && ./gradlew --no-daemon --no-build-cache --rerun-tasks testDebugUnitTest
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          if ! ./gradlew --no-daemon --no-build-cache --rerun-tasks testDebugUnitTest 2>&1 | tee unit-tests.log; then
+            bash ci/report_failure.sh unit-tests unit-tests.log
+            exit 1
+          fi
       - name: Android lint
-        run: ./gradlew --no-daemon lintDebug
+        run: |
+          set -o pipefail
+          if ! ./gradlew --no-daemon lintDebug 2>&1 | tee lint.log; then
+            bash ci/report_failure.sh lint lint.log
+            exit 1
+          fi
       - name: Assemble debug APK
         run: ./gradlew --no-daemon assembleDebug
       - name: Measure unminified release baseline (R8 off)
@@ -299,34 +310,34 @@ jobs:
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon -PpreR8 assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon -PpreR8 assembleRelease
           mkdir -p out
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
-          cp "$APK" out/Flash-v1.5.0-nor8.apk
-          ls -l out/Flash-v1.5.0-nor8.apk
+          cp "$APK" out/Flash-v1.6.0-nor8.apk
+          ls -l out/Flash-v1.6.0-nor8.apk
       - name: Assemble signed release APK (R8 on)
         run: |
           KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
       - name: Verify signature, report APK sizes and rename APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.5.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.6.0-debug.apk
           APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
           BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
-          cp "$APK" out/Flash-v1.5.0.apk
+          cp "$APK" out/Flash-v1.6.0.apk
           ls -l out/*.apk
-          { echo "debug APK bytes: $(wc -c < out/Flash-v1.5.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.5.0.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.5.0-nor8.apk)"; } | tee apk-sizes.txt
+          { echo "debug APK bytes: $(wc -c < out/Flash-v1.6.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.6.0.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.6.0-nor8.apk)"; } | tee apk-sizes.txt
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk
-          path: out/Flash-v1.5.0-debug.apk
+          path: out/Flash-v1.6.0-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-apk
           path: |
-            out/Flash-v1.5.0.apk
-            out/Flash-v1.5.0-nor8.apk
+            out/Flash-v1.6.0.apk
+            out/Flash-v1.6.0-nor8.apk
             apk-sizes.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -601,7 +612,7 @@ jobs:
             app/build/reports/androidTests/
 
   release:
-    name: GitHub Release flash-v1.5.0 (pons-flash, [release] commit or manual)
+    name: GitHub Release flash-v1.6.0 (pons-flash, [release] commit or manual)
     if: github.ref == 'refs/heads/pons-flash' && github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')
     needs: [contracts, e2e-fork, forced-profit, build, live-scan, speed, soak, emulator]
     runs-on: ubuntu-latest
@@ -668,22 +679,22 @@ jobs:
             git commit -m "proof: release run ${{ github.run_id }} reports [skip ci]"
             git push origin HEAD:pons-flash || echo "::warning::Could not push proof commit; reports remain in artifacts"
           fi
-      - name: Create official release flash-v1.5.0 (not Latest, Pons Launcher stays Latest)
+      - name: Create official release flash-v1.6.0 (not Latest, Pons Launcher stays Latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -R release-apk
-          cp "$(find release-apk -name Flash-v1.5.0.apk | head -1)" Flash-v1.5.0.apk
+          cp "$(find release-apk -name Flash-v1.6.0.apk | head -1)" Flash-v1.6.0.apk
           TARGET=$(git rev-parse HEAD)
-          if gh release view flash-v1.5.0 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload flash-v1.5.0 Flash-v1.5.0.apk -R "$GITHUB_REPOSITORY" --clobber
-            gh release edit flash-v1.5.0 -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
+          if gh release view flash-v1.6.0 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload flash-v1.6.0 Flash-v1.6.0.apk -R "$GITHUB_REPOSITORY" --clobber
+            gh release edit flash-v1.6.0 -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
               --target "$TARGET" \
-              --title "Flash v1.5.0" \
-              --notes "Flash v1.5.0 release from branch pons-flash (package app.flash, versionName 1.5.0, versionCode 22). Real verified greens only, fresh size ladder on execute, per-call approvals executor v3, Auto Flash ON by default, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
+              --title "Flash v1.6.0" \
+              --notes "Flash v1.6.0 release from branch pons-flash (package app.flash, versionName 1.6.0, versionCode 23). Round 10: new live pool-state engine, executor v4, 7 strategy toggles, all chains, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
           else
-            gh release create flash-v1.5.0 Flash-v1.5.0.apk -R "$GITHUB_REPOSITORY" --target "$TARGET" \
+            gh release create flash-v1.6.0 Flash-v1.6.0.apk -R "$GITHUB_REPOSITORY" --target "$TARGET" \
               --prerelease --latest=false \
-              --title "Flash v1.5.0" \
-              --notes "Flash v1.5.0 release from branch pons-flash (package app.flash, versionName 1.5.0, versionCode 22). Real verified greens only, fresh size ladder on execute, per-call approvals executor v3, Auto Flash ON by default, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
+              --title "Flash v1.6.0" \
+              --notes "Flash v1.6.0 release from branch pons-flash (package app.flash, versionName 1.6.0, versionCode 23). Round 10: new live pool-state engine, executor v4, 7 strategy toggles, all chains, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
           fi

@@ -6,7 +6,7 @@ set -euo pipefail
 SRC="${1:?source dir}"
 LABEL="${2:-proof}"
 RUN_ID="${GITHUB_RUN_ID:-local}"
-RUNTIME_VERSION="${RUNTIME_VERSION:-1.5.0}"
+RUNTIME_VERSION="${RUNTIME_VERSION:-1.6.0}"
 if [ ! -d "$SRC" ]; then
   echo "::error::Proof source dir $SRC is missing"
   exit 1
