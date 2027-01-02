@@ -76,7 +76,9 @@ object ChainRegistry {
             dexScreenerId = "optimism",
             kyberChainSlug = "optimism",
             wrappedNative = "0x4200000000000000000000000000000000000006",
-            uniV4PoolManager = "0x9a13F98Cb987694C9F086b1F5eB990EeA8264Ec3"
+            uniV4PoolManager = "0x9a13F98Cb987694C9F086b1F5eB990EeA8264Ec3",
+            quoterV2 = "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
         ),
         ChainSpec(
             id = "poly",
@@ -91,7 +93,9 @@ object ChainRegistry {
             dexScreenerId = "polygon",
             kyberChainSlug = "polygon",
             wrappedNative = "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
-            uniV4PoolManager = "0x67366782805870060151383F4BbFF9daB53e5cD6"
+            uniV4PoolManager = "0x67366782805870060151383F4BbFF9daB53e5cD6",
+            quoterV2 = "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
         ),
         ChainSpec(
             id = "bnb",
@@ -106,7 +110,9 @@ object ChainRegistry {
             dexScreenerId = "bsc",
             kyberChainSlug = "bsc",
             wrappedNative = "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
-            uniV4PoolManager = "0x28e2Ea090877bF75740558f6BFB36A5ffeE9e9dF"
+            uniV4PoolManager = "0x28e2Ea090877bF75740558f6BFB36A5ffeE9e9dF",
+            quoterV2 = "0x78D78E420Da98ad378D7799bE8f4AF69033EB077",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
         ),
         ChainSpec(
             id = "avax",
@@ -121,7 +127,9 @@ object ChainRegistry {
             dexScreenerId = "avalanche",
             kyberChainSlug = "avalanche",
             wrappedNative = "0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7",
-            uniV4PoolManager = "0x06380C0e0912312B5150364B9DC4542BA0DbBc85"
+            uniV4PoolManager = "0x06380C0e0912312B5150364B9DC4542BA0DbBc85",
+            quoterV2 = "0xbe0F5544EC67e9B3b2D979aaA43f18Fd87E6257F",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
         ),
         ChainSpec(
             id = "sonic",
@@ -186,7 +194,11 @@ object ChainRegistry {
         TokenSpec("bnb", "USDT", "Tether USD", "0x55d398326f99059fF775485246999027B3197955", 18, true),
         // Avalanche
         TokenSpec("avax", "WAVAX", "Wrapped AVAX", "0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7", 18),
-        TokenSpec("avax", "USDC", "USD Coin", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", 6, true)
+        TokenSpec("avax", "USDC", "USD Coin", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", 6, true),
+        // Sonic
+        TokenSpec("sonic", "wS", "Wrapped Sonic", "0x039e2fB66102314Ce7b64Ce5Ce3E5183bc94aD38", 18),
+        TokenSpec("sonic", "USDC", "USD Coin", "0x29219dd400f2Bf60E5a23d13Be72B486D4038894", 6, true),
+        TokenSpec("sonic", "USDT", "Tether USD (bridged)", "0x6047828dc181963ba44974801FF68e538dA5eaF9", 6, true)
     )
 
     /** Verified EVM flash lenders, zero-fee first within each chain. */
@@ -308,6 +320,43 @@ object ChainRegistry {
             callbackName = "executeOperation", verified = true,
             verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
             isAaveFork = true, supportsMultiAsset = true
+        ),
+        // Optimism Balancer V2 Vault (canonical deployment, live code verified)
+        FlashLenderSpec(
+            id = "opt_balancer_v2", chainId = "opt", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
+        ),
+        // Polygon Balancer V2 Vault
+        FlashLenderSpec(
+            id = "poly_balancer_v2", chainId = "poly", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
+        ),
+        // BNB Balancer V2 Vault
+        FlashLenderSpec(
+            id = "bnb_balancer_v2", chainId = "bnb", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
+        ),
+        // Avalanche Balancer V2 Vault
+        FlashLenderSpec(
+            id = "avax_balancer_v2", chainId = "avax", name = "Balancer V2 Vault",
+            address = "0xBA12222222228d8Ba445958a75a0704d566BF2C8", feeBps = 0,
+            callbackName = "receiveFlashLoan", verified = true,
+            verificationNote = "Canonical Vault deployment, live code verified", supportsMultiAsset = true
+        ),
+        // Sonic Aave V3
+        FlashLenderSpec(
+            id = "sonic_aave_v3", chainId = "sonic", name = "Aave V3",
+            address = "0x5362dBb1e601abF3a4c14c22ffEdA64042E5eAA3",
+            providerAddress = "0x5C2e738F6E27bCE0F7558051Bf90605dD6176900", feeBps = 5,
+            callbackName = "executeOperation", verified = true,
+            verificationNote = "Live getPool() and FLASHLOAN_PREMIUM_TOTAL() = 5 bps",
+            isAaveFork = true, supportsMultiAsset = true
         )
     )
 
@@ -342,6 +391,30 @@ object ChainRegistry {
             FlashAbi.KYBER_META_ROUTER_V2,
             "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45" // Uniswap SwapRouter02
         )
+        "opt" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45" // Uniswap SwapRouter02
+        )
+        "poly" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45" // Uniswap SwapRouter02
+        )
+        "bnb" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2" // Uniswap SwapRouter02
+        )
+        "avax" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0xbb00FF08d01D300023C629E8fFfFcb65A5a578cE" // Uniswap SwapRouter02
+        )
+        "sonic" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2
+        )
         "rh" -> listOf(TradeAbi.UNIVERSAL_ROUTER, TradeAbi.PERMIT2, TradeAbi.EXPECTED_POOL_MANAGER)
         else -> listOf(FlashAbi.PARASWAP_AUGUSTUS_V6, FlashAbi.KYBER_META_ROUTER_V2)
     }.distinct()
@@ -370,6 +443,39 @@ object ChainRegistry {
             "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
             "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
             "0x794a61358D6845594F94dc1DB02A252b5b4814aD"
+        )
+        "opt" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+            "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
+            "0x794a61358D6845594F94dc1DB02A252b5b4814aD"
+        )
+        "poly" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+            "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
+            "0x794a61358D6845594F94dc1DB02A252b5b4814aD"
+        )
+        "bnb" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2",
+            "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
+            "0x6807dc923806fE8Fd134338EABCA509979a7e0cB"
+        )
+        "avax" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0xbb00FF08d01D300023C629E8fFfFcb65A5a578cE",
+            "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
+            "0x794a61358D6845594F94dc1DB02A252b5b4814aD"
+        )
+        "sonic" -> listOf(
+            FlashAbi.PARASWAP_AUGUSTUS_V6,
+            FlashAbi.KYBER_META_ROUTER_V2,
+            "0x5362dBb1e601abF3a4c14c22ffEdA64042E5eAA3"
         )
         "rh" -> listOf(
             TradeAbi.UNIVERSAL_ROUTER,

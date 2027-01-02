@@ -66,7 +66,7 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - NOT done yet (honest):
   - New engine (3.1-3.7): live pool-state/indexer/local-math engine NOT implemented; scanner still uses aggregator HTTP quotes + Uniswap v3 quoter. Arbitrum forced-green/speed still not proven on new engine.
   - Executor v4 full strategy functions (DssFlash/Uni v2-v3 flash callbacks/PSM/Liquity/Maker/liquidations/4626/Balancer/Curve/Solidly/Bancor/Uni v1/v4 adapters) NOT implemented; contract is v4 version bump only.
-  - New chains lenders/routers/venues verified: only Sonic skeleton added; no verified lender/router sets for opt/poly/bnb/avax/sonic yet.
+  - New chains lenders/routers/venues verified: added live-code-verified Aave V3 lenders for Sonic; Balancer V2 Vault lenders for opt/poly/bnb/avax; Uniswap SwapRouter02 routers for opt/poly/bnb/avax; Sonic tokens wS/USDC/USDT; quoterV2 + Multicall3 for opt/poly/bnb/avax. (Pool-state scanner/engine still pending.)
   - Strategies C-G (Legacy/Peg/Vault rate/Keeper/Liquidation) not implemented.
   - Deployment page does not yet read live on-chain supported functions beyond version/code presence; no deploy-gas estimate.
   - Proof jobs/reports for Round 10 not run. Live scan / matrix / speed / soak / emulator not refreshed.
