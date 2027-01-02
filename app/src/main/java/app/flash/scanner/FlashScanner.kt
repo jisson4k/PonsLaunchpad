@@ -99,7 +99,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     private val gasCache = ConcurrentHashMap<String, Pair<Long, GasInfo>>()
     private val decimalsCache = ConcurrentHashMap<String, Int>()
     private val liquidityCache = ConcurrentHashMap<String, Pair<Long, BigInteger>>()
-    private var liquidityLoadedFromDisk = false
+    // Round 12 STEP A: never load liquidity from disk cache (stale zeros poisoned prior runs).
+    private var liquidityLoadedFromDisk = true
 
     private val _lastCycle = MutableStateFlow<CycleStats?>(null)
     override val lastCycle: StateFlow<CycleStats?> = _lastCycle.asStateFlow()
@@ -289,6 +290,16 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         } else {
             feedStatus[chain.id] = "POLLING · blk $headBlock · HTTP $rpcUrl"
         }
+        // Round 12 STEP A: warm up lender balances on a possibly lazily-loading fork so the first
+        // real read does not come back 0.
+        runCatching {
+            val warmAsset = ChainRegistry.tokensForChain(chain.id).firstOrNull { it.address.equals(chain.wrappedNative, true) }
+            if (warmAsset != null) {
+                for (l in ChainRegistry.lendersForChain(chain.id)) {
+                    if (l.verified) runCatching { lenderLiquidity(chain, rpcUrl, l, warmAsset) }
+                }
+            }
+        }
         val gas = gasFor(chain, rpcUrl, nativePrice)
         if (gas == null) {
             errors[chain.id] = "${chain.name}: gas fee read failed"
@@ -462,35 +473,26 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     }
 
     private suspend fun lenderLiquidity(chain: ChainSpec, rpcUrl: String, lender: app.flash.data.FlashLenderSpec, asset: TokenSpec): BigInteger {
-        if (!liquidityLoadedFromDisk) {
-            liquidityLoadedFromDisk = true
-            deps.cache?.let { c ->
-                val (amounts, at) = c.loadLiquidity()
-                amounts.forEach { (k, v) -> liquidityCache[k] = (at[k] ?: 0L) to v }
-            }
-        }
         val key = "${chain.id}_${lender.id}_${asset.address.lowercase(Locale.US)}"
         val now = System.currentTimeMillis()
-        liquidityCache[key]?.let { (at, v) -> if (now - at < 10_000L) return v }
-        // Retry transient RPC failures (429 / timeout through public endpoints on a fork). A failed
-        // balance read must not look like "lender holds nothing" and hide the whole pair.
+        liquidityCache[key]?.let { (at, v) -> if (now - at < 10_000L && v.signum() > 0) return v }
+        // Round 12 STEP A: retry up to 5 times with 500 ms on a zero/null result. Anvil forks load
+        // state lazily; a single balanceOf can come back 0 or null on the first touch. Never cache 0.
         var fetched: BigInteger? = null
-        for (attempt in 1..3) {
+        for (attempt in 1..5) {
             val res = runCatching {
-                // Read balanceOf(vault) of the loan token at the fork block from the real token
-                // contract. The lender address is the vault/pool that holds the underlying asset
-                // (Balancer/Morpho vault, Aave V3 pool, ...); reading aToken balances instead
-                // returns 0 and hides real liquidity.
                 TradeAbi.words(deps.evmRpc.ethCall(rpcUrl, asset.address, TradeAbi.erc20BalanceOf(lender.address)).getOrNull()).firstOrNull()
             }.getOrNull()
-            if (res != null) { fetched = res; break }
-            if (attempt < 3) kotlinx.coroutines.delay(300L * attempt)
+            if (res != null && res.signum() > 0) { fetched = res; break }
+            if (res != null && res.signum() == 0) {
+                // Accept a real zero only after the last attempt.
+                if (attempt == 5) { fetched = BigInteger.ZERO; break }
+            }
+            if (attempt < 5) kotlinx.coroutines.delay(500L)
         }
-        val value = fetched ?: run {
-            // Keep the last known good value (if any) instead of caching a fake zero.
-            liquidityCache[key]?.second ?: BigInteger.ZERO
-        }
-        if (fetched != null) liquidityCache[key] = now to value
+        val value = fetched ?: (liquidityCache[key]?.second ?: BigInteger.ZERO)
+        // Round 12 STEP A: never cache a zero balance.
+        if (value.signum() > 0) liquidityCache[key] = now to value
         return value
     }
 

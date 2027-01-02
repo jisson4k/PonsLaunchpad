@@ -183,6 +183,7 @@ State: IN PROGRESS.
 - Base lender read fixed: balanceOf(vault) on real token contract (b65ceda2).
 - localBestOut now tries the next Uni v3 fee tier when the excluded (buy) pool matches (ec59300b).
 ### NEXT (updated 2027-01-02)
+- STEP A: lenderLiquidity now retries 5x/500ms on zero, never caches 0, skips disk cache, warms up on scanChain. Commit [proof].
 - Pushed lender read + localBestOut fixes; triggering [proof] run to verify Base forced-green on the fork.
 - If Base still red with 'no verified lender holds WETH/USDC', implement USDC-borrow fallback in scanPair (borrow primary stablecoin when native lender missing).
 - STEP B: VenueRegistry per chain (addresses verified, cited).
