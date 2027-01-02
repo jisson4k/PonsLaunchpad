@@ -173,28 +173,39 @@ class SpeedProofTest {
         val nonceBefore = rpc.getNonce(rpcUrl, from).getOrNull()
         val tx = rpc.sendSignedTransaction(chain, rpcUrl, key, from, to, data, value, BigInteger.valueOf(gasLimit))
         if (tx is EvmTxResult.Sent) {
-            return pollReceipt(rpc, rpcUrl, tx.txHash, 90_000L)
+            val rc = pollReceipt(rpc, rpcUrl, tx.txHash, 90_000L)
+            if (rc != null) return rc
+            // Arbitrum anvil can mine the tx but hash/receipt lookup can lag or mismatch; recover by nonce.
+            if (nonceBefore != null) {
+                val recovered = waitReceiptByNonce(rpc, rpcUrl, from, nonceBefore, 90_000L)
+                if (recovered != null) return recovered
+            }
+            assertTrue("receipt not mined for ${tx.txHash}", false)
+            return null
         }
         val msg = (tx as EvmTxResult.Error).message
         // Anvil can mine the tx but the HTTP response can time out; recover by nonce check.
         if (msg.contains("timeout", ignoreCase = true) && nonceBefore != null) {
-            val end = System.currentTimeMillis() + 90_000L
-            while (System.currentTimeMillis() < end) {
-                val nonceNow = rpc.getNonce(rpcUrl, from).getOrNull()
-                if (nonceNow != null && nonceNow > nonceBefore) {
-                    val rc = receiptByNonce(rpc, rpcUrl, from, nonceBefore)
-                    if (rc != null) return rc
-                }
-                delay(500L)
-            }
+            val recovered = waitReceiptByNonce(rpc, rpcUrl, from, nonceBefore, 120_000L)
+            if (recovered != null) return recovered
         }
         assertTrue("send failed: $tx", tx is EvmTxResult.Sent)
         return null
     }
 
+    private suspend fun waitReceiptByNonce(rpc: EvmRpcClient, rpcUrl: String, from: String, nonce: BigInteger, timeoutMs: Long): EvmReceipt? {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val rc = receiptByNonce(rpc, rpcUrl, from, nonce)
+            if (rc != null) return rc
+            delay(500L)
+        }
+        return null
+    }
+
     private suspend fun receiptByNonce(rpc: EvmRpcClient, rpcUrl: String, from: String, nonce: BigInteger): EvmReceipt? {
         val bn = rpc.getBlockNumber(rpcUrl).getOrNull() ?: return null
-        for (b in bn downTo (bn - 20).coerceAtLeast(0L)) {
+        for (b in bn downTo (bn - 80).coerceAtLeast(0L)) {
             val block = runCatching {
                 val body = org.json.JSONArray().put(org.json.JSONObject().apply {
                     put("jsonrpc", "2.0"); put("id", 1); put("method", "eth_getBlockByNumber")

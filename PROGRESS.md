@@ -42,3 +42,9 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - Local fixes ready: DAI full-balance fork test added (`testForkEthFullBalanceDaiTwoLeg`); E2E diagnostics null-safe; SpeedProofTest sendAndWait recovers timeout by nonce+receipt lookup; ForkGreenExecutor keeps anvil tail/alive in error and waits 90s.
 - Local checks: `forge build` PASS; `./gradlew :app:compileDebugUnitTestKotlin` PASS.
 - Next: wait for run 53207878139 to finish, read live-scan/emulator results, then push one batched `[proof]` commit.
+
+## Update (run 86, 2027-01-02)
+- CI 53222959993 (head 39a4d588) finished: PASS foundry/soak/speed(base)/e2e/forced-profit(eth,base)/unit-lint-apk/emulator/live-scan. FAIL forced-profit(arb)=receipt not mined after send (tx mined in anvil log but hash receipt lookup missed) and speed(arb)=send timeout + nonce recovery miss.
+- Live-scan (run 86) PASSED but found 0 verified greens (greenPairsEverFound=0, greenOpportunityRows=0, greenForkExecutionsTotal=0). Best near-miss: eth WETH/USDC $1545.82 net +$0.192 (not green/verified). W6.2 not proven.
+- Local fix (this chat): ForkGreenExecutor now recovers by nonce when receipt poll misses after a Sent tx (scans 80 blocks, 90s window). SpeedProofTest sendAndWait now recovers by nonce on both timeout and receipt-miss. E2EProfitableTradeForkTest send/deploy/poll hardened with same nonce recovery. `./gradlew :app:compileDebugUnitTestKotlin` PASS (JAVA_HOME=tools/jdk-21).
+- Next: merge remote proof commits, push batched [proof] fix, watch new CI run, then handle remaining DONE/W6.2 honestly and release when CI is fully green.

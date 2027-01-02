@@ -167,11 +167,24 @@ object ForkGreenExecutor {
                 }
             }
             val tSend = System.currentTimeMillis()
-            val rc = pollReceipt(rpc, forkUrl, hash, 90_000L)
+            var resolvedHash = hash
+            var rc = pollReceipt(rpc, forkUrl, resolvedHash, 90_000L)
+            if (rc == null && nonceBefore != null) {
+                // Arbitrum anvil can mine the tx but the hash/receipt lookup can lag or mismatch; recover by nonce.
+                val recoverEnd = System.currentTimeMillis() + 90_000L
+                while (System.currentTimeMillis() < recoverEnd && rc == null) {
+                    val h = receiptHashByNonce(rpc, forkUrl, owner, nonceBefore)
+                    if (h != null) {
+                        resolvedHash = h
+                        rc = pollReceipt(rpc, forkUrl, resolvedHash, 30_000L)
+                    }
+                    if (rc == null) delay(500L)
+                }
+            }
             val tReceipt = System.currentTimeMillis()
             if (rc == null) {
                 val tail = runCatching { logFile.takeIf { it.exists() }?.readText()?.takeLast(800).orEmpty() }.getOrDefault("")
-                return started.copy(ethCallOk = true, ethCallReason = "ok", txHash = hash, error = "receipt not mined anvilAlive=${proc?.isAlive} anvilTail=$tail")
+                return started.copy(ethCallOk = true, ethCallReason = "ok", txHash = resolvedHash, error = "receipt not mined anvilAlive=${proc?.isAlive} anvilTail=$tail")
             }
             val ownerAfter = erc20Balance(rpc, forkUrl, green.tokenInAddress, owner)
             val profitHuman = LoanSizing.rawToHuman(ownerAfter.subtract(ownerBefore), green.tokenInDecimals)
@@ -182,7 +195,7 @@ object ForkGreenExecutor {
                 ethCallOk = true,
                 ethCallReason = "ok",
                 receiptStatusOk = rc.statusOk,
-                txHash = hash,
+                txHash = resolvedHash,
                 forkNetUsd = profitHuman * tokenUsd,
                 actualProfitHuman = profitHuman,
                 actualProfitUsd = profitHuman * tokenUsd,
@@ -202,7 +215,7 @@ object ForkGreenExecutor {
 
     private suspend fun receiptHashByNonce(rpc: EvmRpcClient, forkUrl: String, from: String, nonce: BigInteger): String? {
         val bn = rpc.getBlockNumber(forkUrl).getOrNull() ?: return null
-        for (b in bn downTo (bn - 20).coerceAtLeast(0L)) {
+        for (b in bn downTo (bn - 80).coerceAtLeast(0L)) {
             val body = org.json.JSONArray().put(org.json.JSONObject().apply {
                 put("jsonrpc", "2.0"); put("id", 1); put("method", "eth_getBlockByNumber")
                 put("params", org.json.JSONArray().put("0x" + java.lang.Long.toHexString(b)).put(true))

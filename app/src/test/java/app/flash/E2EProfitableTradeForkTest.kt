@@ -247,10 +247,34 @@ class E2EProfitableTradeForkTest {
 
     private suspend fun deployExecutor(rpc: EvmRpcClient, chain: app.flash.data.ChainSpec, rpcUrl: String, key: String, from: String, bytecode: String, targets: List<String>): String? {
         val initCode = FlashAbi.executorConstructorCalldata(bytecode, targets)
+        val nonceBefore = rpc.getNonce(rpcUrl, from).getOrNull()
         val tx = rpc.sendSignedDeployment(chain, rpcUrl, key, from, initCode)
         println("E2E DEPLOY send result: $tx")
-        assertTrue("deploy send failed: $tx", tx is EvmTxResult.Sent)
-        val rc = pollReceipt(rpc, rpcUrl, (tx as EvmTxResult.Sent).txHash, 60_000L)
+        var hash: String? = null
+        if (tx is EvmTxResult.Sent) {
+            hash = tx.txHash
+        } else {
+            val msg = (tx as EvmTxResult.Error).message
+            if (msg.contains("timeout", ignoreCase = true) && nonceBefore != null) {
+                val end = System.currentTimeMillis() + 120_000L
+                while (System.currentTimeMillis() < end && hash == null) {
+                    hash = receiptHashByNonce(rpc, rpcUrl, from, nonceBefore)
+                    if (hash == null) delay(500L)
+                }
+            }
+            if (hash == null) {
+                assertTrue("deploy send failed: $tx", false)
+                return null
+            }
+        }
+        var rc = pollReceipt(rpc, rpcUrl, hash!!, 90_000L)
+        if (rc == null && nonceBefore != null) {
+            val h = waitReceiptByNonce(rpc, rpcUrl, from, nonceBefore, 90_000L)?.let { found ->
+                // waitReceiptByNonce already polled; return it by re-polling its hash is awkward.
+                found
+            }
+            if (h != null) rc = h
+        }
         println("E2E DEPLOY receipt: $rc")
         assertNotNull("deploy not mined", rc)
         assertTrue("deploy reverted (receipt=$rc)", rc!!.statusOk)
@@ -264,14 +288,81 @@ class E2EProfitableTradeForkTest {
     }
 
     private suspend fun sendAndWait(rpc: EvmRpcClient, chain: app.flash.data.ChainSpec, rpcUrl: String, key: String, from: String, to: String, data: String, value: BigInteger, gasLimit: Long): EvmReceipt? {
-        val hash = sendTx(rpc, chain, rpcUrl, key, from, to, data, value, gasLimit)
-        return pollReceipt(rpc, rpcUrl, hash, 60_000L)
+        val nonceBefore = rpc.getNonce(rpcUrl, from).getOrNull()
+        val tx = rpc.sendSignedTransaction(chain, rpcUrl, key, from, to, data, value, BigInteger.valueOf(gasLimit))
+        if (tx is EvmTxResult.Sent) {
+            val rc = pollReceipt(rpc, rpcUrl, tx.txHash, 90_000L)
+            if (rc != null) return rc
+            if (nonceBefore != null) {
+                val recovered = waitReceiptByNonce(rpc, rpcUrl, from, nonceBefore, 90_000L)
+                if (recovered != null) return recovered
+            }
+            return null
+        }
+        val msg = (tx as EvmTxResult.Error).message
+        if (msg.contains("timeout", ignoreCase = true) && nonceBefore != null) {
+            val recovered = waitReceiptByNonce(rpc, rpcUrl, from, nonceBefore, 120_000L)
+            if (recovered != null) return recovered
+        }
+        assertTrue("send failed: $tx", tx is EvmTxResult.Sent)
+        return null
     }
 
     private suspend fun sendTx(rpc: EvmRpcClient, chain: app.flash.data.ChainSpec, rpcUrl: String, key: String, from: String, to: String, data: String, value: BigInteger, gasLimit: Long): String {
+        val nonceBefore = rpc.getNonce(rpcUrl, from).getOrNull()
         val tx = rpc.sendSignedTransaction(chain, rpcUrl, key, from, to, data, value, BigInteger.valueOf(gasLimit))
-        assertTrue("send failed: $tx", tx is EvmTxResult.Sent)
-        return (tx as EvmTxResult.Sent).txHash
+        if (tx is EvmTxResult.Sent) return tx.txHash
+        val msg = (tx as EvmTxResult.Error).message
+        if (msg.contains("timeout", ignoreCase = true) && nonceBefore != null) {
+            val end = System.currentTimeMillis() + 120_000L
+            while (System.currentTimeMillis() < end) {
+                val h = receiptHashByNonce(rpc, rpcUrl, from, nonceBefore)
+                if (h != null) return h
+                delay(500L)
+            }
+        }
+        throw AssertionError("send failed: $tx")
+    }
+
+    private suspend fun waitReceiptByNonce(rpc: EvmRpcClient, rpcUrl: String, from: String, nonce: BigInteger, timeoutMs: Long): EvmReceipt? {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val h = receiptHashByNonce(rpc, rpcUrl, from, nonce)
+            if (h != null) {
+                val rc = pollReceipt(rpc, rpcUrl, h, 30_000L)
+                if (rc != null) return rc
+            }
+            delay(500L)
+        }
+        return null
+    }
+
+    private suspend fun receiptHashByNonce(rpc: EvmRpcClient, rpcUrl: String, from: String, nonce: BigInteger): String? {
+        val bn = rpc.getBlockNumber(rpcUrl).getOrNull() ?: return null
+        for (b in bn downTo (bn - 80).coerceAtLeast(0L)) {
+            val block = runCatching {
+                val body = org.json.JSONArray().put(org.json.JSONObject().apply {
+                    put("jsonrpc", "2.0"); put("id", 1); put("method", "eth_getBlockByNumber")
+                    put("params", org.json.JSONArray().put("0x" + java.lang.Long.toHexString(b)).put(true))
+                }).toString()
+                val req = okhttp3.Request.Builder().url(rpcUrl)
+                    .post(body.toRequestBody("application/json".toMediaType())).build()
+                okhttp3.OkHttpClient().newCall(req).execute().use { it.body?.string().orEmpty() }
+            }.getOrNull() ?: continue
+            val obj = runCatching { org.json.JSONObject(block).optJSONObject("result") }.getOrNull() ?: continue
+            val txs = obj.optJSONArray("transactions") ?: continue
+            for (i in 0 until txs.length()) {
+                val t = txs.optJSONObject(i) ?: continue
+                if (!t.optString("from").equals(from, ignoreCase = true)) continue
+                val n = t.optString("nonce").removePrefix("0x")
+                val txNonce = if (n.isEmpty()) BigInteger.ZERO else BigInteger(n, 16)
+                if (txNonce == nonce) {
+                    val hash = t.optString("hash")
+                    if (hash.startsWith("0x")) return hash
+                }
+            }
+        }
+        return null
     }
 
     private suspend fun erc20Balance(rpc: EvmRpcClient, rpcUrl: String, token: String, account: String): BigInteger =
