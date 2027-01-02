@@ -3,6 +3,7 @@ package app.flash.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +47,11 @@ fun PonsFlashApp(viewModel: FlashViewModel) {
 
     PonsFlashTheme(themeMode = state.settings.themeMode) {
       CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides (navParent ?: navOwner)) {
+        // Round 10: system back behaves like the top-bar arrow.
+        BackHandler(enabled = state.settingsOpen || state.selectedTab != AppTab.DISCOVER) {
+            if (state.settingsOpen) viewModel.navigateSettingsBack()
+            else viewModel.selectTab(AppTab.DISCOVER)
+        }
         Scaffold(
             topBar = { FlashHeader(state = state, viewModel = viewModel) },
             bottomBar = {

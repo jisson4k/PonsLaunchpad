@@ -124,6 +124,25 @@ object ChainRegistry {
             uniV4PoolManager = "0x06380C0e0912312B5150364B9DC4542BA0DbBc85"
         ),
         ChainSpec(
+            id = "sonic",
+            name = "Sonic",
+            family = ChainFamily.EVM,
+            chainId = 146L,
+            nativeSymbol = "S",
+            nativeDecimals = 18,
+            // Source: Sonic Labs docs (https://docs.soniclabs.com/sonic/build-on-sonic/getting-started)
+            defaultRpcUrl = "https://rpc.soniclabs.com",
+            fallbackRpcUrls = listOf("https://rpc.ankr.com/sonic_mainnet"),
+            explorerBaseUrl = "https://sonicscan.org",
+            dexScreenerId = "sonic",
+            kyberChainSlug = "",
+            // wS (wrapped Sonic) per Sonic docs: 0x039e2fB66102314Ce7b64Ce5Ce3E5183bc94aD38
+            wrappedNative = "0x039e2fB66102314Ce7b64Ce5Ce3E5183bc94aD38",
+            uniV4PoolManager = "",
+            quoterV2 = "",
+            multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11" // canonical Multicall3 deployment
+        ),
+        ChainSpec(
             id = "rh",
             name = "Robinhood Chain",
             family = ChainFamily.EVM,

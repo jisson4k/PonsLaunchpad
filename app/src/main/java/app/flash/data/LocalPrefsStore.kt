@@ -25,6 +25,7 @@ class LocalPrefsStore(context: Context) {
             put("manualSlippageBps", settings.manualSlippageBps)
             put("manualMinNetUsd", settings.manualMinNetUsd)
             put("strategyChip", settings.strategyChip.name)
+            put("enabledStrategies", org.json.JSONArray().apply { settings.enabledStrategies.forEach { put(it.name) } })
             put("starredDealIds", JSONArray(settings.starredDealIds.toList()))
         }
         prefs.edit().putString(KEY_SETTINGS, obj.toString()).apply()
@@ -73,6 +74,20 @@ class LocalPrefsStore(context: Context) {
                 manualMinNetUsd = o.optDouble("manualMinNetUsd", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
                 strategyChip = runCatching { StrategyChip.valueOf(o.optString("strategyChip")) }
                     .getOrDefault(StrategyChip.ALL),
+                enabledStrategies = runCatching {
+                    val arr = o.optJSONArray("enabledStrategies")
+                    if (arr == null) {
+                        // migrate old single-chip pref
+                        val chip = runCatching { StrategyChip.valueOf(o.optString("strategyChip")) }.getOrDefault(StrategyChip.ALL)
+                        chip.strategies
+                    } else {
+                        buildSet {
+                            for (i in 0 until arr.length()) {
+                                runCatching { FlashStrategy.valueOf(arr.optString(i)) }.getOrNull()?.let { add(it) }
+                            }
+                        }.ifEmpty { FlashStrategy.DEFAULT_ENABLED }
+                    }
+                }.getOrDefault(FlashStrategy.DEFAULT_ENABLED),
                 starredDealIds = stars
             )
         }.getOrDefault(FlashSettings())

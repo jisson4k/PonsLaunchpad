@@ -48,6 +48,7 @@ import app.flash.data.AppTab
 import app.flash.data.ExecutionMode
 import app.flash.data.FlashSettings
 import app.flash.data.ScanSizes
+import app.flash.data.FlashStrategy
 import app.flash.data.StrategyChip
 import app.flash.execution.ExecBadge
 import app.flash.execution.ExecPhase
@@ -135,21 +136,21 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                 }
             }
 
-            // 1. C2: strategy chips All / Arbitrage / Triangular. Exactly one selected; tapping filters now.
+            // 1. Strategy toggles (Round 10): each strategy is a chip; Auto Flash is on the same row.
             item(key = "chips") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("strategy_chips_row")) {
-                    StrategyChip.entries.forEach { chip ->
-                        val on = state.settings.strategyChip == chip
+                    FlashStrategy.entries.forEach { strat ->
+                        val on = strat in state.settings.enabledStrategies
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceVariant)
-                                .clickable { viewModel.setStrategyChip(chip) }
+                                .clickable { viewModel.toggleStrategy(strat) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("strategy_chip_${chip.name.lowercase()}")
+                                .testTag("strategy_chip_${strat.name.lowercase()}")
                         ) {
                             Text(
-                                text = chip.label,
+                                text = strat.label,
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 maxLines = 1
@@ -462,6 +463,20 @@ private fun DealCard(
                         Text("⚡", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
                     }
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MiuixTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .testTag("deal_strategy_pill_${deal.id}")
+            ) {
+                Text(
+                    text = deal.best.strategy.pill,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1
+                )
             }
             Text(
                 text = "${amount(best.amountInHuman)} ${best.tokenInSymbol} · ${best.routeLabel} · ${best.loanFeeLabel}",

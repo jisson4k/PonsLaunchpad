@@ -55,14 +55,24 @@ data class FlashLenderSpec(
     val supportsMultiAsset: Boolean = false
 )
 
-enum class FlashStrategy(val label: String) {
-    ARBITRAGE("Arbitrage"),
-    TRIANGULAR("Triangular")
+enum class FlashStrategy(val label: String, val pill: String) {
+    ARBITRAGE("Arbitrage", "Arbitrage"),
+    TRIANGULAR("Triangle", "Triangle"),
+    LEGACY("Legacy", "Legacy"),
+    PEG("Peg", "Peg"),
+    VAULT_RATE("Vault rate", "Vault rate"),
+    KEEPER("Keeper", "Keeper"),
+    LIQUIDATION("Liquidation", "Liquidation");
+
+    companion object {
+        /** Strategies that have scanner+executor support in this build by default. */
+        val DEFAULT_ENABLED: Set<FlashStrategy> = setOf(ARBITRAGE, TRIANGULAR)
+    }
 }
 
-/** Single-select Discover strategy chip (C2). All = both strategies. */
+/** Legacy single-select chip kept for compatibility with old prefs; UI uses per-strategy toggles. */
 enum class StrategyChip(val label: String, val strategies: Set<FlashStrategy>) {
-    ALL("All", setOf(FlashStrategy.ARBITRAGE, FlashStrategy.TRIANGULAR)),
+    ALL("All", FlashStrategy.entries.toSet()),
     ARBITRAGE("Arbitrage", setOf(FlashStrategy.ARBITRAGE)),
     TRIANGULAR("Triangular", setOf(FlashStrategy.TRIANGULAR))
 }
@@ -170,8 +180,10 @@ data class FlashSettings(
     val manualLoanSizeUsd: Double = 1_000.0,
     val manualSlippageBps: Int = 10,
     val manualMinNetUsd: Double = 0.0,
-    // C2: single-select strategy chip, persisted across restarts.
+    // C2: single-select strategy chip, persisted across restarts (legacy).
     val strategyChip: StrategyChip = StrategyChip.ALL,
+    // Round 10: per-strategy toggles. Only enabled strategies are scanned and auto-sent.
+    val enabledStrategies: Set<FlashStrategy> = FlashStrategy.DEFAULT_ENABLED,
     // C4: starred deals pin to the top and notify when they turn green.
     val starredDealIds: Set<String> = emptySet()
 ) {
@@ -190,7 +202,7 @@ data class FlashSettings(
         get() = if (executionMode == ExecutionMode.MANUAL) manualMinNetUsd.coerceAtLeast(0.0) else 0.0
 
     companion object {
-        const val APP_VERSION = "1.5.0"
+        const val APP_VERSION = "1.6.0"
         const val VERSION_CODE = 22
         /** B2 owner rule: any net above $0 after loan fee and gas is green and sendable. */
         const val GREEN_MIN_NET_USD = 0.0
@@ -207,7 +219,7 @@ data class FlashSettings(
         /** W1.2: a green is fresh for 1 block on Ethereum and 2 blocks on Base/Arbitrum. */
         fun maxGreenAgeBlocks(chainId: String): Long = if (chainId == "eth") 1L else 2L
         /** W2.4: executorVersion() of the FlashExecutor build this app ships. */
-        const val CURRENT_EXECUTOR_VERSION = 3
+        const val CURRENT_EXECUTOR_VERSION = 4
     }
 }
 

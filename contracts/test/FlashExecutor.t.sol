@@ -277,7 +277,7 @@ contract FlashExecutorTest {
         address[] memory allow = new address[](1);
         allow[0] = address(spender);
         FlashExecutor ex = new FlashExecutor(allow);
-        require(ex.executorVersion() == 3, "executorVersion must be 3");
+        require(ex.executorVersion() == 4, "executorVersion must be 4");
 
         FlashExecutor.Step[] memory steps = new FlashExecutor.Step[](1);
         steps[0] = FlashExecutor.Step({

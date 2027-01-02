@@ -34,7 +34,9 @@ object ExecutorDiscovery {
         "0xd90c8cf80adf2721b55aab375235efecbb8da1086252b92be6a3378298619a34",
         // v1.4.0 intermediate builds: git b71ed77 and d26da40 (same compiler settings)
         "0x76c5f3a026ba8921181a3c53c262fd70080c5b06c19d2a5dd45d405e898dc5be",
-        "0x3c21a2417b3a6af83f8b82363438c0821075afcd098abf69f0996fd779b52a91"
+        "0x3c21a2417b3a6af83f8b82363438c0821075afcd098abf69f0996fd779b52a91",
+        // flash-v1.5.0 runtime (v3, per-call approvals reset, solc 0.8.24/200/cancun, owner word zeroed)
+        "0x59042d29877e9f716164731b081aa42f658f8e387598e629d82da06c231fec99"
     )
 
     /** B2 fallback: function selectors present in every FlashExecutor runtime (sweep, setAllowedTargets,

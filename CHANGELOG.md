@@ -1,5 +1,30 @@
 # Flash — CHANGELOG
 
+## 1.6.0 (Round 10, in progress) — 2027-01-02
+
+Package `app.flash` · versionName `1.6.0` · versionCode `23` · app name **Flash**.
+
+This round includes the Round 9 (v1.5.0) work and continues toward the Round 10 release gate.
+
+### Round 10 changes so far (WIP)
+- Version bumped to 1.6.0 / versionCode 23.
+- FlashExecutor contract bumped to `executorVersion() = 4` (same safe v3 behavior: owner-only, per-call approvals reset to 0, end balance check, no funds left). New runtime embedded; v1.5.0 runtime hash kept in executor recognition.
+- Strategy model expanded (Arbitrage, Triangle, Legacy, Peg, Vault rate, Keeper, Liquidation) with per-strategy toggles persisted across restarts. Discover shows one chip per strategy (same row/height as Auto Flash) and a strategy pill on each card.
+- Android system back now pops settings/sub-screens like the top bar (BackHandler); back on Discover root exits.
+- Settings → Contracts & Deploy shows Up to date / Outdated (missing strategies) per chain and one-tap Upgrade.
+- Chain registry: Sonic added (chain 146, RPC/explorer/wS/canonical Multicall3; lenders/routers pending verification). Robinhood remains disabled (no verified quote source).
+- CI proof jobs already gated to [proof]/[release]/workflow_dispatch; normal push runs build + unit tests + Foundry.
+
+### Round 9 work included (v1.5.0, not released separately)
+- Real greens only (latest-block eth_call verification), block/age on cards, auto downgrade of stale greens.
+- Execute re-picks best size from the ladder + midpoints.
+- Auto Flash ON by default with persisted explicit-stop flag, reason toasts, sent vs landed tracking.
+- Executor v3: per-call approvals reset to 0, force-approve for USDT-style tokens.
+- UI polish: strategy row, wallet pill, flash icons, status line, deal list stability.
+- Proof/CI jobs hardened; forced-green fork tests and speed/soak/live-scan reports.
+
+
+
 ## 1.5.0 (Round 9) — 2027-01-01
 
 Package `app.flash` · versionName `1.5.0` · versionCode `22` · app name **Flash**.

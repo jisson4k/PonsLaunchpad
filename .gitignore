@@ -19,3 +19,4 @@ debug.keystore
 .android-preview/
 contracts/out/
 contracts/cache/
+/tools/

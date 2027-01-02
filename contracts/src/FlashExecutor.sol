@@ -102,7 +102,7 @@ contract FlashExecutor {
     ///         (flash-v1.5.0) grants per-call exact approvals and resets them to 0
     ///         right after each router call (no permanent max approval).
     function executorVersion() external pure returns (uint256) {
-        return 3;
+        return 4;
     }
 
     modifier onlyOwner() {

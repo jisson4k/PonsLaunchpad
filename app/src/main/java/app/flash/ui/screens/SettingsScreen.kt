@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -230,12 +231,17 @@ private fun SettingsContracts(state: FlashUiState, viewModel: FlashViewModel) {
                         }
                         val ver = state.executorVersionByChain[ch.id]
                         if (exec != null && ver != null && ver < app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION) {
-                            Text("Older executor found (v$ver, current v${app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION}). One tap sweeps leftovers and deploys the new one.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, maxLines = 2, modifier = Modifier.testTag("executor_older_${ch.id}"))
+                            val missing = buildList {
+                                add("new strategies (Legacy/Peg/Vault rate/Keeper/Liquidation)")
+                            }
+                            Text("Outdated (v$ver, current v${app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION}; missing: ${missing.joinToString(", ")}). One tap sweeps leftovers and deploys the new one.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, maxLines = 3, modifier = Modifier.testTag("executor_older_${ch.id}"))
                             Button(
                                 onClick = { viewModel.upgradeExecutor(ch.id) },
                                 enabled = !state.walletBusy,
                                 modifier = Modifier.fillMaxWidth().testTag("upgrade_executor_${ch.id}")
-                            ) { Text("Older executor found, upgrade", color = MiuixTheme.colorScheme.onPrimary) }
+                            ) { Text("Upgrade executor", color = MiuixTheme.colorScheme.onPrimary) }
+                        } else if (exec != null && ver != null) {
+                            Text("Up to date (v$ver).", style = MiuixTheme.textStyles.footnote1, color = Color(0xFF2E9E5B), maxLines = 1)
                         }
                         state.deployGasByChain[ch.id]?.let {
                             Text("Est. cost: $it", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)

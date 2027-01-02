@@ -146,7 +146,7 @@ data class FlashUiState(
     /** C2: deal list filtered by the single selected strategy chip. C4: starred deals pinned first. */
     val visibleDeals: List<Deal>
         get() = scanDeals
-            .filter { it.best.strategy in settings.strategyChip.strategies }
+            .filter { it.best.strategy in settings.enabledStrategies }
             .sortedWith(
                 compareByDescending<Deal> { it.id in settings.starredDealIds }
                     .thenByDescending { it.isGreen }
@@ -340,6 +340,20 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleChainsExpanded() = _uiState.update { it.copy(chainsExpanded = !it.chainsExpanded) }
 
+    /** System back: pop settings sub-page, then close settings, else go to Discover. */
+    fun navigateSettingsBack() {
+        val s = _uiState.value
+        if (!s.settingsOpen) {
+            _uiState.update { it.copy(selectedTab = AppTab.DISCOVER) }
+            return
+        }
+        if (s.settingsPage != SettingsPage.HOME) {
+            _uiState.update { it.copy(settingsPage = SettingsPage.HOME, walletSettingsId = null) }
+        } else {
+            _uiState.update { it.copy(settingsOpen = false, settingsPage = SettingsPage.HOME) }
+        }
+    }
+
     // ---------- Settings ----------
     fun setThemeMode(mode: AppThemeMode) {
         val updated = _uiState.value.settings.copy(themeMode = mode)
@@ -384,7 +398,17 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     /** C2: single-select strategy chip; persisted across restarts; filters the list immediately. */
     fun setStrategyChip(chip: StrategyChip) {
-        val updated = _uiState.value.settings.copy(strategyChip = chip)
+        val updated = _uiState.value.settings.copy(strategyChip = chip, enabledStrategies = chip.strategies)
+        prefs.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+        forceScan.trySend(Unit)
+    }
+
+    /** Round 10: per-strategy toggle. Persists across restarts. */
+    fun toggleStrategy(strategy: app.flash.data.FlashStrategy) {
+        val cur = _uiState.value.settings.enabledStrategies
+        val next = if (strategy in cur) cur - strategy else cur + strategy
+        val updated = _uiState.value.settings.copy(enabledStrategies = next)
         prefs.saveSettings(updated)
         _uiState.update { it.copy(settings = updated) }
         forceScan.trySend(Unit)
@@ -792,7 +816,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         val rpcs = s.settings.enabledChainIds.associateWith { id -> rpcUrlFor(ChainRegistry.chainById(id)) }
         val execs = s.settings.enabledChainIds.mapNotNull { id -> s.executorFor(id)?.let { id to it } }.toMap()
         // C2: scan the shown chip strategies plus any starred deal's strategy (C4 rescans stars every cycle).
-        val strategies = s.settings.strategyChip.strategies.toMutableSet()
+        val strategies = s.settings.enabledStrategies.toMutableSet()
         s.scanDeals.filter { it.id in s.settings.starredDealIds }.forEach { strategies.add(it.best.strategy) }
         return ScanRequest(
             enabledChainIds = s.settings.enabledChainIds,
@@ -963,7 +987,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
         }
         synchronized(autoLock) {
             autoState = autoController.onQuote(autoState, deal)
-            val decision = autoController.evaluate(deal, armed, s.settings, autoState, s.settings.strategyChip.strategies)
+            val decision = autoController.evaluate(deal, armed, s.settings, autoState, s.settings.enabledStrategies)
             if (decision is AutoDecision.Skip) {
                 val plainReason = when (decision.reason) {
                     "no executor" -> "No executor on $chainName"

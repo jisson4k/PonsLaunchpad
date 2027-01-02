@@ -48,3 +48,26 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - Live-scan (run 86) PASSED but found 0 verified greens (greenPairsEverFound=0, greenOpportunityRows=0, greenForkExecutionsTotal=0). Best near-miss: eth WETH/USDC $1545.82 net +$0.192 (not green/verified). W6.2 not proven.
 - Local fix (this chat): ForkGreenExecutor now recovers by nonce when receipt poll misses after a Sent tx (scans 80 blocks, 90s window). SpeedProofTest sendAndWait now recovers by nonce on both timeout and receipt-miss. E2EProfitableTradeForkTest send/deploy/poll hardened with same nonce recovery. `./gradlew :app:compileDebugUnitTestKotlin` PASS (JAVA_HOME=tools/jdk-21).
 - Next: merge remote proof commits, push batched [proof] fix, watch new CI run, then handle remaining DONE/W6.2 honestly and release when CI is fully green.
+
+## Round 10 start (this chat, 2027-01-02)
+- Read required files on `pons-flash` (PROGRESS/DONE/DIAGNOSTICS/CHANGELOG/HANDOFF/ADDRESSES/ci/proof). Read CI run 53232754112 (head fdaa915): still in_progress at read time (jobs seen: Foundry build + fork tests + gas report in_progress; Soak test in_progress). Could not read final result because it was not finished.
+- Workspace/tooling proven locally:
+  - JDK 21 (`tools/jdk-21`, Temurin 21.0.7) + Android SDK (`tools/android-sdk`) + Foundry (`tools/foundry`, 1.6.0-nightly) available (symlinked into workspace tools/ for build; not committed).
+  - `cd contracts && forge build` PASS. `forge test --no-match-test Fork` PASS (9 passed, 0 failed) after updating executor version assertion to v4.
+  - `./gradlew --no-daemon testDebugUnitTest` PASS (BUILD SUCCESSFUL). `./gradlew --no-daemon assembleDebug` PASS. `./gradlew --no-daemon compileDebugUnitTestKotlin` PASS after fixes.
+- Code changes (WIP, compiled):
+  - Version bumped to 1.6.0 / versionCode 23 (`app/build.gradle.kts`, `FlashSettings.APP_VERSION`, README/CHANGELOG).
+  - FlashExecutor bumped to `executorVersion() = 4` (same safe v3 behavior). Rebuilt+embedded assets (`flash_executor.bin` sha256=b1f198d1..., runtime keccak owner-zero=0xb93ced5d...). v1.5.0 runtime hash kept in `ExecutorDiscovery.PRIOR_RUNTIME_CODE_HASHES`.
+  - Strategy model expanded (Arbitrage, Triangle, Legacy, Peg, Vault rate, Keeper, Liquidation). Per-strategy toggles persisted (`enabledStrategies` in settings/LocalPrefsStore). Discover shows per-strategy toggle chips and a strategy pill on each deal card. ViewModel filters/scans by enabled strategies.
+  - Back button fix: `BackHandler` pops settings sub-page then closes settings; on non-Discover tab returns to Discover; Discover root exits (matches top-bar behavior).
+  - Settings Contracts & Deploy shows "Up to date (vN)" / "Outdated..." with missing-strategy note and Upgrade button.
+  - Chain registry: added Sonic (chainId 146, rpc.soniclabs.com, sonicscan.org, wS per Sonic docs, canonical Multicall3; lenders/routers not yet verified - BLOCKED pending verified addresses).
+  - CHANGELOG updated with 1.6.0 WIP section including Round 9 work.
+- NOT done yet (honest):
+  - New engine (3.1-3.7): live pool-state/indexer/local-math engine NOT implemented; scanner still uses aggregator HTTP quotes + Uniswap v3 quoter. Arbitrum forced-green/speed still not proven on new engine.
+  - Executor v4 full strategy functions (DssFlash/Uni v2-v3 flash callbacks/PSM/Liquity/Maker/liquidations/4626/Balancer/Curve/Solidly/Bancor/Uni v1/v4 adapters) NOT implemented; contract is v4 version bump only.
+  - New chains lenders/routers/venues verified: only Sonic skeleton added; no verified lender/router sets for opt/poly/bnb/avax/sonic yet.
+  - Strategies C-G (Legacy/Peg/Vault rate/Keeper/Liquidation) not implemented.
+  - Deployment page does not yet read live on-chain supported functions beyond version/code presence; no deploy-gas estimate.
+  - Proof jobs/reports for Round 10 not run. Live scan / matrix / speed / soak / emulator not refreshed.
+- Exact next step: implement pool indexer + local V2 reserve scanner (Multicall3 reserves) for eth/base/arb, wire into scanner as discovery path behind existing verification; then add v4 executor functions needed for arb; then run forced-green proof on eth/base/arb.
