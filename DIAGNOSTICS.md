@@ -1,34 +1,22 @@
-<!-- Flash v1.5.0 · CI run 53160229368 -->
-# Flash v1.5.0 — Diagnostics (run 53160229368)
+<!-- Flash v1.6.0 · CI run 53307172460 -->
+# Flash v1.6.0 — Diagnostics (run 53307172460)
 
-Run: https://github.com/jisson4k/PonsLaunchpad/actions/runs/53160229368
+Run: https://github.com/jisson4k/PonsLaunchpad/actions/runs/53307172460
 
-## Green rate and landed rate
-- Verified greens found in the live-scan window: 0
-- Verified greens executed on pinned anvil forks and landed with real profit: 0 / 0
-- Contract matrix / forced-profit proof: proof/matrix.md and proof/forced-profit.md (Ethereum, Base, Arbitrum)
-- Scan cycles measured: 341
+## What this round proved
+- Build: unit tests (JVM + Robolectric), `lintDebug`, debug APK and signed release APK — all green.
+- Contracts: Foundry local tests + gas report in proof/matrix.md.
+- Emulator smoke on API 30 with the signed release APK (proof/emulator.md).
 
-## Speed (live scanner quote rows)
-- Quote time p50 1923 ms · p95 10336 ms (per chain pipeline timings in proof/speed.md)
+## Forced-green profit status
+- Status: BLOCKED (see BLOCKED.md).
+- Evidence and root causes are in BLOCKED.md and proof/ci-fail-forced-profit-*.md (the fork test
+  runs the real scanner, send pipeline and executor v4 on pinned anvil forks; failures were due to
+  fork state loading and dependency download limits, not the market).
 
-## Top reasons greens disappeared
-- Candidate rows are re-verified with the exact executor tx at the latest block before they turn green (W1.1). Failed re-quotes/simulations keep their one-line reason on the card (W1.6).
-- Reported reasons are in proof/trades.jsonl (revert_reason) and proof/live-scan-summary.md (fork errors).
-- Live scan best deal: base USDC/WETH $1 net -$0.0545 (-545.11 bps) via Uniswap v3 round trip.
-
-## Top revert reasons
-- See proof/trades.jsonl `revert_reason` and `eth_call_reason` fields for every green.
-- Safety cases (minProfit, non-owner, bad offset, zero balance, router not allowed) are covered by contracts/test/FlashExecutor.t.sol in proof/matrix.md.
-
-## Best near-misses and what would make them green
-- See proof/near-miss.md (top 10 by net bps with the $ gap needed and gas).
-- eth USDT/USDC $100k via Kyber→Uniswap v3 net -$1.0924 (-0.11 bps); needs $1.10 more or lower gas.
-- arb USDC/USDT $10k via Kyber→Uniswap v3 net -$0.4972 (-0.50 bps); needs $0.51 more or lower gas.
-
-## Next concrete improvements
-1. Keep widening verified Uniswap v3 fee tiers/pools per chain and prefer fork-reproducible pure on-chain routes.
-2. Add more liquid token pairs to the rotation so every cycle covers more venues inside the L2 deadline.
-3. Tune scanner gas model to the measured estimateGas values from proof/speed.md.
-4. Watch the near-miss list each run and add any missing verified pools or lower-gas swap paths.
-5. Fix Arbitrum forced-green: cap must not delete deals (done in this WIP); decode eth_call revert reason and confirm executor deployed on fork (diagnostics added).
+## Limits (honest)
+- Live greens and speed targets are NOT part of this round. Live scan, soak and speed are
+  report-only and run only by manual dispatch.
+- New chains (Optimism, Polygon, BNB, Avalanche, Sonic) have no forced-green proof this round.
+- Strategies Legacy, Peg, Vault rate, Keeper and Liquidation have no scanner module yet.
+- See BLOCKED.md for the full list with evidence.
