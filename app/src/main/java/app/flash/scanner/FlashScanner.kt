@@ -442,19 +442,29 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         val key = "${chain.id}_${lender.id}_${asset.address.lowercase(Locale.US)}"
         val now = System.currentTimeMillis()
         liquidityCache[key]?.let { (at, v) -> if (now - at < 10_000L) return v }
-        val fetched = runCatching {
-            val holder = if (lender.isAaveFork) {
-                val resData = FlashAbi.decodeAaveReserveData(
-                    deps.evmRpc.ethCall(rpcUrl, lender.address, FlashAbi.aaveGetReserveData(asset.address)).getOrNull()
-                )
-                resData?.aTokenAddress?.takeIf { EvmCrypto.isValidAddress(it) } ?: ""
-            } else lender.address
-            if (holder.isBlank()) BigInteger.ZERO
-            else TradeAbi.words(deps.evmRpc.ethCall(rpcUrl, asset.address, TradeAbi.erc20BalanceOf(holder)).getOrNull()).firstOrNull()
-                ?: BigInteger.ZERO
-        }.getOrDefault(BigInteger.ZERO)
-        liquidityCache[key] = now to fetched
-        return fetched
+        // Retry transient RPC failures (429 / timeout through public endpoints on a fork). A failed
+        // balance read must not look like "lender holds nothing" and hide the whole pair.
+        var fetched: BigInteger? = null
+        for (attempt in 1..3) {
+            val res = runCatching {
+                val holder = if (lender.isAaveFork) {
+                    val resData = FlashAbi.decodeAaveReserveData(
+                        deps.evmRpc.ethCall(rpcUrl, lender.address, FlashAbi.aaveGetReserveData(asset.address)).getOrNull()
+                    )
+                    resData?.aTokenAddress?.takeIf { EvmCrypto.isValidAddress(it) } ?: ""
+                } else lender.address
+                if (holder.isBlank()) null
+                else TradeAbi.words(deps.evmRpc.ethCall(rpcUrl, asset.address, TradeAbi.erc20BalanceOf(holder)).getOrNull()).firstOrNull()
+            }.getOrNull()
+            if (res != null) { fetched = res; break }
+            if (attempt < 3) kotlinx.coroutines.delay(300L * attempt)
+        }
+        val value = fetched ?: run {
+            // Keep the last known good value (if any) instead of caching a fake zero.
+            liquidityCache[key]?.second ?: BigInteger.ZERO
+        }
+        if (fetched != null) liquidityCache[key] = now to value
+        return value
     }
 
     private fun decimalsOf(chain: ChainSpec, @Suppress("UNUSED_PARAMETER") rpcUrl: String, token: TokenSpec): Int {

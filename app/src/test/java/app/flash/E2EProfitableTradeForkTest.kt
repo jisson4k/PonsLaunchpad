@@ -69,8 +69,9 @@ class E2EProfitableTradeForkTest {
         val chainId = System.getenv("E2E_CHAIN")?.trim()?.takeIf { it.isNotEmpty() } ?: "base"
         val skewPoolFee = skewPoolFeeFor(chainId)
         val chain = ChainRegistry.chainById(chainId)
-        // Fork RPCs load state lazily through a public endpoint; give the scan more room on forks.
-        val forkDeadlineMs = if (chainId == "arb") 180_000L else 30_000L
+        // Fork RPCs load state lazily through a public endpoint (local v3/v2 math reads many pool
+        // slots on the first cycle); give the scan room so the first cycle can finish.
+        val forkDeadlineMs = if (chainId == "arb") 180_000L else 120_000L
         val weth = ChainRegistry.tokensForChain(chainId).first { it.symbol == "WETH" }.address
         val usdc = ChainRegistry.tokensForChain(chainId).first { it.symbol == "USDC" }.address
         // Uniswap SwapRouter02 is the verified router for the skew swap (not .last(): v2 routers
@@ -122,7 +123,8 @@ class E2EProfitableTradeForkTest {
         var chosen: app.flash.scanner.Deal? = null
         var chosenOpp: app.flash.scanner.ScanOpportunity? = null
         val diagnostics = StringBuilder()
-        for (cycle in 1..8) {
+        val maxCycles = System.getenv("E2E_MAX_CYCLES")?.trim()?.toIntOrNull() ?: 4
+        for (cycle in 1..maxCycles) {
             val scanner = FlashScanner()
             val deals = runCatching { scanner.scan(request).toList() }.getOrElse { err ->
                 diagnostics.appendLine("cycle $cycle crashed: ${err.message}")
@@ -142,7 +144,7 @@ class E2EProfitableTradeForkTest {
                 chosenOpp = pureUni.best
                 break
             }
-            if (cycle >= 8) {
+            if (cycle >= maxCycles) {
                 chosen = greens.maxByOrNull { it.best.netProfitUsd }
                 chosenOpp = chosen?.best
                 break
