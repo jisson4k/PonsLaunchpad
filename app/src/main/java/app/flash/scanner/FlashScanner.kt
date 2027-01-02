@@ -17,6 +17,7 @@ import app.flash.data.ScanCacheStore
 import app.flash.data.ScanSizes
 import app.flash.data.SwapQuoteResult
 import app.flash.data.TokenSpec
+import app.flash.engine.UniswapV3PoolIndex
 import app.flash.execution.ExecutionMath
 import app.flash.execution.FlashExecutionEngine
 import app.flash.net.SourceRateLimiter
@@ -69,6 +70,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     private val sourceStatus = ConcurrentHashMap<String, String>()
     /** W1.1: fastest-lane verification engine (same quote/build/eth_call path as execution). */
     private val verifier = FlashExecutionEngine(deps.evmRpc, deps.aggregators)
+    /** Round 10 section 3: in-memory Uniswap v3 pool state + local exact-in math per block. */
+    private val v3Index = UniswapV3PoolIndex(deps.evmRpc)
 
     // Caches: prices and gas for 10 s, liquidity for 10 s, decimals forever.
     @Volatile private var spotCache: Map<String, Double> = emptyMap()
@@ -987,6 +990,25 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         if (chain.quoterV2.isBlank()) return Result.failure(IllegalArgumentException("Uniswap v3 not verified on ${chain.name}"))
         var bestOut: BigInteger? = null
         var bestFee = 0
+        // Round 10 section 3.2: local pool-state discovery first (no off-chain quote). The
+        // QuoterV2 batch below stays as the fallback for chains/pools the index does not know.
+        if (deps.evmRpc != null && UniswapV3PoolIndex.FACTORY.containsKey(chain.id)) {
+            runCatching { v3Index.quoteExactIn(chain.id, rpcUrl, tokenIn, tokenOut, amountIn) }.getOrNull()?.let { local ->
+                if (local.amountOut.signum() > 0) {
+                    val h = local.amountOut.toBigDecimal().divide(BigDecimal.TEN.pow(outDec), MathContext.DECIMAL64).toDouble()
+                    return Result.success(
+                        SwapQuoteResult(
+                            provider = "Uniswap v3",
+                            amountOutRaw = local.amountOut,
+                            amountOutHuman = h,
+                            routerTarget = "",
+                            rawJson = "",
+                            feeTier = local.fee
+                        )
+                    )
+                }
+            }
+        }
         // One JSON-RPC batch for all fee tiers instead of one round trip per tier.
         val tiers = UniswapV3.FEE_TIERS
         val batch = deps.evmRpc.ethCallBatch(

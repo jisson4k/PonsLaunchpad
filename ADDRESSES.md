@@ -160,3 +160,18 @@ Round-4 baseline for the benchmark is the round-4 scanner logic ported verbatim 
 | Odos aggregator | Hosted API shut down on 30 July 2026 (HTTP 530 in earlier verification); the key entry is stored only and is never called. |
 | API key "wired" flags | Wired: Jupiter and 1inch and 0x (quote clients send the key when set), Helius (Solana RPC), Alchemy (EVM RPC), QuickNode URL and Custom RPC (RPC resolver). Stored only, never called: Odos (hosted API shut down 30 July 2026), Birdeye (no quote endpoint wired). Each row shows its mode (keyed / public endpoint / stored only). |
 | Solana direct Jupiter execution | Implemented (quote → swap tx → sign → simulate → send) through the public Jupiter lite API, gated on a seed-phrase wallet; not exercised in the offline emulator run. |
+
+# Round 10 — Verified Uniswap v3 factories (live checks 2027-01-02)
+
+Checked with cast against public RPCs: `eth_getCode` and `getPool(WETH, USDC, fee)` returned the pool below.
+
+| Chain | Factory | getPool(WETH, USDC, fee) | Source / check |
+|---|---|---|---|
+| Ethereum (1) | `0x1F98431c8aD98523631AE4a59f267346ea31F984` | 3000 -> `0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8` | Uniswap v3 factory (docs.uniswap.org deployments) + live getPool |
+| Base (8453) | `0x33128a8fC17869897dcE68Ed026d694621f6FDfD` | 3000 -> `0x6c561B446416E1A00E8E93E221854d6eA4171372` | Uniswap v3 factory (docs.uniswap.org deployments) + live getPool |
+| Arbitrum One (42161) | `0x1F98431c8aD98523631AE4a59f267346ea31F984` | 500 -> `0xC6962004f452bE9203591991D15f6b388e09E8D0` | Canonical deployment + live getPool |
+| Optimism (10) | `0x1F98431c8aD98523631AE4a59f267346ea31F984` | 500 -> `0x1fb3cf6e48F1E7B10213E7b6d87D4c073C7Fdb7b` | Canonical deployment + live getPool |
+| Polygon (137) | `0x1F98431c8aD98523631AE4a59f267346ea31F984` | 500 -> `0xA4D8c89f0c20efbe54cBa9e7e7a7E509056228D9` | Canonical deployment + live getPool |
+| BNB Chain (56) | `0xdB1d10011AD0Ff90774D0C6Bb92e5C5c8b4461F7` | 500 -> `0x5289A8Dbf7029eE0b0498a84777ed3941D9acfEc` | Uniswap v3 BNB deployment + live getPool |
+| Avalanche (43114) | NOT verified | factory candidate `0x740b1c1de25031C31FF4fC9A95f55469275DbF70` has no code on live RPC | Disabled for local v3 discovery until a verified factory is found |
+| Sonic (146) | NOT verified yet | chain id 146 confirmed on `https://rpc.soniclabs.com` | Disabled for local v3 discovery |

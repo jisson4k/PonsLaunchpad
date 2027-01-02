@@ -71,3 +71,40 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
   - Deployment page does not yet read live on-chain supported functions beyond version/code presence; no deploy-gas estimate.
   - Proof jobs/reports for Round 10 not run. Live scan / matrix / speed / soak / emulator not refreshed.
 - Exact next step: implement pool indexer + local V2 reserve scanner (Multicall3 reserves) for eth/base/arb, wire into scanner as discovery path behind existing verification; then add v4 executor functions needed for arb; then run forced-green proof on eth/base/arb.
+
+## Round 10 continuation (new chat, 2027-01-02)
+
+### Tooling (installed and proven locally in this chat's VM)
+- JDK 21: Temurin 21.0.13.1+2 (`tools/jdk21`).
+- Android SDK: cmdline-tools 13114758, platform-tools, platforms;android-37.0, build-tools;37.0.0 (`tools/android-sdk`).
+- Gradle wrapper 9.3.1 (downloaded by ./gradlew).
+- Foundry 1.5.1-stable (`tools/foundry`).
+- Python 3, jq (system). No /dev/kvm in this VM, so no local emulator.
+- Local proof: `cd contracts && forge build && forge test --no-match-test Fork` PASS (9/9).
+  `./gradlew --no-daemon --no-build-cache --rerun-tasks testDebugUnitTest` PASS (108 tests, 8 fork/live tests skipped by env gating).
+  `./gradlew --no-daemon lintDebug assembleDebug` PASS. `forge test` fork tests are run in CI.
+- Remote: `git fetch origin pons-flash` -> head is aadc74f (same as the zip). No rebase needed.
+
+### Step checklist (ROUND10 section 9 order)
+- [x] 0. Read ROUND10_INSTRUCTIONS.md, commit it as-is (d454e04). PROGRESS/DONE/DIAGNOSTICS/CHANGELOG/HANDOFF/ADDRESSES/ci/proof read.
+- [ ] 1. Fix unit tests/lint failure locally; green CI build run.
+  - The failed CI run 53236543437 (job 164869700934) checked out 38e661d, which is BEFORE a726f3a/8bf8a54/aadc74f in this zip. At aadc74f the exact CI command passes locally and lint+assembleDebug pass. Root cause of the 38e661d failure is in the already-fixed test baseline commit a726f3a (could not read job logs: 403 without admin; test-reports artifact requires auth).
+  - Added failure reporting so a future failure is durable: ci/report_failure.sh writes the failing test XML / lint text / last 100 log lines to proof/ci-fail-<label>.md, $GITHUB_STEP_SUMMARY and an ::error:: annotation, then commits it (commits cc25ffb).
+  - Fixed stale v1.5.0 names in .github/workflows/ci.yml, ci/assemble_release.py, ci/commit_proof.sh, ci/emulator_check.sh to v1.6.0 / flash-v1.6.0 / versionCode 23.
+  - WAITING: the CI build run for the push of this commit (see run id below).
+- [~] 2. New engine (ROUND10 section 3) on Ethereum/Base/Arbitrum; forced-green profit on all 3 forks, Arbitrum included.
+  - DONE (code + local proof): `app/src/main/java/app/flash/engine/UniswapV3Math.kt` — local exact-in Uniswap v3 math (BigInteger, TickMath constants, amount0/amount1 deltas, tick crossing).
+  - DONE (code + local proof): `app/src/main/java/app/flash/engine/UniswapV3PoolIndex.kt` — verified Uniswap v3 factory per chain (eth/base/arb/opt/poly/bnb), pool lookup via getPool, slot0/liquidity/tickBitmap/ticks loaded with eth_call at the latest block, cached per block, local quote over fee tiers 500/3000/10000. Wired first in FlashScanner.quoteUniV3 (QuoterV2 batch kept as fallback). Verified factories live 2027-01-02: getPool(WETH,USDC,fee) + eth_getCode on each chain.
+  - DONE (local check): `Round10EngineTest` golden vectors pass (TickMath MIN/MAX/60, single-range swap, tick crossing).
+  - DONE (live check, gated by V3_LOCAL_RPC_URL, skipped in normal CI): `V3LocalQuoteCheckTest` local math vs on-chain QuoterV2 on the same block: eth diff 0.0 / 3.3e-8, base diff 0.0 / 2.1e-5, arb diff 1.8e-4 / 6.2e-7 (all < 0.2%). Run manually in this VM against public RPCs.
+  - NOT done yet: WebSocket newHeads + Sync/Swap/Mint/Burn log subscription (currently per-block eth_call refresh, no log-driven updates), Uniswap v2 / v4 / Solidly / Curve / Balancer local math, size optimisation (ternary/golden) — scanner still uses the fixed ladder, extra-leg aggregator circuit breakers (existing rate limiter only), pool indexer from factory events, and the forced-green fork runs on eth/base/arb with this engine (not run in this VM yet).
+- [ ] 3. Executor v4 full + Deployment page + strategy cards with pills + Auto Flash for all strategies.
+- [ ] 4. New chains: one forced green each.
+- [ ] 5. Strategies Legacy, Peg, Vault rate, Keeper, Liquidation: one forced green each + safety cases.
+- [ ] 6. Emulator + soak + speed + live scan; reports and matrix.
+- [ ] 7. [release] commit once the section 8 gate passes.
+
+### NEXT
+1. Read CI run for this push (build + unit tests + Foundry); if unit tests fail, read proof/ci-fail-unit-tests.md committed by CI and fix.
+2. Run the forced-green fork test locally on an anvil fork (E2E_CHAIN=eth|base|arb, E2E_RPC_URL through ci/rpc_proxy.py) with the local engine; fix any failure.
+3. Continue engine: log-driven state updates (WebSocket newHeads + Swap/Mint/Burn), Uniswap v2 local math, size optimisation, then executor v4 full, Deployment page, strategies C-G.
