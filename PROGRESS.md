@@ -162,3 +162,16 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - Forced-green test itself still available for a [proof] run; next round should move it to Foundry fork tests with engine golden calldata and a fixed fork block (ci/fork-blocks.json).
 - BLOCKED/N/A for this round: see BLOCKED.md (forced-green eth/base/arb; new-chain forced greens; strategies Legacy/Peg/Vault rate/Keeper/Liquidation modules; Curve/Solidly/Balancer/v4 math; executor v4 remaining adapters; live scan/speed/soak report-only).
 - NEXT: push [release] commit -> CI run builds, unit tests, lint, apk, emulator smoke, release job creates prerelease flash-v1.6.0. If emulator smoke fails, read proof/ci-fail-emulator.md and fix.
+
+## RELEASED — flash-v1.6.0 (2027-01-02)
+- CI run 53307172460 on commit 35a208e: COMPLETED SUCCESS.
+  - Foundry build + local tests + gas report: success (17 s)
+  - Unit tests (JVM + Robolectric): success (2m37)
+  - Android lint: success (2m17)
+  - Debug + signed release APKs: success (4m36)
+  - Emulator smoke (signed release APK, API 30): success (3m12), proof/emulator.md fail=0
+  - Forced-green profit on fork: skipped on [release] (BLOCKED with evidence in BLOCKED.md / proof/ci-fail-forced-profit-*.md from runs 53300516345, 53302224119, 53304163992)
+  - Release job: success (16 s) -> prerelease flash-v1.6.0 (not Latest), asset Flash-v1.6.0.apk, target 9402592 (proof commit; code 35a208e), https://github.com/jisson4k/PonsLaunchpad/releases/tag/flash-v1.6.0
+- Proof commit 9402592: TEST_REPORT.md, DIAGNOSTICS.md, proof/matrix.md, proof/forced.md (BLOCKED), proof/emulator.md (pass=0) from run 53307172460.
+- Owner action on the phone: install Flash-v1.6.0.apk; connect wallet; Settings > Contracts & Deploy: deploy (or upgrade to) executor v4 on each chain to trade (eth/base/arb first), then enable strategies. Live trading needs gas on the chain.
+- NEXT ROUND: forced-green proof on Foundry fork tests with engine golden calldata + pinned fork blocks (ci/fork-blocks.json); new-chain forced greens; strategy modules Legacy/Peg/Vault rate/Keeper/Liquidation; Curve/Solidly/Balancer/v4 local math; remaining executor v4 adapters; live scan / speed / soak reports.
