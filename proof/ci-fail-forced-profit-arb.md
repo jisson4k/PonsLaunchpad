@@ -1,17 +1,17 @@
-<!-- Flash v1.6.0 · CI run 53333178007 · failed job: forced-profit-arb -->
-# CI failure: forced-profit-arb (run 53333178007)
+<!-- Flash v1.6.0 · CI run 53338862980 · failed job: forced-profit-arb -->
+# CI failure: forced-profit-arb (run 53338862980)
 
 - Workflow: Flash CI (lean)
 - Job: forced-profit
-- Commit: a71ada0b44b7e13b94c51d7ebccf7b91d5e5b3d3
+- Commit: 9e947afa0a759c130f22fea09ddd39fa9d97caa5
 
 ## Failing tests
 ### TEST-app.flash.E2EProfitableTradeForkTest.xml
 ```
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="app.flash.E2EProfitableTradeForkTest" tests="1" skipped="0" failures="1" errors="0" timestamp="2027-01-02T17:39:54.986Z" hostname="ip-10-0-137-79" time="528.757">
+<testsuite name="app.flash.E2EProfitableTradeForkTest" tests="1" skipped="0" failures="1" errors="0" timestamp="2027-01-02T18:27:13.737Z" hostname="runnervmtxfie" time="523.783">
   <properties/>
-  <testcase name="scannerFindsGreenAndPipelineLandsProfitOnBaseFork" classname="app.flash.E2EProfitableTradeForkTest" time="528.398">
+  <testcase name="scannerFindsGreenAndPipelineLandsProfitOnBaseFork" classname="app.flash.E2EProfitableTradeForkTest" time="523.315">
     <failure message="java.lang.AssertionError: Scanner did not find the skewed Uni round trip as green.&#10;cycle 1: deals=0 greens=0 errors=[] notes=[Arbitrum One: cycle deadline hit, partial results kept] dropped=[]&#10;  &#10;cycle 2: deals=0 greens=0 errors=[] notes=[Arbitrum One: cycle deadline hit, partial results kept] dropped=[]&#10;  &#10;" type="java.lang.AssertionError">java.lang.AssertionError: Scanner did not find the skewed Uni round trip as green.
 cycle 1: deals=0 greens=0 errors=[] notes=[Arbitrum One: cycle deadline hit, partial results kept] dropped=[]
   
@@ -58,9 +58,9 @@ cycle 2: deals=0 greens=0 errors=[] notes=[Arbitrum One: cycle deadline hit, par
 	at java.base/java.lang.Thread.run(Thread.java:1583)
 </failure>
   </testcase>
-  <system-out><![CDATA[E2E DEPLOY send result: Sent(txHash=0x7f79494824d91c35f321c7cf94087b55bc62406eb773a676b58c21edba149d48)
-E2E DEPLOY receipt: EvmReceipt(statusOk=true, gasUsed=2483032, effectiveGasPrice=119698526, blockNumber=539012098, contractAddress=0xfd5e88c22e963808e1223f5715f4e68145e473dd, logs=[EvmLog(address=0xfd5e88c22e963808e1223f5715f4e68145e473dd, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x0000000000000000000000006a000f20005980200259b80c5102003040001068], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539012098), EvmLog(address=0xfd5e88c22e963808e1223f5715f4e68145e473dd, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x0000000000000000000000006131b5fae19ea4f9d964eac0408e4408b66337b5], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539012098), EvmLog(address=0xfd5e88c22e963808e1223f5715f4e68145e473dd, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x00000000000000000000000068b3465833fb72a70ecdf485e0e4c7bd8665fc45], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539012098), EvmLog(address=0xfd5e88c22e963808e1223f5715f4e68145e473dd, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x0000000000000000000000001b02da8cb0d097eb8d57a175b88c7d8b47997506], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539012098), EvmLog(address=0xfd5e88c22e963808e1223f5715f4e68145e473dd, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x000000000000000000000000ba12222222228d8ba445958a75a0704d566bf2c8], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539012098), EvmLog(address=0xfd5e88c22e963808e1223f5715f4e68145e473dd, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x000000000000000000000000794a61358d6845594f94dc1db02a252b5b4814ad], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539012098)])
-E2E DEPLOY RESULT executor=0xfd5e88c22e963808e1223f5715f4e68145e473dd bytecodeBytes=22270
+  <system-out><![CDATA[E2E DEPLOY send result: Sent(txHash=0xfe23645484b54ecbdda4de227cd9912ccda07334ed1f69fca0a6ad67d3c9186e)
+E2E DEPLOY receipt: EvmReceipt(statusOk=true, gasUsed=2483032, effectiveGasPrice=119352026, blockNumber=539022041, contractAddress=0xb8fa6a9ddb33d985342de01bc431461a58be4a00, logs=[EvmLog(address=0xb8fa6a9ddb33d985342de01bc431461a58be4a00, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x0000000000000000000000006a000f20005980200259b80c5102003040001068], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539022041), EvmLog(address=0xb8fa6a9ddb33d985342de01bc431461a58be4a00, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x0000000000000000000000006131b5fae19ea4f9d964eac0408e4408b66337b5], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539022041), EvmLog(address=0xb8fa6a9ddb33d985342de01bc431461a58be4a00, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x00000000000000000000000068b3465833fb72a70ecdf485e0e4c7bd8665fc45], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539022041), EvmLog(address=0xb8fa6a9ddb33d985342de01bc431461a58be4a00, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x0000000000000000000000001b02da8cb0d097eb8d57a175b88c7d8b47997506], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539022041), EvmLog(address=0xb8fa6a9ddb33d985342de01bc431461a58be4a00, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x000000000000000000000000ba12222222228d8ba445958a75a0704d566bf2c8], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539022041), EvmLog(address=0xb8fa6a9ddb33d985342de01bc431461a58be4a00, topics=[0xa15b89ddfd4f8f39b42c00d0e35440aa574da8d20d9e1d886e42edf16ce9ad4c, 0x000000000000000000000000794a61358d6845594f94dc1db02a252b5b4814ad], data=0x0000000000000000000000000000000000000000000000000000000000000001, blockNumber=539022041)])
+E2E DEPLOY RESULT executor=0xb8fa6a9ddb33d985342de01bc431461a58be4a00 bytecodeBytes=22270
 ]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>
@@ -75,11 +75,12 @@ No lint text report found.
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 Calculating task graph as no cached configuration is available for tasks: :app:testDebugUnitTest --tests app.flash.E2EProfitableTradeForkTest
-> Task :app:preBuild UP-TO-DATE
 > Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:preDebugBuild UP-TO-DATE
-> Task :app:generateDebugResources
 > Task :app:generateDebugBuildConfig
+> Task :app:generateDebugResources
 > Task :app:packageDebugResources
 > Task :app:prepareRobolectricJars
 > Task :app:mapDebugSourceSetPaths
@@ -89,29 +90,27 @@ Calculating task graph as no cached configuration is available for tasks: :app:t
 > Task :app:processDebugNavigationResources
 > Task :app:checkDebugAarMetadata
 > Task :app:compileDebugNavigationResources
-> Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:parseDebugLocalResources
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
-> Task :app:processDebugMainManifest
-> Task :app:mergeDebugResources
-> Task :app:processDebugManifest
 > Task :app:mergeDebugAssets
+> Task :app:parseDebugLocalResources
 > Task :app:generateDebugRFile
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
 > Task :app:processDebugManifestForPackage
 > Task :app:processDebugUnitTestManifest
+> Task :app:mergeDebugResources
 > Task :app:processDebugResources
 > Task :app:packageDebugUnitTestForUnitTest
 > Task :app:generateDebugUnitTestConfig
-
 > Task :app:compileDebugKotlin
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/crypto/EvmCrypto.kt:89:62 Unchecked cast of 'List<<anonymous>>' to 'List<TypeReference<Type<*>>>'.
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/crypto/EvmCrypto.kt:101:62 Unchecked cast of 'List<<anonymous>>' to 'List<TypeReference<Type<*>>>'.
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/crypto/ExecutorDiscovery.kt:193:45 Unnecessary non-null assertion (!!) on a non-null receiver of type 'Triple<Int, String, Boolean>'.
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/crypto/ExecutorDiscovery.kt:199:28 Unnecessary non-null assertion (!!) on a non-null receiver of type 'Triple<Int, String, Boolean>'.
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/execution/FlashExecutionEngine.kt:634:63 Unnecessary safe call on a non-null receiver of type 'Pair<ScanOpportunity, FlashExecutionEngine.QuoteBuild>'.
-w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/scanner/FlashScanner.kt:878:57 Elvis operator (?:) always returns the left operand of non-nullable type 'String'.
-w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/scanner/FlashScanner.kt:1080:45 Elvis operator (?:) always returns the left operand of non-nullable type 'String'.
-w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/scanner/FlashScanner.kt:1191:13 Condition is always 'true'.
+w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/scanner/FlashScanner.kt:880:57 Elvis operator (?:) always returns the left operand of non-nullable type 'String'.
+w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/scanner/FlashScanner.kt:1082:45 Elvis operator (?:) always returns the left operand of non-nullable type 'String'.
+w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/scanner/FlashScanner.kt:1193:13 Condition is always 'true'.
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/ui/components/FlashHeader.kt:109:25 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/ui/screens/SettingsScreen.kt:143:13 'fun TextField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = ..., insideMargin: DpSize = ..., colors: TextFieldColors = ..., cornerRadius: Dp = ..., label: String = ..., useLabelAsPlaceholder: Boolean = ..., enabled: Boolean = ..., readOnly: Boolean = ..., textStyle: TextStyle = ..., keyboardOptions: KeyboardOptions = ..., keyboardActions: KeyboardActions = ..., leadingIcon: ComposableFunction0<Unit>? = ..., trailingIcon: ComposableFunction0<Unit>? = ..., singleLine: Boolean = ..., maxLines: Int = ..., minLines: Int = ..., visualTransformation: VisualTransformation = ..., onTextLayout: (TextLayoutResult) -> Unit = ..., interactionSource: MutableInteractionSource? = ..., cursorBrush: Brush = ...): Unit' is deprecated. Use the TextField(state: TextFieldState, ...) overload instead. To migrate: create a TextFieldState via rememberTextFieldState(initialText) in composition or TextFieldState(initialText) in a state holder; read text from state.text and update it programmatically via state.edit { ... } or state.setTextAndPlaceCursorAtEnd(text); observe text changes for side effects via snapshotFlow { state.text }.collect { ... }; and replace onValueChange input filtering with InputTransformation, visualTransformation with OutputTransformation, singleLine/maxLines/minLines with TextFieldLineLimits, and keyboardActions with onKeyboardAction. See https://developer.android.com/develop/ui/compose/text/migrate-state-based for full migration guidance.
 w: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/app/src/main/java/app/flash/ui/screens/SettingsScreen.kt:306:13 'fun TextField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = ..., insideMargin: DpSize = ..., colors: TextFieldColors = ..., cornerRadius: Dp = ..., label: String = ..., useLabelAsPlaceholder: Boolean = ..., enabled: Boolean = ..., readOnly: Boolean = ..., textStyle: TextStyle = ..., keyboardOptions: KeyboardOptions = ..., keyboardActions: KeyboardActions = ..., leadingIcon: ComposableFunction0<Unit>? = ..., trailingIcon: ComposableFunction0<Unit>? = ..., singleLine: Boolean = ..., maxLines: Int = ..., minLines: Int = ..., visualTransformation: VisualTransformation = ..., onTextLayout: (TextLayoutResult) -> Unit = ..., interactionSource: MutableInteractionSource? = ..., cursorBrush: Brush = ...): Unit' is deprecated. Use the TextField(state: TextFieldState, ...) overload instead. To migrate: create a TextFieldState via rememberTextFieldState(initialText) in composition or TextFieldState(initialText) in a state holder; read text from state.text and update it programmatically via state.edit { ... } or state.setTextAndPlaceCursorAtEnd(text); observe text changes for side effects via snapshotFlow { state.text }.collect { ... }; and replace onValueChange input filtering with InputTransformation, visualTransformation with OutputTransformation, singleLine/maxLines/minLines with TextFieldLineLimits, and keyboardActions with onKeyboardAction. See https://developer.android.com/develop/ui/compose/text/migrate-state-based for full migration guidance.
@@ -153,7 +152,7 @@ E2EProfitableTradeForkTest > scannerFindsGreenAndPipelineLandsProfitOnBaseFork F
 1 test completed, 1 failed
 
 > Task :app:testDebugUnitTest FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1798911513346.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1798914324265.json
 
 [Incubating] Problems report is available at: file:///home/runner/work/PonsLaunchpad/PonsLaunchpad/build/reports/problems/problems-report.html
 
@@ -166,7 +165,7 @@ Execution failed for task ':app:testDebugUnitTest'.
 * Try:
 > Run with --scan to get full insights from a Build Scan (powered by Develocity).
 
-BUILD FAILED in 10m 15s
+BUILD FAILED in 10m 39s
 31 actionable tasks: 30 executed, 1 from cache
 Configuration cache entry stored.
 ```
