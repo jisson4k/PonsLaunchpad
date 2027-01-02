@@ -56,6 +56,19 @@ fail=0
 check() { if [ "$1" = "1" ]; then echo "OK $2"; else echo "FAIL $2"; fail=1; fi; }
 ui() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true; adb pull /sdcard/ui.xml "$OUT/$1.xml" >/dev/null 2>&1 || true; }
 has() { grep -qE "text=\"[^\"]*$1[^\"]*\"|content-desc=\"[^\"]*$1[^\"]*\"" "$OUT/$2.xml" 2>/dev/null; }
+# Wait up to ~10 s for a pattern to appear (Compose screens render after a short transition).
+has_wait() {
+  local pattern="$1" name="$2" i
+  for i in 1 2 3 4 5 6 7 8; do
+    ui "$name"
+    if has "$pattern" "$name"; then return 0; fi
+    sleep 1.5
+  done
+  return 1
+}
+expect() {
+  if has_wait "$1" "$2"; then echo "OK $3"; else echo "FAIL $3 ($1)"; fail=1; fi
+}
 coord() { python3 - "$OUT/$1.xml" "$2" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 try:
@@ -74,8 +87,13 @@ for n in root.iter('node'):
 PY
 }
 tap() {
-  ui "$2"
-  c=$(coord "$2" "$1")
+  local i c
+  for i in 1 2 3 4 5 6; do
+    ui "$2"
+    c=$(coord "$2" "$1")
+    [ -n "$c" ] && break
+    sleep 1.5
+  done
   if [ -z "$c" ]; then echo "NODE NOT FOUND: $1"; fail=1; return 1; fi
   adb shell input tap $c >/dev/null 2>&1
   sleep 2
@@ -87,12 +105,11 @@ alive() {
   echo "APP NOT RUNNING after $1"; fail=1; return 1
 }
 
-ui 01_discover
-has "Discover" 01_discover && r=1 || r=0; check "$r" "Discover visible"
-has "Arbitrage" 01_discover && r=1 || r=0; check "$r" "Arbitrage strategy chip"
-has "Triangle" 01_discover && r=1 || r=0; check "$r" "Triangle strategy chip"
-has "Liquidation" 01_discover && r=1 || r=0; check "$r" "Liquidation strategy chip"
-has "Deploy to arm|Auto Flash ON|Auto Flash OFF" 01_discover && r=1 || r=0; check "$r" "Auto Flash pill"
+expect "Discover" 01_discover "Discover visible"
+expect "Arbitrage" 01_discover "Arbitrage strategy chip"
+expect "Triangle" 01_discover "Triangle strategy chip"
+expect "Liquidation" 01_discover "Liquidation strategy chip"
+expect "Deploy to arm|Auto Flash ON|Auto Flash OFF" 01_discover "Auto Flash pill"
 adb exec-out screencap -p > "$OUT/01_discover.png"
 
 # Toggle a strategy chip off and on again.
@@ -105,32 +122,29 @@ adb exec-out screencap -p > "$OUT/03_chip_on.png"
 # Settings > Contracts & Deploy (executor status per chain).
 tap "Settings" 04_settings
 alive 04_settings
-has "Wallets" 04_settings && r=1 || r=0; check "$r" "Settings home (Wallets)"
-has "Contracts & Deploy|Contracts" 04_settings && r=1 || r=0; check "$r" "Contracts & Deploy entry on Settings"
+expect "Wallets" 04_settings "Settings home (Wallets)"
+expect "Contracts & Deploy|Contracts" 04_settings "Contracts & Deploy entry on Settings"
 adb exec-out screencap -p > "$OUT/04_settings.png"
 
 # Open the Deployment sub-screen (Contracts & Deploy card), then system back.
 tap "Contracts" 05_deploy
 alive 05_deploy
-has "Deploy on all enabled chains|Deployment|Executor" 05_deploy && r=1 || r=0; check "$r" "Settings > Deployment page"
+expect "Deploy on all enabled chains|Deployment|Executor" 05_deploy "Settings > Deployment page"
 adb exec-out screencap -p > "$OUT/05_deploy.png"
 # System back from sub-screen 1 -> Settings home.
-adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 06_back1
-has "Wallets" 06_back1 && r=1 || r=0; check "$r" "System back: Deployment -> Settings home"
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2
+expect "Wallets" 06_back1 "System back: Deployment -> Settings home"
 # Sub-screen 2: Auto Flash, then system back.
 tap "Auto Flash" 07_autoflash
 alive 07_autoflash
-has "Auto Flash master switch|Auto Flash" 07_autoflash && r=1 || r=0; check "$r" "Auto Flash sub-screen"
-adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 08_back2
-has "Wallets" 08_back2 && r=1 || r=0; check "$r" "System back: Auto Flash -> Settings home"
+expect "Auto Flash master switch|Auto Flash" 07_autoflash "Auto Flash sub-screen"
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; expect "Wallets" 08_back2 "System back: Auto Flash -> Settings home"
 # Sub-screen 3: Wallets, then system back.
 tap "Wallets" 09_wallets
 alive 09_wallets
-adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 10_back3
-has "Wallets" 10_back3 && r=1 || r=0; check "$r" "System back: Wallets -> Settings home"
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; expect "Wallets" 10_back3 "System back: Wallets -> Settings home"
 # System back from Settings home returns to Discover.
-adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 11_back_discover
-has "Deals" 11_back_discover && r=1 || r=0; check "$r" "System back: Settings -> Discover"
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; expect "Deals" 11_back_discover "System back: Settings -> Discover"
 
 alive final
 adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null || true
