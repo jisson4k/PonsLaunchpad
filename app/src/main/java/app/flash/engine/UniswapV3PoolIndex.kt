@@ -2,6 +2,7 @@ package app.flash.engine
 
 import app.flash.crypto.EvmRpcClient
 import app.flash.crypto.TradeAbi
+import app.flash.scanner.RouteValidator
 import java.math.BigInteger
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -124,7 +125,8 @@ class UniswapV3PoolIndex(private val rpc: EvmRpcClient) {
         rpcUrl: String,
         tokenIn: String,
         tokenOut: String,
-        amountIn: BigInteger
+        amountIn: BigInteger,
+        excludePoolId: String = ""
     ): LocalQuote? {
         if (amountIn.signum() <= 0) return null
         val factory = FACTORY[chainId] ?: return null
@@ -132,6 +134,8 @@ class UniswapV3PoolIndex(private val rpc: EvmRpcClient) {
         if (head <= 0L) return null
         var best: LocalQuote? = null
         for (fee in LOCAL_FEES) {
+            val pid = RouteValidator.uniPoolId(fee, tokenIn, tokenOut)
+            if (pid == excludePoolId) continue
             val out = runCatching { quoteTier(factory, rpcUrl, tokenIn, tokenOut, amountIn, fee, head) }.getOrNull() ?: continue
             if (out.signum() > 0 && (best == null || out > best.amountOut)) best = LocalQuote(out, fee)
         }

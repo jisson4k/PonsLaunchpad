@@ -547,7 +547,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             if (src != "uni" && src !in UniswapV2Venues.IDS) continue
             val quote = runCatching {
                 when {
-                    src == "uni" -> v3Index.quoteExactIn(chain.id, rpcUrl, tokenIn, tokenOut, amountIn)
+                    src == "uni" -> v3Index.quoteExactIn(chain.id, rpcUrl, tokenIn, tokenOut, amountIn, excludePoolId)
                         ?.let { it.amountOut to RouteValidator.uniPoolId(it.fee, tokenIn, tokenOut) }
                     src in UniswapV2Venues.IDS -> v2Index.quoteVenue(chain.id, rpcUrl, src, tokenIn, tokenOut, amountIn)
                         ?.let { it to RouteValidator.v2PoolId(src, tokenIn, tokenOut) }
