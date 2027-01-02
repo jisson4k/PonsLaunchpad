@@ -2,6 +2,7 @@ package app.flash
 
 import app.flash.engine.PoolLogs
 import app.flash.engine.PoolStateStream
+import app.flash.engine.TernarySearch
 import app.flash.engine.UniswapV2Math
 import app.flash.engine.UniswapV2Venues
 import app.flash.engine.UniswapV3Math
@@ -195,5 +196,23 @@ class Round10EngineTest {
         // Fork / local / arbitrary RPCs never get a WebSocket stream.
         assertTrue(PoolStateStream.endpointFor("http://127.0.0.1:8547") == null)
         assertTrue(PoolStateStream.endpointFor("https://example.invalid/rpc") == null)
+    }
+
+    @Test
+    fun ternarySearchFindsConcavePeak() = kotlinx.coroutines.runBlocking {
+        // f(x) = -(x - 500)^2 + 100 on [0, 10000]: the discrete peak is at x = 500.
+        val best = TernarySearch.maxOn(BigInteger.ZERO, BigInteger.valueOf(10000), 48) { x ->
+            val d = x.toDouble() - 500.0
+            -(d * d) + 100.0
+        }
+        assertNotNull(best)
+        assertTrue("best=$best", best!! >= BigInteger.valueOf(497) && best <= BigInteger.valueOf(503))
+        // A flat objective still returns a point inside the range.
+        val flat = TernarySearch.maxOn(BigInteger.ONE, BigInteger.valueOf(100), 16) { 1.0 }
+        assertNotNull(flat)
+        assertTrue(flat!! >= BigInteger.ONE && flat <= BigInteger.valueOf(100))
+        // Invalid ranges return null.
+        assertTrue(TernarySearch.maxOn(BigInteger.valueOf(-1), BigInteger.TEN) { 1.0 } == null)
+        assertTrue(TernarySearch.maxOn(BigInteger.TEN, BigInteger.ONE) { 1.0 } == null)
     }
 }

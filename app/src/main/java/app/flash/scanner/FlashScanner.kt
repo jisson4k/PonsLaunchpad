@@ -18,6 +18,7 @@ import app.flash.data.ScanSizes
 import app.flash.data.SwapQuoteResult
 import app.flash.data.TokenSpec
 import app.flash.engine.PoolStateStream
+import app.flash.engine.TernarySearch
 import app.flash.engine.UniswapV2PoolIndex
 import app.flash.engine.UniswapV2Venues
 import app.flash.engine.UniswapV3PoolIndex
@@ -492,6 +493,74 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         return null
     }
 
+    private fun isLocalSource(id: String): Boolean = id == "uni" || id in UniswapV2Venues.IDS
+
+    /** Best local (no HTTP quote) output over the enabled local sources for one leg. */
+    private suspend fun localBestOut(
+        chain: ChainSpec,
+        rpcUrl: String,
+        sources: List<String>,
+        tokenIn: String,
+        tokenOut: String,
+        amountIn: BigInteger
+    ): BigInteger? {
+        var best: BigInteger? = null
+        for (src in sources) {
+            val out = runCatching {
+                when {
+                    src == "uni" -> v3Index.quoteExactIn(chain.id, rpcUrl, tokenIn, tokenOut, amountIn)?.amountOut
+                    src in UniswapV2Venues.IDS -> v2Index.quoteVenue(chain.id, rpcUrl, src, tokenIn, tokenOut, amountIn)
+                    else -> null
+                }
+            }.getOrNull() ?: continue
+            if (out.signum() > 0 && (best == null || out > best)) best = out
+        }
+        return best
+    }
+
+    /**
+     * Round 10 section 3.2: size search by optimisation. For a fully-local route (v3 / verified v2
+     * venues only, no aggregator HTTP quotes) ternary-search the amountIn that maximises net USD.
+     * The returned size is still quoted and verified by the normal scanSize + eth_call gate.
+     */
+    private suspend fun optimalLocalSize(
+        chain: ChainSpec,
+        rpcUrl: String,
+        tokenA: TokenSpec,
+        tokenB: TokenSpec,
+        priceA: Double,
+        lender: app.flash.data.FlashLenderSpec,
+        gas: GasInfo,
+        sources: List<String>,
+        available: BigInteger,
+        request: ScanRequest
+    ): SizeInput? {
+        if (request.manualLoanSizeUsd != null) return null
+        if (sources.isEmpty() || sources.any { !isLocalSource(it) }) return null
+        if (tokenA.decimals <= 0 || tokenB.decimals <= 0 || available.signum() <= 0) return null
+        val inDec = tokenA.decimals
+        val outDec = tokenB.decimals
+        val oneToken = BigInteger.TEN.pow(inDec)
+        val hiConv = LoanSizing.usdToToken(ScanSizes.LADDER_USD.last() * 4.0, priceA, inDec) ?: return null
+        val cap = LoanSizing.capByLiquidity(hiConv.rawAmount, hiConv.tokenAmount, available, inDec)
+        if (cap.amountRaw <= oneToken) return null
+        val feeBps = lender.feeBps ?: 0
+        val gasUsd = gas.costUsd(380_000L)
+        suspend fun net(raw: BigInteger): Double {
+            val amountHuman = LoanSizing.rawToHuman(raw, inDec)
+            val buyOut = localBestOut(chain, rpcUrl, sources, tokenA.address, tokenB.address, raw) ?: return Double.NEGATIVE_INFINITY
+            val sellOut = localBestOut(chain, rpcUrl, sources, tokenB.address, tokenA.address, buyOut) ?: return Double.NEGATIVE_INFINITY
+            val finalHuman = LoanSizing.rawToHuman(sellOut, inDec)
+            return ExecutionMath.netUsd(finalHuman, amountHuman, priceA, feeBps, gasUsd, 0.0)
+        }
+        val best = TernarySearch.maxOn(oneToken, cap.amountRaw, 24) { raw -> net(raw) } ?: return null
+        val bestNet = net(best)
+        if (!bestNet.isFinite() || bestNet <= 0.0) return null
+        val human = LoanSizing.rawToHuman(best, inDec)
+        if (human <= 0.0 || !human.isFinite()) return null
+        return SizeInput(priceA * human, best, cap.capped && best >= cap.amountRaw)
+    }
+
     /**
      * W1.1/W1.2/W1.3: latest-block verification gate. A positive-net row is shown green ONLY after:
      * fresh quotes for every leg at the latest block, the exact executor calldata is built, and
@@ -566,8 +635,14 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         val (lender, available) = lenderPair
         val inDec = tokenA.decimals
         val outDec = tokenB.decimals
-        val sizes = sizeInputs(priceA, inDec, available, request)
-        if (sizes.isEmpty()) return null
+        val baseSizes = sizeInputs(priceA, inDec, available, request)
+        if (baseSizes.isEmpty()) return null
+        // Round 10 section 3.2: for fully-local routes add the profit-maximising size found by
+        // discrete ternary search (the ladder sizes stay so the curve is still sampled).
+        val optimal = runCatching {
+            optimalLocalSize(chain, rpcUrl, tokenA, tokenB, priceA, lender, gas, sources, available, request)
+        }.getOrNull()
+        val sizes = if (optimal != null) (baseSizes + optimal).distinctBy { it.raw.toString() } else baseSizes
 
         val sizeOpps = coroutineScope {
             sizes.map { size ->

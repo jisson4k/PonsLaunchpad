@@ -113,6 +113,9 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 ### Round 10 engine update (after b3afad1)
 - DONE (code + local test): `app/src/main/java/app/flash/engine/PoolLogs.kt` + `PoolStateStream.kt` — WebSocket `newHeads` plus pool `Swap`/`Sync` log subscriptions (topics verified with `cast keccak`) for the verified publicnode WSS hosts (eth/base/arb/opt/poly/bnb, live `cast block-number` on wss for eth/base/arb). Updates the v3/v2 in-memory indexes from logs; custom/local/fork RPCs keep the per-block eth_call fallback. `Round10EngineTest` extended (log decoding + host whitelist), PASS locally.
 
+### Round 10 engine update 2 (local commit, after 0680a2a)
+- DONE (code + local test): `app/src/main/java/app/flash/engine/TernarySearch.kt` + `FlashScanner.optimalLocalSize` — discrete ternary search over amountIn for fully-local routes (v3 + verified v2 venues only, no HTTP quotes), net USD objective (loan fee + gas), result added to the ladder sizes and still verified by scanSize + eth_call. `Round10EngineTest.ternarySearchFindsConcavePeak` PASS; full `testDebugUnitTest` PASS locally.
+
 ### NEXT
-1. Read forced-proof results for the [proof] push (forced-profit eth/base/arb, speed, e2e, live scan, soak, emulator); fix failures from committed proof files / artifacts.
-2. Continue engine: size optimisation (ternary/golden), then executor v4 full, Deployment page, strategies C-G.
+1. Read forced-proof results for run 53288846052 (0680a2a: forced-profit eth/base/arb, speed, e2e, live scan, soak, emulator); fix failures from committed proof files / artifacts.
+2. Continue engine: Curve/Solidly/Balancer/v4 local venues; then executor v4 full, Deployment page, strategies C-G.
