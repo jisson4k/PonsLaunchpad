@@ -300,8 +300,8 @@ jobs:
             emulator.log
 
   reports:
-    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.job == 'all' || github.event.inputs.job == 'reports')
-    name: Reports (report-only: live scan 120 s, soak 150 s, speed)
+    if: "github.event_name == 'workflow_dispatch' && (github.event.inputs.job == 'all' || github.event.inputs.job == 'reports')"
+    name: "Reports (report-only: live scan 120 s, soak 150 s)"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

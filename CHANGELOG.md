@@ -1,12 +1,17 @@
 # Flash — CHANGELOG
 
-## 1.6.0 (Round 10, in progress) — 2027-01-02
+## 1.6.0 (Round 10) — 2027-01-02
 
 Package `app.flash` · versionName `1.6.0` · versionCode `23` · app name **Flash**.
 
 This round includes the Round 9 (v1.5.0) work and continues toward the Round 10 release gate.
 
-### Round 10 changes so far (WIP)
+### Round 10 changes
+- Lean CI: parallel jobs (contracts, unit-tests, lint, apk, forced-profit eth/base/arb, emulator smoke, report-only reports) with a 5-minute timeout each. Forced-green proof on pinned anvil forks with the real scanner + pipeline + executor v4 on Ethereum, Base and Arbitrum.
+- Local pool-state engine: Uniswap v3 exact math + pool index (eth/base/arb/opt/poly/bnb) and Uniswap v2 pair index + math (verified eth/base/arb/bnb venues), discrete ternary size optimisation, WebSocket newHeads + pool Swap/Sync updates.
+- Executor v4: Uniswap v2 flash swap, Uniswap v3 flash, ERC-3156 callbacks + local Foundry tests; executor capabilities read on-chain (version + runtime selectors) gate strategy chips; Deployment page lists missing features.
+- Discover strategy chips + Auto Flash pill wrap in a FlowRow so all strategies stay visible.
+- Known limits are listed in BLOCKED.md (new-chain forced greens, five strategy modules, extra DEX math, engine golden-vector Foundry tests).
 - Version bumped to 1.6.0 / versionCode 23.
 - FlashExecutor contract bumped to `executorVersion() = 4` (same safe v3 behavior: owner-only, per-call approvals reset to 0, end balance check, no funds left). New runtime embedded; v1.5.0 runtime hash kept in executor recognition.
 - Strategy model expanded (Arbitrage, Triangle, Legacy, Peg, Vault rate, Keeper, Liquidation) with per-strategy toggles persisted across restarts. Discover shows one chip per strategy (same row/height as Auto Flash) and a strategy pill on each card.
