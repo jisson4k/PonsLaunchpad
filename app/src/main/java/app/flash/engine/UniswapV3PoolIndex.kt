@@ -46,21 +46,31 @@ class UniswapV3PoolIndex(private val rpc: EvmRpcClient) {
         private const val SEL_TOKEN0 = "0x0dfe1681" // token0()
         private const val SEL_TICK_BITMAP = "0x5339c296" // tickBitmap(int16)
         private const val SEL_TICKS = "0xf30dba93" // ticks(int24)
-        private const val WORD_WINDOW = 16
+        // Hark quick fix 2027-01-02: 16 words each side read thousands of initialized ticks on a
+        // lazily loading fork (one public-RPC storage fetch each), so the first cycle never
+        // finished inside the deadline. 4 words each side still covers a very wide price range;
+        // a swap that walks past the loaded window returns null and falls back to QuoterV2.
+        private const val WORD_WINDOW = 4
+        // Shared across FlashScanner instances (one pool state per rpc/pool, keyed by block), so a
+        // new scanner does not reload every pool from scratch.
+        private val sharedFactoryPoolCache = ConcurrentHashMap<String, String>()
+        private val sharedMetaCache = ConcurrentHashMap<String, PoolMeta>()
+        private val sharedStateCache = ConcurrentHashMap<String, PoolState>()
+        private val sharedHeadCache = ConcurrentHashMap<String, Pair<Long, Long>>()
     }
 
-    private data class PoolMeta(val pool: String, val fee: Int, val spacing: Int, val token0: String, val token1: String)
+    internal data class PoolMeta(val pool: String, val fee: Int, val spacing: Int, val token0: String, val token1: String)
 
-    private data class PoolState(
+    internal data class PoolState(
         val snapshot: V3PoolSnapshot,
         val windowCenter: Int,
         val loadedAtMs: Long
     )
 
-    private val factoryPoolCache = ConcurrentHashMap<String, String>()
-    private val metaCache = ConcurrentHashMap<String, PoolMeta>()
-    private val stateCache = ConcurrentHashMap<String, PoolState>()
-    private val headCache = ConcurrentHashMap<String, Pair<Long, Long>>() // rpc -> (head, atMs)
+    private val factoryPoolCache get() = sharedFactoryPoolCache
+    private val metaCache get() = sharedMetaCache
+    private val stateCache get() = sharedStateCache
+    private val headCache get() = sharedHeadCache // rpc -> (head, atMs)
 
     /** Current block number, cached for 250 ms so one scan burst does not spam eth_blockNumber. */
     suspend fun headBlock(rpcUrl: String): Long {

@@ -173,7 +173,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
     name: Forced-green profit on fork (${{ matrix.chain }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:

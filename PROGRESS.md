@@ -1,4 +1,17 @@
 # Flash v1.5.0 — Progress
+## HARK NOTE (2027-01-02 14:35 CET) - quick fix pushed by Hark on owner's order
+Cause of forced-green fails (eth/base/arb): the new local v3 engine read a +-16 tickBitmap-word window per pool,
+which on WETH/USDC means thousands of ticks(int24) calls; on a lazily loading anvil fork each is a public-RPC
+storage fetch, so cycle 1 never finished inside the deadline. The test also built a new FlashScanner each cycle,
+so the pool index cache was thrown away every cycle.
+Fix in this commit:
+- UniswapV3PoolIndex: WORD_WINDOW 16 -> 4 (swaps past the window return null and fall back to QuoterV2, so no wrong quote).
+- UniswapV3PoolIndex caches (factory pool, meta, state, head) are shared across scanner instances (companion object).
+- E2EProfitableTradeForkTest: deadline from E2E_FORK_DEADLINE_MS (default 240 s), default 2 cycles.
+- ci.yml forced-profit timeout 10 -> 18 min.
+NEXT for Freebuff: read this run's forced-profit results first. If green, continue the lean finish plan. If still red,
+move the fork proof to Foundry fork tests (engine calldata as golden vector) as the plan says.
+
 
 State: IN PROGRESS (WIP commit from continuation chat; code fixes applied, CI proof pending).
 
