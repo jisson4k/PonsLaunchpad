@@ -8,7 +8,7 @@ import java.math.BigInteger
  * narrowing on the integer amountIn finds the peak in O(log range) evaluations (no fixed ladder).
  */
 object TernarySearch {
-    private val TWO = BigInteger.TWO
+    private val TWO = BigInteger.valueOf(2)
     private val THREE = BigInteger.valueOf(3)
     private val FOUR = BigInteger.valueOf(4)
 
