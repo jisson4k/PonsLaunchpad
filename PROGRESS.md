@@ -123,6 +123,12 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 ### Deployment capabilities (local commit, after c50836b)
 - DONE (code + local test): `app/src/main/java/app/flash/crypto/ExecutorCapabilities.kt` reads executorVersion() + v4 callback selectors in the on-chain runtime bytecode (0x10d1e85c / 0xe9cbafb0 / 0x23e30c8b, `cast sig`). `ExecutorDiscovery` returns `supportsV4`; FlashUiState stores `executorSupportsV4ByChain`; `strategyBlockReason`/`supportedStrategiesOn` gate strategies. Deployment page lists the real missing features from `missingFeatures(version, supportsV4)` instead of hardcoded text; Discover strategy chips grey out with `strategy_chip_blocked_<id>` and a reason toast; cards show `deal_strategy_blocked_<id>`; Auto Flash pre-skip uses the same reason. `Round10EngineTest.executorCapabilitiesGateStrategiesOnVersionAndRuntime` PASS; full `testDebugUnitTest` PASS locally.
 
+### BLOCKED / N/A (current, with evidence)
+- BLOCKED: Avalanche local Uniswap v3 discovery — candidate factory `0x740b1c1de25031C31FF4fC9A95f55469275DbF70` has no code on the live RPC (checked 2027-01-02). Scanner falls back to QuoterV2/aggregators there.
+- BLOCKED: Sonic local venue discovery — no DEX factory/router addresses verified yet (chain id 146 confirmed on https://rpc.soniclabs.com).
+- N/A locally: Android emulator/soak/live-scan — this VM has no /dev/kvm; those run in the CI emulator/soak/live-scan jobs.
+- NOTE: GitHub job logs are 403 without admin; failures are read from the committed proof/ci-fail-*.md files and proof artifacts instead.
+
 ### NEXT
 1. Read forced-proof results for run 53288846052 (0680a2a: forced-profit eth/base/arb, speed, e2e, live scan, soak, emulator); fix failures from committed proof files / artifacts.
-2. Push local commits after run 53288846052 finishes; then continue: Curve/Solidly/Balancer/v4 local venues, then strategies C-G.
+2. Push local commits (cd308de..e71530e) after run 53288846052 finishes; then continue: Curve/Solidly/Balancer/v4 local venues, then strategies C-G.
