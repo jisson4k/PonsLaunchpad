@@ -379,17 +379,21 @@ object ChainRegistry {
         "eth" -> listOf(
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
-            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45" // Uniswap SwapRouter02
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45", // Uniswap SwapRouter02
+            "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D", // Uniswap v2 Router02 (verified 2027-01-02)
+            "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  // SushiSwap v2 Router (verified 2027-01-02)
         )
         "base" -> listOf(
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
-            "0x2626664c2603336E57B271c5C0b26F421741e481" // Uniswap SwapRouter02
+            "0x2626664c2603336E57B271c5C0b26F421741e481", // Uniswap SwapRouter02
+            "0x327Df1E6de05895d2ab08513aaDD9313Fe505d86"  // BaseSwap Router (verified 2027-01-02)
         )
         "arb" -> listOf(
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
-            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45" // Uniswap SwapRouter02
+            "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45", // Uniswap SwapRouter02
+            "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506"  // SushiSwap v2 Router (verified 2027-01-02)
         )
         "opt" -> listOf(
             FlashAbi.PARASWAP_AUGUSTUS_V6,
@@ -404,7 +408,8 @@ object ChainRegistry {
         "bnb" -> listOf(
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
-            "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2" // Uniswap SwapRouter02
+            "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2", // Uniswap SwapRouter02
+            "0x10ED43C718714eb63d5aA57B78B54704E256024E"  // PancakeSwap v2 Router (verified 2027-01-02)
         )
         "avax" -> listOf(
             FlashAbi.PARASWAP_AUGUSTUS_V6,
@@ -424,6 +429,8 @@ object ChainRegistry {
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
             "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45", // Uniswap SwapRouter02
+            "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D", // Uniswap v2 Router02
+            "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F", // SushiSwap v2 Router
             "0xBA12222222228d8Ba445958a75a0704d566BF2C8", // Balancer V2 Vault
             "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb", // Morpho Blue
             "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2", // Aave V3 Pool
@@ -433,6 +440,7 @@ object ChainRegistry {
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
             "0x2626664c2603336E57B271c5C0b26F421741e481", // Uniswap SwapRouter02
+            "0x327Df1E6de05895d2ab08513aaDD9313Fe505d86", // BaseSwap Router
             "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
             "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
             "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5"
@@ -441,6 +449,7 @@ object ChainRegistry {
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
             "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+            "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506", // SushiSwap v2 Router
             "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
             "0x794a61358D6845594F94dc1DB02A252b5b4814aD"
         )
@@ -462,6 +471,7 @@ object ChainRegistry {
             FlashAbi.PARASWAP_AUGUSTUS_V6,
             FlashAbi.KYBER_META_ROUTER_V2,
             "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2",
+            "0x10ED43C718714eb63d5aA57B78B54704E256024E", // PancakeSwap v2 Router
             "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
             "0x6807dc923806fE8Fd134338EABCA509979a7e0cB"
         )

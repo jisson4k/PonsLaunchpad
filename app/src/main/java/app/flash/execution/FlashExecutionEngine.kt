@@ -10,6 +10,9 @@ import app.flash.crypto.FlashAbi
 import app.flash.crypto.LoanSizing
 import app.flash.crypto.TradeAbi
 import app.flash.crypto.UniswapV3
+import app.flash.engine.UniswapV2Math
+import app.flash.engine.UniswapV2PoolIndex
+import app.flash.engine.UniswapV2Venues
 import app.flash.data.ChainSpec
 import app.flash.data.FlashSettings
 import app.flash.data.SwapQuoteResult
@@ -82,9 +85,14 @@ class FlashExecutionEngine(
     private fun sourceIdFor(name: String): String = when {
         name.contains("ParaSwap", ignoreCase = true) -> "paraswap"
         name.contains("Kyber", ignoreCase = true) -> "kyber"
+        UniswapV2Venues.allVenues().firstOrNull { name.equals(it.name, ignoreCase = true) } != null ->
+            UniswapV2Venues.allVenues().first { name.equals(it.name, ignoreCase = true) }.id
         name.contains("Uniswap", ignoreCase = true) -> "uni"
         else -> name.lowercase(Locale.US)
     }
+
+    /** Round 10 section 3.2: in-memory v2 pair reserves for fresh quotes of v2-style legs. */
+    private val v2Index = UniswapV2PoolIndex(evmRpc)
 
     private suspend fun freshQuote(
         sourceId: String,
@@ -103,6 +111,19 @@ class FlashExecutionEngine(
         val q = when (sourceId) {
             "paraswap" -> aggregators.fetchParaSwapQuote(chain, tokenIn, tokenInDec, tokenOut, tokenOutDec, amountIn).getOrThrow()
             "kyber" -> aggregators.fetchKyberQuote(chain, tokenIn, tokenOut, amountIn, tokenOutDec).getOrThrow()
+            in UniswapV2Venues.IDS -> {
+                val venue = UniswapV2Venues.venueById(chain.id, sourceId)
+                    ?: error("$sourceId is not a verified v2 venue on ${chain.name}")
+                val outRaw = v2Index.quoteVenue(chain.id, rpcUrl, sourceId, tokenIn, tokenOut, amountIn)
+                    ?: error("${venue.name}: no pair/reserves")
+                SwapQuoteResult(
+                    provider = venue.name,
+                    amountOutRaw = outRaw,
+                    amountOutHuman = outRaw.toBigDecimal().divide(BigDecimal.TEN.pow(tokenOutDec), MathContext.DECIMAL64).toDouble(),
+                    routerTarget = venue.router,
+                    feeTier = 0
+                )
+            }
             "uni" -> {
                 var best: BigInteger? = null
                 var fee = 0
@@ -139,6 +160,12 @@ class FlashExecutionEngine(
                     if (useFullBalance) BigInteger.ZERO else amountIn, minOut
                 )
                 AggregatedSwapTx("Uniswap v3", router, data, BigInteger.ZERO, router)
+            }
+            in UniswapV2Venues.IDS -> {
+                val venue = UniswapV2Venues.venueById(chain.id, sourceId)
+                    ?: error("$sourceId is not a verified v2 venue on ${chain.name}")
+                val data = UniswapV2Math.swapExactTokensForTokensData(tokenIn, tokenOut, amountIn, minOut, executor)
+                AggregatedSwapTx(venue.name, venue.router, data, BigInteger.ZERO, venue.router)
             }
             else -> error("No builder for $sourceId")
         }

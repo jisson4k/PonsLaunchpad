@@ -1,5 +1,7 @@
 package app.flash
 
+import app.flash.engine.UniswapV2Math
+import app.flash.engine.UniswapV2Venues
 import app.flash.engine.UniswapV3Math
 import app.flash.engine.V3PoolSnapshot
 import org.junit.Assert.assertEquals
@@ -101,5 +103,61 @@ class Round10EngineTest {
         // so the price impact doubles and out is ~0.980.
         val out = res!!.amountOut.toDouble() / 1e18
         assertTrue("out=$out", out > 0.978 && out < 0.982)
+    }
+
+    @Test
+    fun uniswapV2AmountOutGoldenVectors() {
+        // Closed form UniswapV2Library.getAmountOut: in=1e18, reserves 1e21/1e21, fee 30 bps ->
+        // 0.997e18 * 1e21 / (1e21 + 0.997e18) = 0.996006981...e18.
+        val out = UniswapV2Math.amountOut(
+            BigInteger.TEN.pow(18), BigInteger.TEN.pow(21), BigInteger.TEN.pow(21), 30
+        )
+        assertEquals("996006981039903216", out.toString())
+        // PancakeSwap v2 25 bps fee on the same reserves.
+        val outCake = UniswapV2Math.amountOut(
+            BigInteger.TEN.pow(18), BigInteger.TEN.pow(21), BigInteger.TEN.pow(21), 25
+        )
+        assertEquals("996505985279683515", outCake.toString())
+        // Zero / empty reserves never produce an output.
+        assertEquals(BigInteger.ZERO, UniswapV2Math.amountOut(BigInteger.TEN, BigInteger.ZERO, BigInteger.TEN, 30))
+        assertEquals(BigInteger.ZERO, UniswapV2Math.amountOut(BigInteger.TEN, BigInteger.TEN, BigInteger.ZERO, 30))
+    }
+
+    @Test
+    fun uniswapV2SwapCalldataMatchesRouterAbi() {
+        val data = UniswapV2Math.swapExactTokensForTokensData(
+            "0x0000000000000000000000000000000000000011",
+            "0x0000000000000000000000000000000000000022",
+            BigInteger.valueOf(1000), BigInteger.valueOf(900),
+            "0x0000000000000000000000000000000000000033"
+        )
+        // selector + 8 words: amountIn, minOut, offset 160, recipient, deadline(max), len 2, tokenIn, tokenOut.
+        assertEquals(10 + 64 * 8, data.length)
+        assertTrue(data.startsWith("0x38ed1739"))
+        val words = app.flash.crypto.TradeAbi.words("0x" + data.removePrefix("0x38ed1739"))
+        assertEquals(BigInteger.valueOf(1000), words[0])
+        assertEquals(BigInteger.valueOf(900), words[1])
+        assertEquals(BigInteger.valueOf(160), words[2])
+        assertEquals(BigInteger.valueOf(2), words[5])
+        assertEquals(BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE), words[4])
+    }
+
+    @Test
+    fun v2VenuesAreVerifiedPerChain() {
+        // Every venue id is unique per chain and every entry has a router and a factory address.
+        for ((chain, venues) in UniswapV2Venues.BY_CHAIN) {
+            assertTrue("$chain has no v2 venue", venues.isNotEmpty())
+            assertEquals(venues.size, venues.map { it.id }.distinct().size)
+            for (v in venues) {
+                assertTrue("$chain/${v.id} router", v.router.startsWith("0x") && v.router.length == 42)
+                assertTrue("$chain/${v.id} factory", v.factory.startsWith("0x") && v.factory.length == 42)
+                assertTrue("$chain/${v.id} fee", v.feeBps in 1..99)
+            }
+        }
+        assertNotNull(UniswapV2Venues.venueById("eth", "uni2"))
+        assertNotNull(UniswapV2Venues.venueById("eth", "sushi2"))
+        assertNotNull(UniswapV2Venues.venueById("arb", "sushi2"))
+        assertNotNull(UniswapV2Venues.venueById("base", "baseswap"))
+        assertNotNull(UniswapV2Venues.venueById("bnb", "cake2"))
     }
 }

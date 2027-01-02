@@ -97,14 +97,19 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
   - DONE (code + local proof): `app/src/main/java/app/flash/engine/UniswapV3PoolIndex.kt` — verified Uniswap v3 factory per chain (eth/base/arb/opt/poly/bnb), pool lookup via getPool, slot0/liquidity/tickBitmap/ticks loaded with eth_call at the latest block, cached per block, local quote over fee tiers 500/3000/10000. Wired first in FlashScanner.quoteUniV3 (QuoterV2 batch kept as fallback). Verified factories live 2027-01-02: getPool(WETH,USDC,fee) + eth_getCode on each chain.
   - DONE (local check): `Round10EngineTest` golden vectors pass (TickMath MIN/MAX/60, single-range swap, tick crossing).
   - DONE (live check, gated by V3_LOCAL_RPC_URL, skipped in normal CI): `V3LocalQuoteCheckTest` local math vs on-chain QuoterV2 on the same block: eth diff 0.0 / 3.3e-8, base diff 0.0 / 2.1e-5, arb diff 1.8e-4 / 6.2e-7 (all < 0.2%). Run manually in this VM against public RPCs.
-  - NOT done yet: WebSocket newHeads + Sync/Swap/Mint/Burn log subscription (currently per-block eth_call refresh, no log-driven updates), Uniswap v2 / v4 / Solidly / Curve / Balancer local math, size optimisation (ternary/golden) — scanner still uses the fixed ladder, extra-leg aggregator circuit breakers (existing rate limiter only), pool indexer from factory events, and the forced-green fork runs on eth/base/arb with this engine (not run in this VM yet).
+  - DONE (code + local proof, 2027-01-02): local Uniswap v2-style math + pair index for the 2-leg discovery. `app/src/main/java/app/flash/engine/UniswapV2Math.kt` (constant-product exact-in, fee 30/25 bps, swapExactTokensForTokens calldata selector 0x38ed1739). `app/src/main/java/app/flash/engine/UniswapV2PoolIndex.kt` + `UniswapV2Venues` with 5 venues verified live with `eth_getCode` + `getPair` + `router.factory()`: eth Uniswap v2 `0x7a25…488D`/factory `0x5C69…aA6f`, eth SushiSwap v2 `0xd9e1…8B9F`/`0xC0AE…f2Ac`, Base BaseSwap `0x327D…5d86`/`0xFDa6…a8BB`, arb SushiSwap v2 `0x1b02…7506`/`0xc35D…74C4`, bnb PancakeSwap v2 `0x10ED…024E`/`0xcA14…0c73`. Wired as scanner sources (`quoteUniV2`), execution fresh quotes + 2-token router calldata, router allowlists, rate limiter buckets. Source-to-source pairs now include v2 vs v3 cross-version.
+  - DONE (local check, 2027-01-02): `Round10EngineTest` extended with v2 getAmountOut golden vectors, calldata ABI check, venue table check; full `./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx2g testDebugUnitTest` PASS locally.
+  - NOT done yet: WebSocket newHeads + Sync/Swap/Mint/Burn log subscription (currently per-block eth_call refresh, no log-driven updates), Uniswap v4 / Solidly / Curve / Balancer local math, size optimisation (ternary/golden) — scanner still uses the fixed ladder, extra-leg aggregator circuit breakers (existing rate limiter only), pool indexer from factory events, and the forced-green fork runs on eth/base/arb with this engine (run via CI [proof] job next).
 - [ ] 3. Executor v4 full + Deployment page + strategy cards with pills + Auto Flash for all strategies.
 - [ ] 4. New chains: one forced green each.
 - [ ] 5. Strategies Legacy, Peg, Vault rate, Keeper, Liquidation: one forced green each + safety cases.
 - [ ] 6. Emulator + soak + speed + live scan; reports and matrix.
 - [ ] 7. [release] commit once the section 8 gate passes.
 
+### CI runs
+- 53284751652 (b3afad1): Foundry build + fork tests + gas report GREEN; build job in progress when this entry was written; proof jobs skipped (no [proof]).
+
 ### NEXT
-1. Read CI run for this push (build + unit tests + Foundry); if unit tests fail, read proof/ci-fail-unit-tests.md committed by CI and fix.
-2. Run the forced-green fork test locally on an anvil fork (E2E_CHAIN=eth|base|arb, E2E_RPC_URL through ci/rpc_proxy.py) with the local engine; fix any failure.
-3. Continue engine: log-driven state updates (WebSocket newHeads + Swap/Mint/Burn), Uniswap v2 local math, size optimisation, then executor v4 full, Deployment page, strategies C-G.
+1. Push this commit with [proof] once run 53284751652 ends, so forced-green profit runs on eth/base/arb with the new engine (local v3+v2 discovery) plus speed/e2e/live-scan.
+2. Read forced-profit results; fix failures from the committed proof files / proof-out artifacts.
+3. Continue engine: log-driven state updates (WebSocket newHeads + Swap/Mint/Burn), size optimisation (ternary/golden), then executor v4 full, Deployment page, strategies C-G.

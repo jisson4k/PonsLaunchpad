@@ -175,3 +175,15 @@ Checked with cast against public RPCs: `eth_getCode` and `getPool(WETH, USDC, fe
 | BNB Chain (56) | `0xdB1d10011AD0Ff90774D0C6Bb92e5C5c8b4461F7` | 500 -> `0x5289A8Dbf7029eE0b0498a84777ed3941D9acfEc` | Uniswap v3 BNB deployment + live getPool |
 | Avalanche (43114) | NOT verified | factory candidate `0x740b1c1de25031C31FF4fC9A95f55469275DbF70` has no code on live RPC | Disabled for local v3 discovery until a verified factory is found |
 | Sonic (146) | NOT verified yet | chain id 146 confirmed on `https://rpc.soniclabs.com` | Disabled for local v3 discovery |
+
+## Round 10 — Verified Uniswap v2-style venues (live checks 2027-01-02)
+
+Checked with `cast` against public RPCs: factory and router `eth_getCode` returned bytecode, `factory.getPair(WETH/stable)` returned a non-zero pair, and `router.factory()` returned the same factory address. Fee: 30 bps (Uniswap v2 / SushiSwap / BaseSwap), 25 bps (PancakeSwap v2).
+
+| Chain | Venue | Factory | Router | Verified pair |
+|---|---|---|---|---|
+| Ethereum (1) | Uniswap v2 | `0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f` | `0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D` | WETH/USDC `0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc` |
+| Ethereum (1) | SushiSwap v2 | `0xC0AEe478e3658e2610c5F7A4A2E1777cE9e4f2Ac` | `0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F` | WETH/USDC `0x397FF1542f962076d0BFE58eA045FfA2d347ACa0` |
+| Base (8453) | BaseSwap | `0xFDa619b6d20975be80A10332cD39b9a4b0FAa8BB` | `0x327Df1E6de05895d2ab08513aaDD9313Fe505d86` | WETH/USDC `0xab067c01C7F5734da168C699Ae9d23a4512c9FdB` |
+| Arbitrum One (42161) | SushiSwap v2 | `0xc35DADB65012eC5796536bD9864eD8773aBc74C4` | `0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506` | WETH/USDC `0x57b85FEf094e10b5eeCDF350Af688299E9553378` |
+| BNB Chain (56) | PancakeSwap v2 | `0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73` | `0x10ED43C718714eb63d5aA57B78B54704E256024E` | WBNB/USDT `0x16b9a82891338f9bA80E2D6970FddA79D1eb0daE` |

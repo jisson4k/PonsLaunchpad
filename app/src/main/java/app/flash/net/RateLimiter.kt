@@ -89,6 +89,11 @@ class SourceRateLimiter(
         "paraswap" to TokenBucket(6.0, 4.0, clock = clock),
         "kyber" to TokenBucket(4.0, 3.0, clock = clock),
         "uni" to TokenBucket(12.0, 8.0, clock = clock),
+        // Round 10: local v2 pair-reserve quotes (one eth_call per block per pair, local math).
+        "uni2" to TokenBucket(12.0, 8.0, clock = clock),
+        "sushi2" to TokenBucket(12.0, 8.0, clock = clock),
+        "cake2" to TokenBucket(12.0, 8.0, clock = clock),
+        "baseswap" to TokenBucket(12.0, 8.0, clock = clock),
         "oneinch" to TokenBucket(2.0, 2.0, clock = clock),
         "0x" to TokenBucket(3.0, 3.0, clock = clock),
         "rpc" to TokenBucket(20.0, 12.0, clock = clock),

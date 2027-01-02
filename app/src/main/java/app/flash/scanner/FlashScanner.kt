@@ -17,6 +17,8 @@ import app.flash.data.ScanCacheStore
 import app.flash.data.ScanSizes
 import app.flash.data.SwapQuoteResult
 import app.flash.data.TokenSpec
+import app.flash.engine.UniswapV2PoolIndex
+import app.flash.engine.UniswapV2Venues
 import app.flash.engine.UniswapV3PoolIndex
 import app.flash.execution.ExecutionMath
 import app.flash.execution.FlashExecutionEngine
@@ -72,6 +74,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     private val verifier = FlashExecutionEngine(deps.evmRpc, deps.aggregators)
     /** Round 10 section 3: in-memory Uniswap v3 pool state + local exact-in math per block. */
     private val v3Index = UniswapV3PoolIndex(deps.evmRpc)
+    /** Round 10 section 3.2: in-memory Uniswap v2-style pair reserves + local constant-product math. */
+    private val v2Index = UniswapV2PoolIndex(deps.evmRpc)
 
     // Caches: prices and gas for 10 s, liquidity for 10 s, decimals forever.
     @Volatile private var spotCache: Map<String, Double> = emptyMap()
@@ -203,7 +207,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
 
     private fun updateSourceHealth() {
         val out = LinkedHashMap<String, String>()
-        for (id in listOf("paraswap", "kyber", "uni", "rpc", "price")) {
+        for (id in listOf("paraswap", "kyber", "uni", "rpc", "price") + UniswapV2Venues.IDS) {
             val b: TokenBucket = limiters.bucket(id)
             val status = sourceStatus[id] ?: b.status()
             if (status != "ok") out[id] = status
@@ -230,7 +234,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             return 0
         }
         val allSources = sourcesFor(chain)
-        val sources = if (request.allowAggregators) allSources else allSources.filter { it == "uni" }
+        val sources = if (request.allowAggregators) allSources else allSources.filter { it == "uni" || it in UniswapV2Venues.IDS }
         if (sources.isEmpty()) {
             notes[chain.id] = "${chain.name}: no verified DEX quote source"
             return 0
@@ -338,6 +342,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         if (chain.chainId in setOf(1L, 10L, 56L, 137L, 8453L, 42161L, 43114L, 146L)) out += "paraswap"
         if (chain.kyberChainSlug.isNotBlank()) out += "kyber"
         if (chain.quoterV2.isNotBlank()) out += "uni"
+        // Round 10 section 3.2: verified Uniswap v2-style venues (local pair reserves, no HTTP quote).
+        out += UniswapV2Venues.venuesFor(chain.id).map { it.id }
         return out
     }
 
@@ -345,7 +351,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         "paraswap" -> "ParaSwap"
         "kyber" -> "Kyber"
         "uni" -> "Uniswap v3"
-        else -> id
+        else -> UniswapV2Venues.allVenues().firstOrNull { it.id == id }?.name ?: id
     }
 
     private suspend fun gasFor(chain: ChainSpec, rpcUrl: String, nativePrice: Double): GasInfo? {
@@ -945,6 +951,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                     "paraswap" -> deps.aggregators.fetchParaSwapQuote(chain, tokenIn, tokenInDec, tokenOut, tokenOutDec, amountIn)
                     "kyber" -> deps.aggregators.fetchKyberQuote(chain, tokenIn, tokenOut, amountIn, tokenOutDec)
                     "uni" -> quoteUniV3(chain, rpcUrl, tokenIn, tokenOut, amountIn, tokenOutDec)
+                    in UniswapV2Venues.IDS -> quoteUniV2(chain, rpcUrl, sourceId, tokenIn, tokenOut, amountIn, tokenOutDec)
                     else -> Result.failure(IllegalArgumentException("unknown source"))
                 }
             } catch (e: Exception) {
@@ -1039,6 +1046,33 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                 routerTarget = "",
                 rawJson = "",
                 feeTier = bestFee
+            )
+        )
+    }
+
+    /** Round 10 section 3.2: local Uniswap v2-style pair reserves quote (no HTTP quote). */
+    private suspend fun quoteUniV2(
+        chain: ChainSpec,
+        rpcUrl: String,
+        venueId: String,
+        tokenIn: String,
+        tokenOut: String,
+        amountIn: BigInteger,
+        outDec: Int
+    ): Result<SwapQuoteResult> {
+        val venue = UniswapV2Venues.venueById(chain.id, venueId)
+            ?: return Result.failure(IllegalArgumentException("$venueId is not a verified v2 venue on ${chain.name}"))
+        val out = runCatching { v2Index.quoteVenue(chain.id, rpcUrl, venueId, tokenIn, tokenOut, amountIn) }.getOrNull()
+            ?: return Result.failure(IllegalStateException("${venue.name}: no pair/reserves for this token pair"))
+        val human = out.toBigDecimal().divide(BigDecimal.TEN.pow(outDec), MathContext.DECIMAL64).toDouble()
+        return Result.success(
+            SwapQuoteResult(
+                provider = venue.name,
+                amountOutRaw = out,
+                amountOutHuman = human,
+                routerTarget = venue.router,
+                rawJson = "",
+                feeTier = 0
             )
         )
     }
