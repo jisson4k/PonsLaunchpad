@@ -49,4 +49,11 @@ object ExecutorCapabilities {
     fun blockReason(strategy: FlashStrategy, version: Int, chainName: String, supportsV4Runtime: Boolean): String? =
         if (strategy in strategiesFor(version, supportsV4Runtime)) null
         else "${strategy.label} needs executor v4 on $chainName (found v$version). Open Settings > Contracts to upgrade."
+
+    /**
+     * Round 11: short pill on the card. The scanner and the strategy toggles are never blocked;
+     * only the Flash button and Auto Flash need executor v4.
+     */
+    fun flashGateReason(strategy: FlashStrategy, version: Int, supportsV4Runtime: Boolean): String? =
+        if (strategy in strategiesFor(version, supportsV4Runtime)) null else "needs executor v4 to flash"
 }

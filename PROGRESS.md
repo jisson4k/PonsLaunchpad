@@ -175,3 +175,26 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 - Proof commit 9402592: TEST_REPORT.md, DIAGNOSTICS.md, proof/matrix.md, proof/forced.md (BLOCKED), proof/emulator.md (pass=0) from run 53307172460.
 - Owner action on the phone: install Flash-v1.6.0.apk; connect wallet; Settings > Contracts & Deploy: deploy (or upgrade to) executor v4 on each chain to trade (eth/base/arb first), then enable strategies. Live trading needs gas on the chain.
 - NEXT ROUND: forced-green proof on Foundry fork tests with engine golden calldata + pinned fork blocks (ci/fork-blocks.json); new-chain forced greens; strategy modules Legacy/Peg/Vault rate/Keeper/Liquidation; Curve/Solidly/Balancer/v4 local math; remaining executor v4 adapters; live scan / speed / soak reports.
+
+## Round 11 (in progress) — 2027-01-02
+State: IN PROGRESS. Local compile + unit tests PASS (127 tests). Pushing WIP.
+
+### Done (local)
+- ROUND11_INSTRUCTIONS.md saved.
+- versionName 1.7.0 / versionCode 24.
+- Block feed: sticky WSS per chain with ping, reconnect + backfill, HTTP fallback, per-chain mode/last block/age/endpoint (PoolStateStream). FeedPolicy unit-tested.
+- Route builder: RouteValidator rejects same-pool routes; different fee tier / different venue allowed. Round11LogicTest covers no-same-pool.
+- Strategy chips: DEFAULT_ENABLED = all strategies; migration from Round 10 default; Flash gated with "needs executor v4 to flash" pill; blockReason retained for greyed chips.
+- Size formatting: ScanSizesFormat.sizeLabel avoids "$0k".
+- visibleDeals drops cards with verifiedBlock <= 0.
+- Settings > Network page + NETWORK header branch.
+- Unit tests updated to 1.7.0/24; sampleDeal carries verifiedBlock.
+
+### BLOCKED / N/A (needs CI or further work)
+- Forced greens per chain/strategy on forks: not yet run (needs CI).
+- Live scan report: not yet run.
+- Emulator smoke: not run locally (no /dev/kvm).
+
+### NEXT
+- Push; trigger CI build + unit + contracts; read results via GitHub API.
+- Continue STEP 2-8 per ROUND11_INSTRUCTIONS.md.

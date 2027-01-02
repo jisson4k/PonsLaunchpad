@@ -140,38 +140,23 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
             // 1. Strategy toggles (Round 10): each strategy is a chip; Auto Flash is on the same row.
             item(key = "chips") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("strategy_chips_row")) {
-                    val enabledChains = state.settings.enabledChainIds
+                    // Round 11 owner rule: every strategy chip toggles ON out of the box, even on an
+                    // old executor (found v1). The scanner runs and shows real cards. Only the
+                    // card's Flash button and Auto Flash are gated (pill on the card).
                     FlashStrategy.entries.forEach { strat ->
                         val on = strat in state.settings.enabledStrategies
-                        // Round 10 section 6.5: greyed with a reason when no enabled chain's executor
-                        // supports this strategy (executor version + on-chain v4 runtime selectors).
-                        val blockedReasons = enabledChains.mapNotNull { cid -> state.strategyBlockReason(strat, cid) }
-                        val blocked = enabledChains.isNotEmpty() && blockedReasons.size == enabledChains.size
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    when {
-                                        blocked -> MiuixTheme.colorScheme.surfaceVariant
-                                        on -> MiuixTheme.colorScheme.primary
-                                        else -> MiuixTheme.colorScheme.surfaceVariant
-                                    }
-                                )
-                                .clickable {
-                                    if (blocked) viewModel.notifyStrategyBlocked(blockedReasons.firstOrNull() ?: "${strat.label} needs executor v4")
-                                    else viewModel.toggleStrategy(strat)
-                                }
+                                .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceVariant)
+                                .clickable { viewModel.toggleStrategy(strat) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag(if (blocked) "strategy_chip_blocked_${strat.name.lowercase()}" else "strategy_chip_${strat.name.lowercase()}")
+                                .testTag("strategy_chip_${strat.name.lowercase()}")
                         ) {
                             Text(
                                 text = strat.label,
                                 style = MiuixTheme.textStyles.footnote1,
-                                color = when {
-                                    blocked -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f)
-                                    on -> MiuixTheme.colorScheme.onPrimary
-                                    else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                },
+                                color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 maxLines = 1
                             )
                         }
@@ -379,6 +364,10 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
                         val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ts))
                         Text("$name · $fmt", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurface)
                     }
+                    stats.feedStatusByChain.forEach { (cid, status) ->
+                        val name = ChainRegistry.chainById(cid).name
+                        Text("$name feed: $status", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.testTag("status_feed_$cid"))
+                    }
                     if (stats.sourceHealth.isEmpty()) {
                         Text("All sources ok", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
                     } else {
@@ -414,6 +403,8 @@ private fun DealCard(
     val best: ScanOpportunity = deal.best
     val stale = now - best.quotedAtMs > FlashSettings.QUOTE_STALE_MS
     val amber = Color(0xFFB8860B)
+    // Round 11: only the Flash button is gated when the chain executor is older than v4.
+    val flashGate = state.strategyFlashGate(best.strategy, deal.chainId)
     val netColor = when {
         deal.isGreen -> Color(0xFF2E9E5B)
         best.candidate -> amber
@@ -476,6 +467,7 @@ private fun DealCard(
                             .clip(RoundedCornerShape(12.dp))
                             .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
                             .clickable { viewModel.executeDealManually(deal.id) }
+                            .alpha(if (flashGate != null) 0.45f else 1f)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                             .testTag("deal_flash_${deal.id}")
                     ) {
@@ -512,17 +504,25 @@ private fun DealCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("deal_line3_${deal.id}")
             )
-            // Round 10 section 6.5: greyed card reason when this chain's executor cannot run the strategy.
-            val strategyBlock = state.strategyBlockReason(best.strategy, deal.chainId)
-            if (strategyBlock != null) {
-                Text(
-                    text = strategyBlock,
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = amber,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("deal_strategy_blocked_${deal.id}")
-                )
+            // Round 11: only Flash and Auto Flash are gated. A small pill opens Settings > Contracts
+            // (Deployment) where the executor can be upgraded. The scanner and card stay live.
+            if (flashGate != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(amber.copy(alpha = 0.16f))
+                        .clickable { viewModel.openSettings(SettingsPage.CONTRACTS) }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("deal_needs_v4_${deal.id}")
+                ) {
+                    Text(
+                        text = flashGate,
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = amber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             // W1.6: one short skip/gone reason on the card, never more than one line.
             if (best.skipReason.isNotBlank()) {
@@ -572,7 +572,7 @@ private fun DealCard(
                         val busy = badge?.phase == ExecPhase.SIGNING || badge?.phase == ExecPhase.SENT
                         Button(
                             onClick = { viewModel.executeDealManually(deal.id) },
-                            enabled = state.activeWallet != null && !busy,
+                            enabled = state.activeWallet != null && !busy && flashGate == null,
                             modifier = Modifier.testTag("deal_flash_${deal.id}")
                         ) {
                             Text("⚡ Execute", color = MiuixTheme.colorScheme.onPrimary)

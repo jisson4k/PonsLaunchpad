@@ -54,6 +54,7 @@ fun SettingsScreen(state: FlashUiState, viewModel: FlashViewModel) {
         SettingsPage.WALLET_DETAIL -> SettingsWalletDetail(state, viewModel)
         SettingsPage.CONTRACTS -> SettingsContracts(state, viewModel)
         SettingsPage.AUTO_FLASH -> SettingsAutoFlash(state, viewModel)
+        SettingsPage.NETWORK -> SettingsNetwork(state)
         SettingsPage.API_KEYS -> SettingsApiKeys(state, viewModel)
         SettingsPage.APP_ICON -> SettingsAppIcon(state, viewModel)
         SettingsPage.APPEARANCE -> SettingsAppearance(state, viewModel)
@@ -77,6 +78,7 @@ private fun SettingsHome(viewModel: FlashViewModel) {
         Triple("wallets", "Wallets", SettingsPage.WALLETS),
         Triple("contracts", "Contracts & Deploy", SettingsPage.CONTRACTS),
         Triple("auto_flash", "Auto Flash", SettingsPage.AUTO_FLASH),
+        Triple("network", "Network", SettingsPage.NETWORK),
         Triple("api_keys", "API keys", SettingsPage.API_KEYS),
         Triple("app_icon", "App icon", SettingsPage.APP_ICON),
         Triple("appearance", "Appearance", SettingsPage.APPEARANCE),
@@ -327,6 +329,35 @@ private fun SettingsAutoFlash(state: FlashUiState, viewModel: FlashViewModel) {
                 onCheckedChange = { viewModel.setBackgroundMode(it) },
                 modifier = Modifier.testTag("background_mode_switch")
             )
+        }
+    }
+}
+
+@Composable
+private fun SettingsNetwork(state: FlashUiState) {
+    // Round 11 section 1: per-chain feed status (WSS / polling, last block, age, endpoint).
+    PageColumn("settings_network") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Block feed per chain", style = MiuixTheme.textStyles.headline2, color = MiuixTheme.colorScheme.onSurface)
+            Text(
+                "One sticky WebSocket per chain feeds new blocks and pool logs. When no head arrives for 2 blocks, the app polls eth_blockNumber over HTTP until the socket is back. A healthy socket is never rotated.",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            )
+            val feeds = state.cycleStats?.feedStatusByChain.orEmpty()
+            ChainRegistry.CHAINS.filter { it.id != "rh" }.forEach { ch ->
+                val enabled = ch.id in state.settings.enabledChainIds
+                val status = feeds[ch.id] ?: if (enabled) "waiting for first cycle" else "off"
+                Card(modifier = Modifier.fillMaxWidth().testTag("network_feed_${ch.id}"), insideMargin = PaddingValues(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(ch.name, style = MiuixTheme.textStyles.headline2, color = MiuixTheme.colorScheme.onSurface)
+                        Text(status, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.testTag("network_feed_status_${ch.id}"))
+                    }
+                }
+            }
+            if (state.slowReason.isNotBlank()) {
+                Text("Slow network: ${state.slowReason}", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+            }
         }
     }
 }

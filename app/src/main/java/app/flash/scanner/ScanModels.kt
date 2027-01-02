@@ -68,7 +68,9 @@ data class ScanOpportunity(
     /** W1.6: one-line reason when a candidate is not green (e.g. "Gone: now -$42.97 at $30k"). */
     val skipReason: String = "",
     /** W1.3/W5.3: milliseconds spent in latest-block verification (build + eth_call). */
-    val verifyMs: Long = 0L
+    val verifyMs: Long = 0L,
+    /** Round 11: exact pool identity per leg (RouteValidator). Empty only for old cached rows. */
+    val legPoolIds: List<String> = emptyList()
 ) {
     /** W1.1: green only when net after loan fee, gas and dust is above $0 AND the exact executor
      *  transaction returned success from eth_call at the latest block. */
@@ -137,5 +139,7 @@ data class CycleStats(
     /** W4.4: real measured slow-network reason (RPC latency / timeout / deadline); blank = not slow. */
     val slowReason: String = "",
     /** W1.5: candidate -> verified green latency p50 in ms for this cycle (0 = no green verified). */
-    val verifyMsByChain: Map<String, Long> = emptyMap()
+    val verifyMsByChain: Map<String, Long> = emptyMap(),
+    /** Round 11: per-chain feed status for Settings > Network (mode, last block, endpoint, health). */
+    val feedStatusByChain: Map<String, String> = emptyMap()
 )

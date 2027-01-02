@@ -77,7 +77,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 
 enum class SettingsPage {
-    HOME, WALLETS, WALLET_DETAIL, CONTRACTS, AUTO_FLASH, API_KEYS, APP_ICON, APPEARANCE, DIAGNOSTICS, ABOUT
+    HOME, WALLETS, WALLET_DETAIL, CONTRACTS, AUTO_FLASH, NETWORK, API_KEYS, APP_ICON, APPEARANCE, DIAGNOSTICS, ABOUT
 }
 
 private fun utcDayString(nowMs: Long = System.currentTimeMillis()): String =
@@ -152,11 +152,17 @@ data class FlashUiState(
         )
     }
 
-    /** Reason when a strategy is greyed on this chain's executor, null when supported/not deployed. */
+    /** Reason when the card Flash button is gated on this chain's executor, null when supported/not deployed. */
     fun strategyBlockReason(strategy: FlashStrategy, chainId: String): String? {
         val ver = executorVersionByChain[chainId] ?: return null
         val chainName = ChainRegistry.chainById(chainId).name
         return ExecutorCapabilities.blockReason(strategy, ver, chainName, executorSupportsV4ByChain[chainId] == true)
+    }
+
+    /** Round 11: short pill on the card ("needs executor v4 to flash"), null when supported. */
+    fun strategyFlashGate(strategy: FlashStrategy, chainId: String): String? {
+        val ver = executorVersionByChain[chainId] ?: return null
+        return ExecutorCapabilities.flashGateReason(strategy, ver, executorSupportsV4ByChain[chainId] == true)
     }
 
     /** W4.4: one source for the status wording everywhere (status line and chains header). */
@@ -166,6 +172,8 @@ data class FlashUiState(
     val visibleDeals: List<Deal>
         get() = scanDeals
             .filter { it.best.strategy in settings.enabledStrategies }
+            // Round 11: a card with no block number is never shown.
+            .filter { it.best.verifiedBlock > 0L }
             .sortedWith(
                 compareByDescending<Deal> { it.id in settings.starredDealIds }
                     .thenByDescending { it.isGreen }
@@ -907,7 +915,18 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         list = updated
                     }
-                    st.copy(scanDeals = list, scanUpdatedAtMs = System.currentTimeMillis())
+                    val nowMs = System.currentTimeMillis()
+                    // Round 11 card flow: one final state (Landed/Reverted/Skipped) shows for a few
+                    // seconds, then clears so the card returns to its live net. Never stuck.
+                    val clearedBadges = st.execBadges.filterValues { b ->
+                        val age = if (b.createdAtMs > 0L) nowMs - b.createdAtMs else 0L
+                        when (b.phase) {
+                            ExecPhase.DONE, ExecPhase.SKIPPED -> b.createdAtMs == 0L || age < 5_000L
+                            ExecPhase.FAILED -> b.createdAtMs == 0L || age < 15_000L
+                            ExecPhase.SIGNING, ExecPhase.SENT -> b.createdAtMs == 0L || age < 60_000L
+                        }
+                    }
+                    st.copy(scanDeals = list, scanUpdatedAtMs = nowMs, execBadges = clearedBadges)
                 }
                 runCatching { scanCache.saveDeals(_uiState.value.scanDeals) }
             }
@@ -1072,6 +1091,13 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(walletActionMessage = "No live native price for ${ChainRegistry.chainById(deal.chainId).name}") }
             return
         }
+        // Round 11: the Flash button is gated (not the strategy toggle). A blocked tap opens
+        // Settings > Contracts (Deployment) where the executor can be upgraded; no blocking toast.
+        val gate = s.strategyFlashGate(deal.best.strategy, deal.chainId)
+        if (gate != null) {
+            openSettings(SettingsPage.CONTRACTS)
+            return
+        }
         if (s.execBadges[deal.id]?.phase == ExecPhase.SIGNING || s.execBadges[deal.id]?.phase == ExecPhase.SENT) return
         synchronized(autoLock) {
             if (deal.chainId in inFlightChains) return
@@ -1111,7 +1137,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     /** W3.3/W1.6: short reason in the card header, full reason only in the expanded card. */
     private fun setSkipBadge(deal: Deal, short: String, detail: String) {
         _uiState.update {
-            it.copy(execBadges = it.execBadges + (deal.id to ExecBadge(deal.id, ExecPhase.SKIPPED, "Skipped · $short", detail = detail)))
+            it.copy(execBadges = it.execBadges + (deal.id to ExecBadge(deal.id, ExecPhase.SKIPPED, "Skipped · $short", detail = detail, createdAtMs = System.currentTimeMillis())))
         }
     }
 
@@ -1150,7 +1176,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun runTrade(deal: Deal, opp: app.flash.scanner.ScanOpportunity, baseCtx: ExecutionContext) {
         val ctx = baseCtx.copy(
             onPhase = { badge ->
-                _uiState.update { it.copy(execBadges = it.execBadges + (deal.id to badge)) }
+                _uiState.update { it.copy(execBadges = it.execBadges + (deal.id to badge.copy(createdAtMs = System.currentTimeMillis()))) }
             }
         )
         val outcome: ExecOutcome = try {
@@ -1162,18 +1188,18 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             val chain = baseCtx.chain
             val finalBadge: ExecBadge = when {
                 outcome.ok && outcome.txHash.isNotBlank() && outcome.reason == "pending" ->
-                    ExecBadge(deal.id, ExecPhase.SENT, "Sent (tx ${outcome.txHash.take(8)}…)", outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd, outcome.message)
+                    ExecBadge(deal.id, ExecPhase.SENT, "Sent (tx ${outcome.txHash.take(8)}…)", outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd, outcome.message, createdAtMs = System.currentTimeMillis())
                 outcome.ok -> ExecBadge(
                     deal.id, ExecPhase.DONE,
                     outcome.realizedNetUsd?.let { "Landed " + (if (it >= 0) "+" else "") + app.flash.data.ScanSizes.format(kotlin.math.round(it * 100) / 100) + " ✓" } ?: "Landed ✓",
-                    outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd, outcome.message
+                    outcome.txHash, outcome.explorerUrl, outcome.realizedNetUsd, outcome.message, createdAtMs = System.currentTimeMillis()
                 )
                 outcome.reason == "reverted" || outcome.reason == "failed" || outcome.reason == "done" ->
-                    ExecBadge(deal.id, ExecPhase.FAILED, "Reverted · gas ${app.flash.data.ScanSizes.format(kotlin.math.round(outcome.gasPaidUsd * 100) / 100)}", outcome.txHash, outcome.explorerUrl, detail = outcome.message)
+                    ExecBadge(deal.id, ExecPhase.FAILED, "Reverted · gas ${app.flash.data.ScanSizes.format(kotlin.math.round(outcome.gasPaidUsd * 100) / 100)}", outcome.txHash, outcome.explorerUrl, detail = outcome.message, createdAtMs = System.currentTimeMillis())
                 else -> ExecBadge(
                     deal.id, ExecPhase.SKIPPED,
                     outcome.shortMessage.ifBlank { "Skipped · " + (outcome.message.takeIf { it.isNotBlank() }?.take(40) ?: outcome.reason) },
-                    outcome.txHash, outcome.explorerUrl, outcome.expectedNetUsd, outcome.message
+                    outcome.txHash, outcome.explorerUrl, outcome.expectedNetUsd, outcome.message, createdAtMs = System.currentTimeMillis()
                 )
             }
             _uiState.update { it.copy(execBadges = it.execBadges + (deal.id to finalBadge)) }

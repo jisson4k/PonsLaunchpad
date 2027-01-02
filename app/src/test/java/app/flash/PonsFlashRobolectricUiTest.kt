@@ -393,7 +393,7 @@ class PonsFlashRobolectricUiTest {
 
         openSettingsPage("about")
         waitTag("settings_about")
-        composeRule.onNodeWithText("Flash 1.6.0 (versionCode 23)").assertExists()
+        composeRule.onNodeWithText("Flash 1.7.0 (versionCode 24)").assertExists()
         scrollTo("settings_about", "settings_addresses_button")
         click("settings_addresses_button")
         waitTag("addresses_dialog")
@@ -451,7 +451,8 @@ class DealCardUiTest {
             grossDiffUsd = 2.87, loanFeeBps = 0, lenderId = "balancer", lenderName = "Balancer V2 Vault",
             loanFeeLabel = "Balancer V2 Vault 0%", loanFeeUsd = 0.0, dexFeeNote = "inside quotes",
             gasUsd = 0.04, gasNote = "est. 320k gas", netProfitUsd = net, quoteTimeMs = 50L,
-            quotedAtMs = quotedAtMs, source = "ParaSwap + Kyber", buySourceId = "paraswap", sellSourceId = "kyber"
+            quotedAtMs = quotedAtMs, verifiedBlock = 12345L, verifiedAtMs = quotedAtMs,
+            source = "ParaSwap + Kyber", buySourceId = "paraswap", sellSourceId = "kyber"
         )
         return Deal(
             id = id, chainId = "base", chainName = "Base", family = ChainFamily.EVM, pairLabel = "WETH/USDC",

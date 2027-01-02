@@ -357,10 +357,10 @@ class FlashExecutionEngine(
         val tokenPrice = tokenUsd(opportunity.tokenInSymbol, nativePriceUsd)
         val gasUsd = ExecutionMath.gasUsd(modelGasUnits(opportunity.routeKind), BigInteger.valueOf(1_000_000_000L), nativePriceUsd)
         val net = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenPrice, feeBps, gasUsd, build.dustLossUsd)
-        val sizeK = (opportunity.sizeUsd / 1000.0).toInt()
+        val sizeLabel = ScanSizesFormat.sizeLabel(opportunity.sizeUsd)
         val netStr = ScanSizesFormat.usd(net)
-        val short = if (!net.isFinite() || net <= 0.0) "Gone: now $netStr at \$${sizeK}k"
-            else "Simulation failed at \$${sizeK}k ($netStr)"
+        val short = if (!net.isFinite() || net <= 0.0) "Gone: now $netStr at $sizeLabel"
+            else "Simulation failed at $sizeLabel ($netStr)"
         if (executor.isBlank() || !EvmCrypto.isValidAddress(executor) || from.isBlank() || !EvmCrypto.isValidAddress(from)) {
             return VerifyResult(false, "No executor or wallet for verification", shortReason = "No executor", netUsd = net, calldata = calldata)
         }
@@ -658,10 +658,10 @@ class FlashExecutionEngine(
             val tokenInPriceUsd = tokenUsd(opp.tokenInSymbol, nativePriceUsd)
             val preGasUsd = ExecutionMath.gasUsd(modelGasUnits, effectivePrice, nativePriceUsd)
             val preNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenInPriceUsd, feeBps, preGasUsd, build.dustLossUsd)
-            val sizeK = (opp.sizeUsd / 1000.0).toInt()
+            val sizeLabel = ScanSizesFormat.sizeLabel(opp.sizeUsd)
             if (!preNetUsd.isFinite() || preNetUsd <= minNetUsd) {
-                val short = if (!preNetUsd.isFinite() || preNetUsd <= 0.0) "Gone: now ${ScanSizesFormat.usd(preNetUsd)} at \$${sizeK}k"
-                    else "Net ${ScanSizesFormat.usd(preNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} at \$${sizeK}k"
+                val short = if (!preNetUsd.isFinite() || preNetUsd <= 0.0) "Gone: now ${ScanSizesFormat.usd(preNetUsd)} at $sizeLabel"
+                    else "Net ${ScanSizesFormat.usd(preNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} at $sizeLabel"
                 phase(ExecPhase.SKIPPED, short)
                 return ExecOutcome(
                     false, true, "below min",
@@ -697,8 +697,8 @@ class FlashExecutionEngine(
             val gasUsd = ExecutionMath.gasUsd(gasUnits, effectivePrice, nativePriceUsd, l1Fee)
             val freshNetUsd = ExecutionMath.netUsd(build.finalOutHuman, amountInHuman, tokenInPriceUsd, feeBps, gasUsd, build.dustLossUsd)
             if (!freshNetUsd.isFinite() || freshNetUsd <= minNetUsd) {
-                val short = if (!freshNetUsd.isFinite() || freshNetUsd <= 0.0) "Gone: now ${ScanSizesFormat.usd(freshNetUsd)} at \$${sizeK}k"
-                    else "Net ${ScanSizesFormat.usd(freshNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} at \$${sizeK}k"
+                val short = if (!freshNetUsd.isFinite() || freshNetUsd <= 0.0) "Gone: now ${ScanSizesFormat.usd(freshNetUsd)} at $sizeLabel"
+                    else "Net ${ScanSizesFormat.usd(freshNetUsd)} <= min ${ScanSizesFormat.usd(minNetUsd)} at $sizeLabel"
                 phase(ExecPhase.SKIPPED, short)
                 return ExecOutcome(
                     false, true, "below min",
@@ -817,6 +817,10 @@ class FlashExecutionEngine(
     }
 }
 
-private object ScanSizesFormat {
+internal object ScanSizesFormat {
     fun usd(v: Double): String = app.flash.data.ScanSizes.format(kotlin.math.round(v * 100.0) / 100.0)
+    /** Round 11: "$0.06" for small sizes, "$1.2k" from $1,000 up. Never "$0k". */
+    fun sizeLabel(sizeUsd: Double): String =
+        if (sizeUsd >= 1_000.0) "$" + String.format(java.util.Locale.US, "%.1fk", sizeUsd / 1_000.0)
+        else usd(sizeUsd)
 }

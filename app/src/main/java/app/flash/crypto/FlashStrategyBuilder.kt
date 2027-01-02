@@ -5,7 +5,8 @@ import java.math.BigInteger
 
 /**
  * Flash-loan profit strategies only. Collateral Swap, Debt Swap, Refinance, Leverage Up/Down,
- * Close Position and Custom Steps are cut in 1.2.0. Same-aggregator round trips are allowed.
+ * Round 11: same-provider/same-router round trips are rejected (owner rule: never build
+ * same-pool round trips, both legs would pay the same pool fees).
  */
 sealed class StrategyBuildResult {
     data class Ready(
@@ -28,13 +29,16 @@ object FlashStrategyBuilder {
         labelIn: String,
         labelOut: String
     ): StrategyBuildResult {
+        // Round 11: two legs on the same provider/router are a same-pool round trip. Reject it;
+        // the scanner uses a different venue or a different fee tier instead.
+        if (legA.provider.equals(legB.provider, ignoreCase = true) && legA.toRouter.equals(legB.toRouter, ignoreCase = true)) {
+            return StrategyBuildResult.Unavailable("Same-pool round trip rejected (${legA.provider})")
+        }
         val steps = listOf(
             FlashAbi.ExecutorStep(legA.toRouter, tokenIn, legA.approvalSpender, amountIn, legA.dataHex),
             FlashAbi.ExecutorStep(legB.toRouter, tokenOut, legB.approvalSpender, amountOutMid, legB.dataHex)
         )
-        val routeLabel = if (legA.provider.equals(legB.provider, ignoreCase = true)) {
-            "${legA.provider} round trip"
-        } else "${legA.provider} → ${legB.provider}"
+        val routeLabel = "${legA.provider} → ${legB.provider}"
         return StrategyBuildResult.Ready(
             steps = steps,
             routeLabel = routeLabel,

@@ -87,7 +87,8 @@ class LocalPrefsStore(context: Context) {
                             }
                         }.ifEmpty { FlashStrategy.DEFAULT_ENABLED }
                     }
-                }.getOrDefault(FlashStrategy.DEFAULT_ENABLED),
+                }.getOrDefault(FlashStrategy.DEFAULT_ENABLED)
+                    .let { stored -> FlashStrategy.migrateEnabledStrategies(stored) },
                 starredDealIds = stars
             )
         }.getOrDefault(FlashSettings())

@@ -65,8 +65,18 @@ enum class FlashStrategy(val label: String, val pill: String) {
     LIQUIDATION("Liquidation", "Liquidation");
 
     companion object {
-        /** Strategies that have scanner+executor support in this build by default. */
-        val DEFAULT_ENABLED: Set<FlashStrategy> = setOf(ARBITRAGE, TRIANGULAR)
+        /**
+         * Round 11 owner rule: every strategy chip is ON out of the box. The scanner runs every
+         * strategy and shows real cards even when the deployed executor is older than v4. Only the
+         * card Flash button and Auto Flash are gated (pill "needs executor v4 to flash").
+         */
+        val DEFAULT_ENABLED: Set<FlashStrategy> = entries.toSet()
+        /** Round 10 default, used once to migrate stored prefs to the Round 11 default (all ON). */
+        val ROUND10_DEFAULT_ENABLED: Set<FlashStrategy> = setOf(ARBITRAGE, TRIANGULAR)
+
+        /** Round 11 migration: stored old default (Arbitrage + Triangle) -> all ON; anything else kept. */
+        fun migrateEnabledStrategies(stored: Set<FlashStrategy>): Set<FlashStrategy> =
+            if (stored == ROUND10_DEFAULT_ENABLED) DEFAULT_ENABLED else stored
     }
 }
 
@@ -202,8 +212,8 @@ data class FlashSettings(
         get() = if (executionMode == ExecutionMode.MANUAL) manualMinNetUsd.coerceAtLeast(0.0) else 0.0
 
     companion object {
-        const val APP_VERSION = "1.6.0"
-        const val VERSION_CODE = 23
+        const val APP_VERSION = "1.7.0"
+        const val VERSION_CODE = 24
         /** B2 owner rule: any net above $0 after loan fee and gas is green and sendable. */
         const val GREEN_MIN_NET_USD = 0.0
         /** A2: tight per-leg slippage on liquid majors (5 to 10 bps). */
@@ -233,5 +243,7 @@ data class SwapQuoteResult(
     val txDataHex: String = "",
     val rawJson: String = "",
     val priceImpactPct: Double = 0.0,
-    val feeTier: Int = 0
+    val feeTier: Int = 0,
+    /** Round 11: exact pool identity of this quote (see RouteValidator). */
+    val poolId: String = ""
 )

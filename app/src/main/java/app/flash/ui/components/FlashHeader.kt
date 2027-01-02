@@ -48,6 +48,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun FlashHeader(state: FlashUiState, viewModel: FlashViewModel) {
     val wallet = state.activeWallet
     val pageTitle = when (state.settingsPage) {
+        SettingsPage.NETWORK -> "Network"
         SettingsPage.HOME -> "Settings"
         SettingsPage.WALLETS -> "Wallets"
         SettingsPage.WALLET_DETAIL -> "Wallet"

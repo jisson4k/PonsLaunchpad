@@ -80,13 +80,15 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
     private val v2Index = UniswapV2PoolIndex(deps.evmRpc)
     /** Round 10 section 3.1: WebSocket newHeads + Swap/Sync log streams per chain (public hosts only). */
     private val poolStreams = ConcurrentHashMap<String, PoolStateStream>()
+    /** Round 11: per-chain feed status for the status sheet and Settings > Network. */
+    private val feedStatus = ConcurrentHashMap<String, String>()
 
     private fun ensurePoolStream(chain: ChainSpec, rpcUrl: String) {
         if (poolStreams.containsKey(chain.id)) return
         val wsUrl = PoolStateStream.endpointFor(rpcUrl) ?: return
-        val stream = PoolStateStream(wsUrl, rpcUrl, v3Index, v2Index) {
+        val stream = PoolStateStream(wsUrl, rpcUrl, v3Index, v2Index, {
             (v3Index.trackedAddresses() + v2Index.trackedAddresses())
-        }
+        })
         poolStreams[chain.id] = stream
         runCatching { stream.start() }
     }
@@ -185,7 +187,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             droppedRows = dropped.values.toList(),
             rpcLatencyMsByChain = rpcLatency.toMap(),
             slowReason = slowReasons.values.joinToString("; "),
-            verifyMsByChain = verifyMsByChain.toMap()
+            verifyMsByChain = verifyMsByChain.toMap(),
+            feedStatusByChain = feedStatus.toMap()
         )
         _lastCycle.value = stats
     }
@@ -264,8 +267,27 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         if (head.isFailure) {
             errors[chain.id] = "${chain.name}: RPC down (${head.exceptionOrNull()?.message?.take(60) ?: "timeout"})"
             slowReasons[chain.id] = "${chain.name}: RPC unreachable (${rpcMs} ms)"
-        } else if (rpcMs > 2_000L) {
+            return 0
+        }
+        val headBlock = head.getOrDefault(0L)
+        if (headBlock <= 0L) {
+            // Round 11: a card with no block number is never shown.
+            errors[chain.id] = "${chain.name}: RPC returned block 0"
+            return 0
+        }
+        if (rpcMs > 2_000L) {
             slowReasons[chain.id] = "${chain.name}: RPC latency ${rpcMs} ms"
+        }
+        // Round 11 section 1: per-chain feed status (WSS / polling, last block, age, endpoint).
+        val stream = poolStreams[chain.id]
+        if (stream != null) {
+            val last = stream.lastHead.takeIf { it > 0L } ?: headBlock
+            val ageSec = if (stream.lastHead > 0L && stream.lastHeadAtMs > 0L) {
+                ((System.currentTimeMillis() - stream.lastHeadAtMs).coerceAtLeast(0L) / 1000.0)
+            } else 0.0
+            feedStatus[chain.id] = "${stream.mode.uppercase(Locale.US)} · blk $last · age ${"%.1f".format(Locale.US, ageSec)}s · ${stream.endpoint} · health ${stream.healthScore}"
+        } else {
+            feedStatus[chain.id] = "POLLING · blk $headBlock · HTTP $rpcUrl"
         }
         val gas = gasFor(chain, rpcUrl, nativePrice)
         if (gas == null) {
@@ -304,34 +326,42 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         }
         if (jobs.isEmpty()) return 0
         val cursor = chainCursor.getOrPut(chain.id) { AtomicInteger(0) }
-        val job = jobs[Math.floorMod(cursor.getAndIncrement(), jobs.size)]
-        var emitted = 0
-        try {
-            if (job is Pair<*, *>) {
-                @Suppress("UNCHECKED_CAST")
-                val (a, b) = job as Pair<TokenSpec, TokenSpec>
-                val deal = scanPair(chain, rpcUrl, request, spot, a, b, gas, sources, errors, notes, dropped)
-                if (deal != null) {
-                    deal.best.verifyMs.takeIf { it > 0 }?.let { verifyMsByChain[chain.id] = it }
-                    emit(deal)
-                    emitted = 1
-                }
-            } else if (job is Triple<*, *, *>) {
-                @Suppress("UNCHECKED_CAST")
-                val (a, b, c) = job as Triple<TokenSpec, TokenSpec, TokenSpec>
-                val deal = scanOneLoop(chain, rpcUrl, request, spot, a, b, c, gas, sources, notes, dropped)
-                if (deal != null) deal.best.verifyMs.takeIf { it > 0 }?.let { verifyMsByChain[chain.id] = it }
-                if (deal != null) {
-                    emit(deal)
-                    emitted = 1
+        // Round 11: scan more than one route per chain per cycle (bounded), so the status line
+        // shows real pair counts and every route family gets coverage. Rotation covers all jobs.
+        val start = Math.floorMod(cursor.getAndAdd(MAX_JOBS_PER_CHAIN), jobs.size)
+        val picks = (0 until minOf(MAX_JOBS_PER_CHAIN, jobs.size)).map { jobs[(start + it) % jobs.size] }
+        val emitted = AtomicInteger(0)
+        coroutineScope {
+            picks.forEach { job ->
+                launch(Dispatchers.IO) {
+                    try {
+                        val deal = when (job) {
+                            is Pair<*, *> -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val (a, b) = job as Pair<TokenSpec, TokenSpec>
+                                scanPair(chain, rpcUrl, request, spot, a, b, gas, sources, errors, notes, dropped, headBlock)
+                            }
+                            is Triple<*, *, *> -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val (a, b, c) = job as Triple<TokenSpec, TokenSpec, TokenSpec>
+                                scanOneLoop(chain, rpcUrl, request, spot, a, b, c, gas, sources, notes, dropped, headBlock)
+                            }
+                            else -> null
+                        }
+                        if (deal != null) {
+                            deal.best.verifyMs.takeIf { it > 0 }?.let { verifyMsByChain[chain.id] = it }
+                            emit(deal)
+                            emitted.incrementAndGet()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        errors["${chain.id}_job"] = "${chain.name}: ${e.message ?: e::class.simpleName}"
+                    }
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            errors["${chain.id}_job"] = "${chain.name}: ${e.message ?: e::class.simpleName}"
         }
-        return emitted
+        return emitted.get()
     }
 
     /** Price of a registry token in USD from live spot prices (wrapped native = chain native price). */
@@ -512,17 +542,23 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         sources: List<String>,
         tokenIn: String,
         tokenOut: String,
-        amountIn: BigInteger
+        amountIn: BigInteger,
+        excludePoolId: String = ""
     ): BigInteger? {
         var best: BigInteger? = null
         for (src in sources) {
-            val out = runCatching {
+            if (src != "uni" && src !in UniswapV2Venues.IDS) continue
+            val quote = runCatching {
                 when {
-                    src == "uni" -> v3Index.quoteExactIn(chain.id, rpcUrl, tokenIn, tokenOut, amountIn)?.amountOut
+                    src == "uni" -> v3Index.quoteExactIn(chain.id, rpcUrl, tokenIn, tokenOut, amountIn)
+                        ?.let { it.amountOut to RouteValidator.uniPoolId(it.fee, tokenIn, tokenOut) }
                     src in UniswapV2Venues.IDS -> v2Index.quoteVenue(chain.id, rpcUrl, src, tokenIn, tokenOut, amountIn)
+                        ?.let { it to RouteValidator.v2PoolId(src, tokenIn, tokenOut) }
                     else -> null
                 }
             }.getOrNull() ?: continue
+            val (out, poolId) = quote
+            if (poolId == excludePoolId) continue
             if (out.signum() > 0 && (best == null || out > best)) best = out
         }
         return best
@@ -546,7 +582,9 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         request: ScanRequest
     ): SizeInput? {
         if (request.manualLoanSizeUsd != null) return null
-        if (sources.isEmpty() || sources.any { !isLocalSource(it) }) return null
+        // Round 11: optimise the size on the local pool math for every chain that has at least two
+        // local pools. Aggregator sources stay in the ladder; the optimal local size is added.
+        if (sources.none { isLocalSource(it) }) return null
         if (tokenA.decimals <= 0 || tokenB.decimals <= 0 || available.signum() <= 0) return null
         val inDec = tokenA.decimals
         val outDec = tokenB.decimals
@@ -558,10 +596,26 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         val gasUsd = gas.costUsd(380_000L)
         suspend fun net(raw: BigInteger): Double {
             val amountHuman = LoanSizing.rawToHuman(raw, inDec)
-            val buyOut = localBestOut(chain, rpcUrl, sources, tokenA.address, tokenB.address, raw) ?: return Double.NEGATIVE_INFINITY
-            val sellOut = localBestOut(chain, rpcUrl, sources, tokenB.address, tokenA.address, buyOut) ?: return Double.NEGATIVE_INFINITY
-            val finalHuman = LoanSizing.rawToHuman(sellOut, inDec)
-            return ExecutionMath.netUsd(finalHuman, amountHuman, priceA, feeBps, gasUsd, 0.0)
+            // Round 11: buy on one pool, sell on a different pool (never a same-pool round trip).
+            val localOnly = sources.filter { isLocalSource(it) }
+            var bestNet = Double.NEGATIVE_INFINITY
+            for (buySrc in localOnly) {
+                val buyQuote = runCatching {
+                    when {
+                        buySrc == "uni" -> v3Index.quoteExactIn(chain.id, rpcUrl, tokenA.address, tokenB.address, raw)
+                            ?.let { it.amountOut to RouteValidator.uniPoolId(it.fee, tokenA.address, tokenB.address) }
+                        buySrc in UniswapV2Venues.IDS -> v2Index.quoteVenue(chain.id, rpcUrl, buySrc, tokenA.address, tokenB.address, raw)
+                            ?.let { it to RouteValidator.v2PoolId(buySrc, tokenA.address, tokenB.address) }
+                        else -> null
+                    }
+                }.getOrNull() ?: continue
+                val (buyOut, buyPool) = buyQuote
+                val sellOut = localBestOut(chain, rpcUrl, localOnly, tokenB.address, tokenA.address, buyOut, excludePoolId = buyPool) ?: continue
+                val finalHuman = LoanSizing.rawToHuman(sellOut, inDec)
+                val n = ExecutionMath.netUsd(finalHuman, amountHuman, priceA, feeBps, gasUsd, 0.0)
+                if (n > bestNet) bestNet = n
+            }
+            return bestNet
         }
         val best = TernarySearch.maxOn(oneToken, cap.amountRaw, 24) { raw -> net(raw) } ?: return null
         val bestNet = net(best)
@@ -584,22 +638,28 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         chain: ChainSpec,
         rpcUrl: String,
         spot: Map<String, Double>,
-        request: ScanRequest
+        request: ScanRequest,
+        headBlock: Long
     ): ScanOpportunity? {
         val ranked = opps.sortedByDescending { it.netProfitUsd }
         val top = ranked.firstOrNull() ?: return null
-        if (top.netProfitUsd <= 0.0 || !top.netProfitUsd.isFinite()) {
-            return top.copy(verified = false, candidate = false, skipReason = "", verifiedBlock = 0L, verifiedAtMs = 0L)
+        // Round 11: every shown card carries a real block number. Never return block 0.
+        val block = if (headBlock > 0L) headBlock else deps.evmRpc.getBlockNumber(rpcUrl).getOrDefault(0L)
+        if (block <= 0L) return null
+        val stamped = ranked.map { if (it.verifiedBlock > 0L) it else it.copy(verifiedBlock = block) }
+        val topRow = stamped.first()
+        if (topRow.netProfitUsd <= 0.0 || !topRow.netProfitUsd.isFinite()) {
+            return topRow.copy(verified = false, candidate = false, skipReason = "", verifiedBlock = block, verifiedAtMs = System.currentTimeMillis())
         }
         val executor = request.executorByChain[chain.id].orEmpty()
         val owner = request.walletAddress
         if (executor.isBlank() || !EvmCrypto.isValidAddress(executor) || owner.isBlank() || !EvmCrypto.isValidAddress(owner)) {
-            return top.copy(verified = false, candidate = true, skipReason = "No executor (deploy to arm)", verifiedBlock = 0L, verifiedAtMs = 0L, verifyMs = 0L)
+            return topRow.copy(verified = false, candidate = true, skipReason = "No executor (deploy to arm)", verifiedBlock = block, verifiedAtMs = System.currentTimeMillis(), verifyMs = 0L)
         }
         val nativeUsd = spot[chain.id] ?: 0.0
         val override = request.verifyStateOverrideByChain[chain.id]
         var lastFail: ScanOpportunity? = null
-        for (cand in ranked.filter { it.netProfitUsd > 0.0 }.take(3)) {
+        for (cand in stamped.filter { it.netProfitUsd > 0.0 }.take(3)) {
             val t0 = System.currentTimeMillis()
             val v = try {
                 verifier.verifyGreen(cand, chain, rpcUrl, nativeUsd, executor, owner, request.slippageBps, override)
@@ -607,19 +667,21 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                 app.flash.execution.FlashExecutionEngine.VerifyResult(false, e.message?.take(100) ?: "verify error", shortReason = "Verify error")
             }
             val elapsed = System.currentTimeMillis() - t0
+            val seenBlock = if (v.block > 0L) v.block else block
             if (v.ok) {
                 return cand.copy(
-                    verified = true, candidate = false, verifiedBlock = v.block, verifiedAtMs = System.currentTimeMillis(),
+                    verified = true, candidate = false, verifiedBlock = seenBlock, verifiedAtMs = System.currentTimeMillis(),
                     skipReason = "", verifyMs = elapsed
                 )
             }
             lastFail = cand.copy(
-                verified = false, candidate = true, verifiedBlock = v.block, verifiedAtMs = System.currentTimeMillis(),
+                verified = false, candidate = true, verifiedBlock = seenBlock, verifiedAtMs = System.currentTimeMillis(),
                 skipReason = v.shortReason.ifBlank { v.reason.take(48) }, verifyMs = elapsed
             )
         }
-        return lastFail ?: top.copy(
-            verified = false, candidate = true, skipReason = "Verify failed", verifiedBlock = 0L, verifiedAtMs = 0L, verifyMs = 0L
+
+        return lastFail ?: topRow.copy(
+            verified = false, candidate = true, skipReason = "Verify failed", verifiedBlock = block, verifiedAtMs = System.currentTimeMillis(), verifyMs = 0L
         )
     }
 
@@ -634,7 +696,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         sources: List<String>,
         errors: ConcurrentHashMap<String, String>,
         notes: ConcurrentHashMap<String, String>,
-        dropped: ConcurrentHashMap<String, String>
+        dropped: ConcurrentHashMap<String, String>,
+        headBlock: Long
     ): Deal? {
         val priceA = tokenPriceUsd(chain, tokenA, spot) ?: return null
         val priceB = tokenPriceUsd(chain, tokenB, spot) ?: return null
@@ -661,9 +724,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                 }
             }.awaitAll()
         }
-        val all = sizeOpps.flatten().filter { it.amountInRaw.isNotBlank() }
+        // Round 11: every row carries the chain head block at quote time (never block 0).
+        val all = sizeOpps.flatten().filter { it.amountInRaw.isNotBlank() }.map {
+            if (it.verifiedBlock > 0L) it else it.copy(verifiedBlock = headBlock)
+        }
         if (all.isEmpty()) return null
-        val best = verifyBest(all, chain, rpcUrl, spot, request) ?: return null
+        val best = verifyBest(all, chain, rpcUrl, spot, request, headBlock) ?: return null
         val bySize = all.groupBy { it.sizeUsd }.map { (_, l) -> l.maxByOrNull { it.netProfitUsd }!! }.sortedBy { it.sizeUsd }
             .map { row -> if (row.id == best.id) best else row.copy(verified = false, candidate = true, skipReason = "Candidate (not verified)") }
         return Deal(
@@ -718,6 +784,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         // other sources sell the minOut amount with real dust). 6 quotes per size keeps a pair
         // inside the per-cycle deadline and the per-source rate limits.
         val buy = buys.maxByOrNull { it.second.amountOutRaw } ?: return emptyList()
+        val buyPoolId = buy.second.poolId.ifBlank { buy.first }
         val minBuyRaw = ExecutionMath.minOut(buy.second.amountOutRaw, slippageBps)
         if (minBuyRaw.signum() <= 0) return emptyList()
         val minBuyHuman = LoanSizing.rawToHuman(minBuyRaw, outDec)
@@ -728,8 +795,12 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                     val sellAmountRaw = if (fullBalance) buy.second.amountOutRaw else minBuyRaw
                     val sell = quoteOn(sellSrc, chain, rpcUrl, tokenB.address, outDec, tokenA.address, inDec, sellAmountRaw)
                         ?: return@async null
+                    // Round 11: never build a same-pool round trip. The two legs must hit two
+                    // different pools (different venue, or a different fee tier of the same pair).
+                    val sellPoolId = sell.poolId.ifBlank { sellSrc }
+                    if (!RouteValidator.twoLegValid(buyPoolId, sellPoolId)) return@async null
                     val dustUsd = if (fullBalance) 0.0 else (buy.second.amountOutHuman - minBuyHuman) * priceB
-                    val kind = if (sellSrc == buy.first) RouteKind.ROUND_TRIP else RouteKind.CROSS_VENUE
+                    val kind = RouteKind.CROSS_VENUE
                     val gasUnits = if (buy.first == "uni" && sellSrc == "uni") 300_000L else 380_000L
                     val gasUsd = gas.costUsd(gasUnits)
                     val feeBps = lender.feeBps ?: 0
@@ -757,15 +828,16 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                     // exact executor calldata passes eth_call at the latest block it is a real green.
                     val capOnly = gate != null && gate.contains("exceeds")
                     if (gate != null && !capOnly) {
-                        dropped["${chain.id}_${tokenA.symbol}_${tokenB.symbol}_${buy.first}_$sellSrc"] =
+                        dropped["${chain.id}_${tokenA.symbol}_${tokenB.symbol}_$buyPoolId@${sellPoolId}_${size.sizeUsd.toInt()}"] =
                             "${chain.name} ${tokenA.symbol}/${tokenB.symbol} ${ScanSizes.format(size.sizeUsd)}: dropped ($gate)"
                         return@async null
                     }
                     val loanFeeUsd = ExecutionMath.loanFeeTokens(amountHuman, feeBps) * priceA
-                    val label = if (kind == RouteKind.ROUND_TRIP) "${sourceName(buy.first)} round trip"
-                    else "${sourceName(buy.first)} → ${sourceName(sellSrc)}"
+                    val buyLabel = venueLabel(buy.second, buy.first)
+                    val sellLabel = venueLabel(sell, sellSrc)
+                    val label = "$buyLabel → $sellLabel"
                     ScanOpportunity(
-                        id = "${chain.id}_${tokenA.symbol}_${tokenB.symbol}_${size.sizeUsd.toInt()}_${buy.first}_${sellSrc}",
+                        id = "${chain.id}_${tokenA.symbol}_${tokenB.symbol}_${size.sizeUsd.toInt()}_${buyPoolId}@${sellPoolId}",
                         chainId = chain.id,
                         pairLabel = "${tokenA.symbol}/${tokenB.symbol}",
                         strategy = FlashStrategy.ARBITRAGE,
@@ -781,8 +853,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                         routeLabel = label,
                         routeKind = kind,
                         legs = listOf(
-                            RouteLeg(sourceName(buy.first), tokenA.symbol, tokenB.symbol, buy.second.amountOutHuman),
-                            RouteLeg(sourceName(sellSrc), tokenB.symbol, tokenA.symbol, sell.amountOutHuman)
+                            RouteLeg(buyLabel, tokenA.symbol, tokenB.symbol, buy.second.amountOutHuman),
+                            RouteLeg(sellLabel, tokenB.symbol, tokenA.symbol, sell.amountOutHuman)
                         ),
                         grossDiffUsd = grossUsd,
                         loanFeeBps = feeBps,
@@ -796,7 +868,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                         netProfitUsd = netUsd,
                         quoteTimeMs = 0L,
                         quotedAtMs = System.currentTimeMillis(),
-                        source = listOf(sourceName(buy.first), sourceName(sellSrc)).distinct().joinToString(" + "),
+                        source = listOf(buyLabel, sellLabel).distinct().joinToString(" + "),
                         liquidityCapped = size.capped,
                         buySourceId = buy.first,
                         sellSourceId = sellSrc,
@@ -808,7 +880,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                         candidate = capOnly,
                         skipReason = if (capOnly) (gate ?: "") else "",
                         verifiedBlock = 0L,
-                        verifiedAtMs = 0L
+                        verifiedAtMs = 0L,
+                        legPoolIds = listOf(buyPoolId, sellPoolId)
                     )
                 }
             }.awaitAll().filterNotNull()
@@ -829,7 +902,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
         gas: GasInfo,
         sources: List<String>,
         notes: ConcurrentHashMap<String, String>,
-        dropped: ConcurrentHashMap<String, String>
+        dropped: ConcurrentHashMap<String, String>,
+        headBlock: Long
     ): Deal? {
         val priceA = tokenPriceUsd(chain, a, spot) ?: return null
         val priceB = tokenPriceUsd(chain, b, spot) ?: return null
@@ -849,7 +923,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             }.awaitAll().filterNotNull()
         }
         if (opps.isEmpty()) return null
-        val best = verifyBest(opps, chain, rpcUrl, spot, request) ?: return null
+        val stamped = opps.map { if (it.verifiedBlock > 0L) it else it.copy(verifiedBlock = headBlock) }
+        val best = verifyBest(stamped, chain, rpcUrl, spot, request, headBlock) ?: return null
         val verifiedBySize = opps.sortedBy { it.sizeUsd }
             .map { row -> if (row.id == best.id) best else row.copy(verified = false, candidate = true, skipReason = "Candidate (not verified)") }
         return Deal(
@@ -951,10 +1026,19 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             return null
         }
         val srcNames = listOf(leg1.first, leg2.first, leg3.first)
-        val routeLabel = if (srcNames.distinct().size == 1) "${sourceName(srcNames[0])} loop"
-        else srcNames.joinToString(" → ") { sourceName(it) }
+        val legPoolIds = listOf(
+            leg1.second.poolId.ifBlank { leg1.first + ":" + listOf(a.address, b.address).sorted().joinToString("|") },
+            leg2.second.poolId.ifBlank { leg2.first + ":" + listOf(b.address, c.address).sorted().joinToString("|") },
+            leg3.second.poolId.ifBlank { leg3.first + ":" + listOf(c.address, a.address).sorted().joinToString("|") }
+        )
+        // Round 11: a triangle must hit three different pools (at least two distinct venues/pools).
+        if (!RouteValidator.triangularValid(legPoolIds)) return null
+        val legLabels = listOf(
+            venueLabel(leg1.second, leg1.first), venueLabel(leg2.second, leg2.first), venueLabel(leg3.second, leg3.first)
+        )
+        val routeLabel = legLabels.joinToString(" → ")
         return ScanOpportunity(
-            id = "${chain.id}_LOOP_${a.symbol}_${b.symbol}_${c.symbol}_${size.sizeUsd.toInt()}_${srcNames.joinToString("-")}",
+            id = "${chain.id}_LOOP_${a.symbol}_${b.symbol}_${c.symbol}_${size.sizeUsd.toInt()}_${legPoolIds.joinToString("-")}",
             chainId = chain.id,
             pairLabel = "${a.symbol}/${b.symbol}/${c.symbol}",
             strategy = FlashStrategy.TRIANGULAR,
@@ -970,9 +1054,9 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             routeLabel = routeLabel,
             routeKind = RouteKind.TRIANGULAR,
             legs = listOf(
-                RouteLeg(sourceName(leg1.first), a.symbol, b.symbol, leg1.second.amountOutHuman),
-                RouteLeg(sourceName(leg2.first), b.symbol, c.symbol, leg2.second.amountOutHuman),
-                RouteLeg(sourceName(leg3.first), c.symbol, a.symbol, leg3.second.amountOutHuman)
+                RouteLeg(legLabels[0], a.symbol, b.symbol, leg1.second.amountOutHuman),
+                RouteLeg(legLabels[1], b.symbol, c.symbol, leg2.second.amountOutHuman),
+                RouteLeg(legLabels[2], c.symbol, a.symbol, leg3.second.amountOutHuman)
             ),
             grossDiffUsd = grossUsd,
             loanFeeBps = feeBps,
@@ -986,7 +1070,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             netProfitUsd = netUsd,
             quoteTimeMs = System.currentTimeMillis() - t0,
             quotedAtMs = System.currentTimeMillis(),
-            source = srcNames.map { sourceName(it) }.distinct().joinToString(" + "),
+            source = legLabels.distinct().joinToString(" + "),
             liquidityCapped = size.capped,
             buySourceId = leg1.first,
             sellSourceId = leg3.first,
@@ -998,9 +1082,16 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
             candidate = capOnly,
             skipReason = if (capOnly) (gate ?: "") else "",
             verifiedBlock = 0L,
-            verifiedAtMs = 0L
+            verifiedAtMs = 0L,
+            legPoolIds = legPoolIds
         )
     }
+
+    /** Venue label with the pool fee tier for Uniswap v3 (e.g. "Uniswap v3 0.05%"). */
+    private fun venueLabel(q: SwapQuoteResult, src: String): String =
+        if (src == "uni" && q.feeTier > 0) {
+            "${sourceName(src)} ${"%.2f".format(Locale.US, q.feeTier / 10_000.0)}%"
+        } else sourceName(src)
 
     /**
      * A4: the quote's srcToken/destToken must equal what was asked. ParaSwap returns
@@ -1111,7 +1202,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                             amountOutHuman = h,
                             routerTarget = "",
                             rawJson = "",
-                            feeTier = local.fee
+                            feeTier = local.fee,
+                            poolId = RouteValidator.uniPoolId(local.fee, tokenIn, tokenOut)
                         )
                     )
                 }
@@ -1146,7 +1238,8 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                 amountOutHuman = human,
                 routerTarget = "",
                 rawJson = "",
-                feeTier = bestFee
+                feeTier = bestFee,
+                poolId = RouteValidator.uniPoolId(bestFee, tokenIn, tokenOut)
             )
         )
     }
@@ -1173,12 +1266,15 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
                 amountOutHuman = human,
                 routerTarget = venue.router,
                 rawJson = "",
-                feeTier = 0
+                feeTier = 0,
+                poolId = RouteValidator.v2PoolId(venueId, tokenIn, tokenOut)
             )
         )
     }
 
     companion object {
         const val ARB_NODE_INTERFACE = "0x00000000000000000000000000000000000000C8"
+        /** Round 11: routes scanned per chain per cycle (bounded so a cycle stays inside deadline). */
+        const val MAX_JOBS_PER_CHAIN = 4
     }
 }

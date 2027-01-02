@@ -14,7 +14,9 @@ data class ExecBadge(
     val explorerUrl: String = "",
     val netUsd: Double? = null,
     /** W1.6: full skip / failure reason shown only in the expanded card. */
-    val detail: String = ""
+    val detail: String = "",
+    /** Round 11: when this badge was set (ms). Resolved badges clear after a few seconds. */
+    val createdAtMs: Long = 0L
 )
 
 data class ExecutionContext(

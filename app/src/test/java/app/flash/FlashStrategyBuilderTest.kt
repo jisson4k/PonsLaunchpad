@@ -24,23 +24,16 @@ class FlashStrategyBuilderTest {
         AggregatedSwapTx(provider = provider, toRouter = router, dataHex = data, valueWei = BigInteger.ZERO, approvalSpender = spender)
 
     @Test
-    fun roundTripLabelsSameProvider() {
+    fun sameProviderRoundTripIsRejected() {
+        // Round 11: both legs on the same provider and router = same-pool round trip -> rejected.
         val res = FlashStrategyBuilder.buildArbitrage(
             legA = tx("ParaSwap", routerA), legB = tx("ParaSwap", routerA),
             tokenIn = weth, tokenOut = usdc,
             amountIn = BigInteger.valueOf(100), amountOutMid = BigInteger.valueOf(200),
             labelIn = "WETH", labelOut = "USDC"
         )
-        assertTrue(res is StrategyBuildResult.Ready)
-        res as StrategyBuildResult.Ready
-        assertEquals("ParaSwap round trip", res.routeLabel)
-        assertEquals(2, res.steps.size)
-        assertEquals(routerA, res.steps[0].target)
-        assertEquals(weth, res.steps[0].approveToken)
-        assertEquals(spender, res.steps[0].approveSpender)
-        assertEquals(BigInteger.valueOf(100), res.steps[0].approveAmount)
-        assertEquals(usdc, res.steps[1].approveToken)
-        assertEquals(BigInteger.valueOf(200), res.steps[1].approveAmount)
+        assertTrue(res is StrategyBuildResult.Unavailable)
+        assertTrue((res as StrategyBuildResult.Unavailable).reason.contains("Same-pool"))
     }
 
     @Test
