@@ -203,7 +203,7 @@ data class FlashSettings(
 
     companion object {
         const val APP_VERSION = "1.6.0"
-        const val VERSION_CODE = 22
+        const val VERSION_CODE = 23
         /** B2 owner rule: any net above $0 after loan fee and gas is green and sendable. */
         const val GREEN_MIN_NET_USD = 0.0
         /** A2: tight per-leg slippage on liquid majors (5 to 10 bps). */

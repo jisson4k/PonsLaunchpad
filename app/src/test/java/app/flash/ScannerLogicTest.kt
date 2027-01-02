@@ -54,7 +54,7 @@ class ScannerLogicTest {
         // Auto mode: full ladder + both strategies, 10 bps per-leg slippage, 12 s cycle deadline.
         val req = ScanRequest(enabledChainIds = FlashSettings().enabledChainIds)
         assertEquals(setOf("eth", "base", "arb"), req.enabledChainIds)
-        assertEquals(setOf(FlashStrategy.ARBITRAGE, FlashStrategy.TRIANGULAR), req.strategies)
+        assertEquals(FlashStrategy.entries.toSet(), req.strategies)
         assertEquals(null, req.manualLoanSizeUsd)
         assertEquals(10, req.slippageBps)
         assertEquals(12_000L, req.cycleDeadlineMs)

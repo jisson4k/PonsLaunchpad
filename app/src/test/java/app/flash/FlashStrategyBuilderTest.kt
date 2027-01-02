@@ -76,7 +76,7 @@ class FlashStrategyBuilderTest {
     @Test
     fun cutStrategiesAreGone() {
         val names = FlashStrategy.entries.map { it.name }
-        assertEquals(listOf("ARBITRAGE", "TRIANGULAR"), names)
+        assertEquals(listOf("ARBITRAGE", "TRIANGULAR", "LEGACY", "PEG", "VAULT_RATE", "KEEPER", "LIQUIDATION"), names)
         assertTrue(FlashStrategy.entries.none { it.name.contains("COLLATERAL") || it.name.contains("DEBT") || it.name.contains("REFINANCE") || it.name.contains("LEVERAGE") || it.name.contains("CLOSE") || it.name.contains("CUSTOM") })
     }
 

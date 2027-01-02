@@ -79,7 +79,7 @@ class Round9LogicTest {
         // v1.4.0 source rebuilds (b71ed77, d26da40)
         assertTrue(list.contains("0x76c5f3a026ba8921181a3c53c262fd70080c5b06c19d2a5dd45d405e898dc5be"))
         assertTrue(list.contains("0x3c21a2417b3a6af83f8b82363438c0821075afcd098abf69f0996fd779b52a91"))
-        assertEquals(3, FlashSettings.CURRENT_EXECUTOR_VERSION)
+        assertEquals(4, FlashSettings.CURRENT_EXECUTOR_VERSION)
         val old = ExecutorDiscovery.DiscoveryResult("base", "0xabc", 3, 1, version = 2)
         assertEquals("v2", old.versionLabel)
         assertTrue(old.version < FlashSettings.CURRENT_EXECUTOR_VERSION)

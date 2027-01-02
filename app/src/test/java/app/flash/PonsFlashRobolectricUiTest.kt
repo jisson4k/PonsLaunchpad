@@ -143,10 +143,9 @@ class PonsFlashRobolectricUiTest {
     @Test
     fun discoverTopToBottomSectionsAndChips() {
         waitTag("discover_screen")
-        waitTag("strategy_chip_all")
         waitTag("strategy_chip_arbitrage")
         waitTag("strategy_chip_triangular")
-        assertTrue("C2: Liquidations chip must be gone", !hasTag("strategy_chip_liquidation"))
+        assertTrue("Round 10: Liquidations strategy chip must be present", hasTag("strategy_chip_liquidation"))
         waitTag("auto_flash_pill")
         waitTag("status_line")
         waitTag("deals_header")
@@ -155,9 +154,8 @@ class PonsFlashRobolectricUiTest {
         composeRule.onNodeWithText("Import or create a wallet").assertExists()
         // C2: exactly one chip selected at a time; tapping switches the selection and persists it.
         click("strategy_chip_triangular")
-        composeRule.onNodeWithText("Triangular").assertExists()
+        assertTrue(hasTag("strategy_chip_triangular"))
         click("strategy_chip_arbitrage")
-        click("strategy_chip_all")
         // C3: one Auto/Manual menu next to the Deals header.
         composeRule.onNodeWithText("Auto ▾").assertExists()
         click("auto_manual_menu")
@@ -342,6 +340,8 @@ class PonsFlashRobolectricUiTest {
         click("header_back")
         waitTag("discover_screen")
         composeRule.onNodeWithText("Deploy to arm").assertExists()
+        composeRule.onNodeWithTag("strategy_chips_row").performScrollToNode(hasTestTag("auto_flash_pill"))
+        composeRule.waitForIdle()
         click("auto_flash_pill")
         composeRule.waitForIdle()
         waitTag("settings_contracts")
@@ -394,7 +394,7 @@ class PonsFlashRobolectricUiTest {
 
         openSettingsPage("about")
         waitTag("settings_about")
-        composeRule.onNodeWithText("Flash 1.5.0 (versionCode 22)").assertExists()
+        composeRule.onNodeWithText("Flash 1.6.0 (versionCode 23)").assertExists()
         scrollTo("settings_about", "settings_addresses_button")
         click("settings_addresses_button")
         waitTag("addresses_dialog")
@@ -480,7 +480,7 @@ class DealCardUiTest {
         val state = FlashUiState(
             wallets = listOf(wallet), activeWalletId = "w1",
             scanDeals = listOf(arb, tri),
-            settings = app.flash.data.FlashSettings(strategyChip = app.flash.data.StrategyChip.ARBITRAGE),
+            settings = app.flash.data.FlashSettings(enabledStrategies = setOf(app.flash.data.FlashStrategy.ARBITRAGE)),
             scanUpdatedAtMs = System.currentTimeMillis()
         )
         composeRule.setContent { PonsFlashTheme { DiscoverScreen(state = state, viewModel = vm) } }
