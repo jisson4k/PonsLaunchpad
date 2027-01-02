@@ -116,6 +116,10 @@ git add -A && git commit -m "WIP: P1 cap->candidate, P2 force-approve, P1.b diag
 ### Round 10 engine update 2 (local commit, after 0680a2a)
 - DONE (code + local test): `app/src/main/java/app/flash/engine/TernarySearch.kt` + `FlashScanner.optimalLocalSize` — discrete ternary search over amountIn for fully-local routes (v3 + verified v2 venues only, no HTTP quotes), net USD objective (loan fee + gas), result added to the ladder sizes and still verified by scanSize + eth_call. `Round10EngineTest.ternarySearchFindsConcavePeak` PASS; full `testDebugUnitTest` PASS locally.
 
+### Executor v4 callbacks (local commit, after cd308de)
+- DONE (code + local forge proof): `contracts/src/FlashExecutor.sol` LenderKind adds `UNIV2_PAIR` (swap flash loan, `uniswapV2Call` repays amount*1000/997+1), `UNIV3_POOL` (`flash`, `uniswapV3FlashCallback` repays amount+fee), `ERC3156` (Maker DssFlash style `flashLoan`, `onFlashLoan` returns the ERC-3156 magic value and grants the exact approval the lender pulls). All callbacks keep the activeLender/inFlash checks and end-of-run profit check. Assets regenerated with `ci/embed_executor.sh` (creation 11134 B, runtime keccak 0x50fde16f…).
+- DONE (local check): `forge test --no-match-test Fork` 13/13 PASS (new: testLocalUniV2FlashSwapCallback, testLocalUniV3FlashCallback, testLocalERC3156FlashLoanCallback, testLocalNewCallbacksRejectUnexpectedCaller).
+
 ### NEXT
 1. Read forced-proof results for run 53288846052 (0680a2a: forced-profit eth/base/arb, speed, e2e, live scan, soak, emulator); fix failures from committed proof files / artifacts.
-2. Continue engine: Curve/Solidly/Balancer/v4 local venues; then executor v4 full, Deployment page, strategies C-G.
+2. Push this commit after run 53288846052 finishes; then continue: Curve/Solidly/Balancer/v4 local venues, executor capability list on Deployment page, strategies C-G.

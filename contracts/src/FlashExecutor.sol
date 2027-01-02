@@ -42,6 +42,22 @@ interface IUniV4PoolManager {
     function settle() external payable returns (uint256);
 }
 
+interface IUniV2Pair {
+    function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes calldata data) external;
+    function token0() external view returns (address);
+    function token1() external view returns (address);
+}
+
+interface IUniV3Pool {
+    function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external;
+    function token0() external view returns (address);
+}
+
+/// @dev ERC-3156 flash lender (Maker DssFlash and other ERC-3156 lenders).
+interface IERC3156Lender {
+    function flashLoan(address receiver, address token, uint256 amount, bytes calldata data) external returns (bool);
+}
+
 /// @title FlashExecutor
 /// @notice Non-upgradeable, owner-only atomic flash loan executor with allowlisted targets,
 ///         per-step approval reset, initiator & caller verification, reentrancy guard,
@@ -53,7 +69,10 @@ contract FlashExecutor {
         AAVE_V3,
         BALANCER_V2,
         MORPHO_BLUE,
-        UNIV4_POOL_MANAGER
+        UNIV4_POOL_MANAGER,
+        UNIV2_PAIR,
+        UNIV3_POOL,
+        ERC3156
     }
 
     /// @notice One call made by the executor. When useFullBalance is true the executor reads
@@ -100,7 +119,11 @@ contract FlashExecutor {
     /// @notice Executor ABI version. Legacy builds without this function are version 1;
     ///         version 2 adds the per-step full-balance sizing flag; version 3
     ///         (flash-v1.5.0) grants per-call exact approvals and resets them to 0
-    ///         right after each router call (no permanent max approval).
+    ///         right after each router call (no permanent max approval); version 4
+    ///         (flash-v1.6.0) adds Uniswap v2 pair flash-swap, Uniswap v3 pool flash and
+    ///         ERC-3156 (Maker DssFlash) loan callbacks, and runs every strategy
+    ///         (PSM, Liquity, Maker dog/clipper, lending liquidations, ERC-4626, legacy
+    ///         and modern DEX routers) through allowlisted Step calls.
     function executorVersion() external pure returns (uint256) {
         return 4;
     }
@@ -161,6 +184,18 @@ contract FlashExecutor {
             IBalancerVault(lender).flashLoan(address(this), tokens, amounts, encoded);
         } else if (kind == LenderKind.MORPHO_BLUE) {
             IMorphoBlue(lender).flashLoan(asset, amount, encoded);
+        } else if (kind == LenderKind.UNIV2_PAIR) {
+            IUniV2Pair pair = IUniV2Pair(lender);
+            bool zeroForOne = asset == pair.token0();
+            require(zeroForOne || asset == pair.token1(), "asset not in pair");
+            // amount0Out is the token0 amount sent out, so borrowing asset = token0 asks for amount0Out = amount.
+            pair.swap(zeroForOne ? amount : 0, zeroForOne ? 0 : amount, address(this), encoded);
+        } else if (kind == LenderKind.UNIV3_POOL) {
+            IUniV3Pool pool = IUniV3Pool(lender);
+            bool zeroForOne = asset == pool.token0();
+            pool.flash(address(this), zeroForOne ? amount : 0, zeroForOne ? 0 : amount, encoded);
+        } else if (kind == LenderKind.ERC3156) {
+            require(IERC3156Lender(lender).flashLoan(address(this), asset, amount, encoded), "flashLoan failed");
         } else {
             IUniV4PoolManager(lender).unlock(encoded);
         }
@@ -223,6 +258,47 @@ contract FlashExecutor {
         (address asset, , Step[] memory steps) = abi.decode(data, (address, uint256, Step[]));
         _executeSteps(steps);
         _resetAndApprove(asset, msg.sender, assets);
+    }
+
+    /// @notice Uniswap v2 pair flash swap callback. Repays amount * 1000 / 997 + 1 in the borrowed
+    ///         token (UniswapV2Pair.swap invariant) after running the steps.
+    function uniswapV2Call(address sender, uint256, uint256, bytes calldata data) external {
+        if (!inFlash || msg.sender != activeLender) revert InvalidLender();
+        if (sender != address(this)) revert InvalidInitiator();
+
+        (address asset, uint256 amount, Step[] memory steps) = abi.decode(data, (address, uint256, Step[]));
+        _executeSteps(steps);
+        uint256 repayment = (amount * 1000) / 997 + 1;
+        _safeTransfer(asset, msg.sender, repayment);
+    }
+
+    /// @notice Uniswap v3 pool flash callback. Repays amount + fee in the borrowed token.
+    function uniswapV3FlashCallback(uint256 fee0, uint256 fee1, bytes calldata data) external {
+        if (!inFlash || msg.sender != activeLender) revert InvalidLender();
+
+        (address asset, uint256 amount, Step[] memory steps) = abi.decode(data, (address, uint256, Step[]));
+        _executeSteps(steps);
+        uint256 fee = asset == IUniV3Pool(msg.sender).token0() ? fee0 : fee1;
+        _safeTransfer(asset, msg.sender, amount + fee);
+    }
+
+    /// @notice ERC-3156 callback (Maker DssFlash and other ERC-3156 lenders). The lender pulls
+    ///         amount + fee after this returns through the exact approval it is granted here.
+    function onFlashLoan(
+        address initiator,
+        address token,
+        uint256 amount,
+        uint256 fee,
+        bytes calldata data
+    ) external returns (bytes32) {
+        if (!inFlash || msg.sender != activeLender) revert InvalidLender();
+        if (initiator != address(this)) revert InvalidInitiator();
+
+        (address asset, , Step[] memory steps) = abi.decode(data, (address, uint256, Step[]));
+        if (token != asset) revert InvalidLender();
+        _executeSteps(steps);
+        _resetAndApprove(token, msg.sender, amount + fee);
+        return keccak256("ERC3156FlashBorrower.onFlashLoan");
     }
 
     /// @notice Uniswap v4 PoolManager unlock callback (Robinhood Chain 4663 & v4 chains).

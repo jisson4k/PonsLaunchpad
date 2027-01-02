@@ -142,6 +142,85 @@ contract MockAavePool {
     }
 }
 
+/// @dev Minimal Uniswap v2 pair stand-in: sends `amount` out, calls uniswapV2Call, pulls the
+///      UniswapV2 repayment (amount * 1000 / 997 + 1) back from the executor.
+contract MockUniV2Pair {
+    address public token0;
+    address public token1;
+
+    constructor(address t0, address t1) {
+        token0 = t0;
+        token1 = t1;
+    }
+
+    function fund(address token, uint256 amount) external {
+        MockERC20(token).transferFrom(msg.sender, address(this), amount);
+    }
+
+    function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes calldata data) external {
+        require(amount0Out == 0 || amount1Out == 0, "only one out");
+        address outToken = amount0Out > 0 ? token0 : token1;
+        uint256 amount = amount0Out > 0 ? amount0Out : amount1Out;
+        MockERC20(outToken).transfer(to, amount);
+        uint256 balanceBefore = MockERC20(outToken).balanceOf(address(this));
+        FlashExecutor(payable(to)).uniswapV2Call(msg.sender, amount0Out, amount1Out, data);
+        // UniswapV2Pair.swap checks the repaid balance directly (no pull).
+        uint256 repayment = (amount * 1000) / 997 + 1;
+        require(MockERC20(outToken).balanceOf(address(this)) >= balanceBefore + repayment, "repay");
+    }
+}
+
+/// @dev Minimal Uniswap v3 pool stand-in: sends `amount` out, calls uniswapV3FlashCallback with
+///      fee = ceil(amount * feePips / 1e6), pulls amount + fee back from the executor.
+contract MockUniV3Pool {
+    address public token0;
+    address public token1;
+    uint24 public feePips;
+
+    constructor(address t0, address t1, uint24 fee_) {
+        token0 = t0;
+        token1 = t1;
+        feePips = fee_;
+    }
+
+    function fund(address token, uint256 amount) external {
+        MockERC20(token).transferFrom(msg.sender, address(this), amount);
+    }
+
+    function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external {
+        require(amount0 == 0 || amount1 == 0, "only one out");
+        address outToken = amount0 > 0 ? token0 : token1;
+        uint256 amount = amount0 > 0 ? amount0 : amount1;
+        uint256 fee = (amount * uint256(feePips) + 999_999) / 1_000_000;
+        MockERC20(outToken).transfer(recipient, amount);
+        uint256 balanceBefore = MockERC20(outToken).balanceOf(address(this));
+        FlashExecutor(payable(recipient)).uniswapV3FlashCallback(amount0 > 0 ? fee : 0, amount1 > 0 ? fee : 0, data);
+        // UniswapV3Pool.flash checks the repaid balance directly (no pull).
+        require(MockERC20(outToken).balanceOf(address(this)) >= balanceBefore + amount + fee, "repay");
+    }
+}
+
+/// @dev Minimal ERC-3156 lender stand-in: sends `amount`, calls onFlashLoan, then pulls amount+fee.
+contract MockERC3156Lender {
+    uint256 public fee;
+
+    constructor(uint256 fee_) {
+        fee = fee_;
+    }
+
+    function fund(address token, uint256 amount) external {
+        MockERC20(token).transferFrom(msg.sender, address(this), amount);
+    }
+
+    function flashLoan(address receiver, address token, uint256 amount, bytes calldata data) external returns (bool) {
+        MockERC20(token).transfer(receiver, amount);
+        bytes32 ret = FlashExecutor(payable(receiver)).onFlashLoan(receiver, token, amount, fee, data);
+        require(ret == keccak256("ERC3156FlashBorrower.onFlashLoan"), "bad callback return");
+        require(MockERC20(token).transferFrom(receiver, address(this), amount + fee), "repay");
+        return true;
+    }
+}
+
 /// @notice Local + pinned-fork test suite for FlashExecutor.sol (no external submodules).
 contract FlashExecutorTest {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
@@ -991,5 +1070,94 @@ contract FlashExecutorTest {
 
     function swap(uint256 amountIn) external pure returns (uint256) {
         return amountIn;
+    }
+
+    // ---------- Round 10 local unit tests: v2 flash swap, v3 flash, ERC-3156 callbacks ----------
+    function _earnStep(address token, uint256 amount) internal view returns (FlashExecutor.Step[] memory steps) {
+        steps = new FlashExecutor.Step[](1);
+        steps[0] = FlashExecutor.Step({
+            target: address(this),
+            approveToken: address(0),
+            approveSpender: address(0),
+            approveAmount: 0,
+            useFullBalance: false,
+            amountOffset: 0,
+            data: abi.encodeWithSignature("earn(address,uint256)", token, amount)
+        });
+    }
+
+    function testLocalUniV2FlashSwapCallback() public {
+        MockERC20 token = new MockERC20();
+        MockERC20 other = new MockERC20();
+        MockUniV2Pair pair = new MockUniV2Pair(address(token), address(other));
+        token.mint(address(this), 20 ether);
+        token.approve(address(pair), 20 ether);
+        pair.fund(address(token), 20 ether);
+        address[] memory allow = new address[](1);
+        allow[0] = address(this);
+        FlashExecutor ex = new FlashExecutor(allow);
+        // Loan 10, earn 0.5: repayment is 10*1000/997+1 = 10.0301... so the run must fail minProfit
+        // first; use earn 1 ether so net covers the 0.0301 fee.
+        uint256 ownerBefore = token.balanceOf(address(this));
+        uint256 profit = ex.run(address(pair), FlashExecutor.LenderKind.UNIV2_PAIR, address(token), 10 ether, _earnStep(address(token), 1 ether), 0);
+        uint256 loan = 10 ether;
+        uint256 fee = (loan * 1000) / 997 + 1 - loan;
+        require(profit == 1 ether - fee, "v2 profit mismatch");
+        require(token.balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        require(token.balanceOf(address(pair)) >= 20 ether, "pair not repaid");
+        require(token.balanceOf(address(this)) == ownerBefore + profit, "owner profit");
+    }
+
+    function testLocalUniV3FlashCallback() public {
+        MockERC20 token = new MockERC20();
+        MockERC20 other = new MockERC20();
+        MockUniV3Pool pool = new MockUniV3Pool(address(other), address(token), 3000);
+        token.mint(address(this), 20 ether);
+        token.approve(address(pool), 20 ether);
+        pool.fund(address(token), 20 ether);
+        address[] memory allow = new address[](1);
+        allow[0] = address(this);
+        FlashExecutor ex = new FlashExecutor(allow);
+        uint256 ownerBefore = token.balanceOf(address(this));
+        uint256 profit = ex.run(address(pool), FlashExecutor.LenderKind.UNIV3_POOL, address(token), 10 ether, _earnStep(address(token), 1 ether), 0);
+        uint256 loan = 10 ether;
+        uint256 fee = (loan * uint256(3000) + 999_999) / 1_000_000;
+        require(profit == 1 ether - fee, "v3 profit mismatch");
+        require(token.balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        require(token.balanceOf(address(pool)) >= 20 ether, "pool not repaid");
+        require(token.balanceOf(address(this)) == ownerBefore + profit, "owner profit");
+    }
+
+    function testLocalERC3156FlashLoanCallback() public {
+        MockERC20 token = new MockERC20();
+        MockERC3156Lender lender = new MockERC3156Lender(0.02 ether);
+        token.mint(address(this), 20 ether);
+        token.approve(address(lender), 20 ether);
+        lender.fund(address(token), 20 ether);
+        address[] memory allow = new address[](1);
+        allow[0] = address(this);
+        FlashExecutor ex = new FlashExecutor(allow);
+        uint256 ownerBefore = token.balanceOf(address(this));
+        uint256 profit = ex.run(address(lender), FlashExecutor.LenderKind.ERC3156, address(token), 10 ether, _earnStep(address(token), 1 ether), 0);
+        require(profit == 0.98 ether, "ERC3156 profit mismatch");
+        require(token.balanceOf(address(ex)) == 0, "executor must be empty after sweep");
+        require(token.balanceOf(address(lender)) >= 20 ether, "lender not repaid");
+        require(token.balanceOf(address(this)) == ownerBefore + profit, "owner profit");
+        // The exact approval was consumed by the lender's pull; no allowance is left behind.
+        require(token.allowance(address(ex), address(lender)) == 0, "approval left behind");
+    }
+
+    function testLocalNewCallbacksRejectUnexpectedCaller() public {
+        MockERC20 token = new MockERC20();
+        address[] memory allow = new address[](1);
+        allow[0] = address(this);
+        FlashExecutor ex = new FlashExecutor(allow);
+        bytes memory encoded = abi.encode(address(token), uint256(1), new FlashExecutor.Step[](0));
+        vm.expectRevert(FlashExecutor.InvalidLender.selector);
+        ex.uniswapV2Call(address(ex), 0, 0, encoded);
+        vm.expectRevert(FlashExecutor.InvalidLender.selector);
+        ex.uniswapV3FlashCallback(0, 0, encoded);
+        vm.expectRevert(FlashExecutor.InvalidLender.selector);
+        ex.onFlashLoan(address(ex), address(token), 1, 0, encoded);
     }
 }
