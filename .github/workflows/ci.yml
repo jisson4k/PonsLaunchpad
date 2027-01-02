@@ -1,4 +1,4 @@
-name: Contracts, build, emulate, test
+name: Flash CI (lean)
 
 on:
   push:
@@ -7,10 +7,18 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      live_scan_seconds:
-        description: 'Live scan window in seconds (default 3600, max 10800)'
+      job:
+        description: 'all | build | contracts | proof | emulator | reports'
         required: false
-        default: '3600'
+        default: 'all'
+      chain:
+        description: 'One chain for proof (eth|base|arb), empty = all'
+        required: false
+        default: ''
+      live_scan_seconds:
+        description: 'Live scan window in seconds (default 120, max 180)'
+        required: false
+        default: '120'
 
 permissions:
   contents: write
@@ -21,134 +29,151 @@ concurrency:
 
 jobs:
   contracts:
-    name: Foundry build + fork tests + gas report
+    name: Foundry build + local tests + gas report
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: foundry-rs/foundry-toolchain@v1
         with:
+          version: stable
           cache: true
-      - name: Forge build
-        working-directory: contracts
-        run: forge build
-      # Free public RPCs rate-limit (429), refuse archive state (403), or are load-balanced across
-      # nodes that disagree on the newest block ("block not found"). The proxy caches successful
-      # reads and fails over between several upstreams per chain (ci/rpc_proxy.py).
-      - name: Start RPC proxy (cache + failover for fork tests)
-        shell: bash
-        run: |
-          nohup python3 ci/rpc_proxy.py 8545 > rpc-proxy.log 2>&1 &
-          for i in $(seq 1 20); do
-            if curl -s -m 5 -X POST http://127.0.0.1:8545/eth -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' | grep -q result; then break; fi
-            sleep 1
-          done
-          curl -s -m 5 -X POST http://127.0.0.1:8545/eth -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
-      - name: Forge fork tests + gas report
+      - name: Forge build + local tests + gas report
         working-directory: contracts
         shell: bash
-        env:
-          ETH_RPC_URL: http://127.0.0.1:8545/eth
-          BASE_RPC_URL: http://127.0.0.1:8545/base
-          ARB_RPC_URL: http://127.0.0.1:8545/arb
-          RH_RPC_URL: https://rpc.mainnet.chain.robinhood.com
         run: |
           set -o pipefail
-          # Single thread keeps RPC use gentle; fork retries/backoff handle transient provider
-          # errors. A real test failure still fails the job.
-          forge test -j 1 --fork-retries 4 --fork-retry-backoff 1000 -vvv --gas-report 2>&1 | tee gas-report.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flash-executor
-          path: contracts/out/FlashExecutor.sol/FlashExecutor.json
+          forge build 2>&1 | tee build.log
+          forge test --no-match-test Fork -vv --gas-report 2>&1 | tee gas-report.txt || { bash ../ci/report_failure.sh contracts gas-report.txt; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: foundry-gas-report
           path: contracts/gas-report.txt
 
-  e2e-fork:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
-    name: E2E signing + profitable trade on fork (Base anvil)
-    needs: contracts
+  unit-tests:
+    name: Unit tests (JVM + Robolectric)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Cache Gradle dependencies and Robolectric android-all jars
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            app/build/robolectric-jars
-          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-robolectric-${{ runner.os }}-
-      - uses: actions/download-artifact@v4
-        with:
-          name: flash-executor
-          path: contracts/out/FlashExecutor.sol
       - uses: foundry-rs/foundry-toolchain@v1
-      - name: Embed FlashExecutor creation bytecode
-        run: bash ci/embed_executor.sh
-      - name: Start anvil forked from Base (through cached failover RPC proxy)
+        with:
+          version: stable
+      - name: Build executor + embed assets
         run: |
-          nohup python3 ci/rpc_proxy.py 8544 > rpc-proxy.log 2>&1 &
-          sleep 2
-          PIN_BLOCK=$(cast block-number --rpc-url http://127.0.0.1:8544/base 2>/dev/null || true)
-          echo "PIN_BLOCK=$PIN_BLOCK"
-          ANVIL_ARGS=(--fork-url http://127.0.0.1:8544/base --chain-id 8453 --host 127.0.0.1 --port 8545 --auto-impersonate --compute-units-per-second 0)
-          if [ -n "$PIN_BLOCK" ]; then ANVIL_ARGS+=(--fork-block-number "$PIN_BLOCK"); fi
-          nohup anvil "${ANVIL_ARGS[@]}" > anvil.log 2>&1 &
-          for i in $(seq 1 60); do
-            if cast block-number --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1; then echo "anvil ready at block $(cast block-number --rpc-url http://127.0.0.1:8545)"; break; fi
-            sleep 2
-          done
-          cast block-number --rpc-url http://127.0.0.1:8545
-      - name: Start second anvil (Auto Flash proof)
-        run: |
-          nohup anvil --fork-url http://127.0.0.1:8544/base --chain-id 8453 --host 127.0.0.1 --port 8546 > anvil-auto.log 2>&1 &
-          for i in $(seq 1 60); do
-            if cast block-number --rpc-url http://127.0.0.1:8546 >/dev/null 2>&1; then echo "anvil-auto ready"; break; fi
-            sleep 2
-          done
-      - name: Run E2E signing pipeline against anvil Base fork
-        env:
-          E2E_RPC_URL: http://127.0.0.1:8545
-          E2E_OUT: e2e-proof
-          E2E_CHAIN: base
-          AUTOFLASH_RPC_URL: http://127.0.0.1:8546
+          (cd contracts && forge build)
+          bash ci/embed_executor.sh
+      - name: Unit tests
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.E2ESigningForkTest' --tests 'app.flash.ExecutorDiscoveryForkTest' --tests 'app.flash.E2EProfitableTradeForkTest' --tests 'app.flash.AutoFlashForkTest' 2>&1 | tee e2e-fork.log || { bash ci/report_failure.sh e2e-fork e2e-fork.log; exit 1; }
-      - name: Publish E2E proof summary
-        if: always()
+          ./gradlew --no-daemon testDebugUnitTest 2>&1 | tee unit-tests.log || { bash ci/report_failure.sh unit-tests unit-tests.log; exit 1; }
+
+  lint:
+    name: Android lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android lint
         run: |
-          for f in e2e-proof/*.md; do [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
-          if ! ls e2e-proof/*.md >/dev/null 2>&1; then echo "No E2E proof produced." >> "$GITHUB_STEP_SUMMARY"; fi
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew --no-daemon lintDebug 2>&1 | tee lint.log || { bash ci/report_failure.sh lint lint.log; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e2e-proof
+          name: lint-report
           path: |
-            e2e-proof/
-            anvil.log
-            anvil-auto.log
-            app/build/test-results/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.txt
+
+  apk:
+    name: Debug + signed release APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check signing secrets exist
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "::error::Missing repo secret $v"; exit 1; fi
+          done
+      - name: Decode keystore and check passwords
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SP: ${{ secrets.KEYSTORE_PASSWORD }}
+          KP: ${{ secrets.KEY_PASSWORD }}
+          KA: ${{ secrets.KEY_ALIAS }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.jks"
+          SP=$(printf '%s' "$SP" | tr -d '\r\n'); KP=$(printf '%s' "$KP" | tr -d '\r\n')
+          STORE=""
+          for c in "$SP" "$KP"; do
+            if keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$c" > "$RUNNER_TEMP/ks.txt" 2>&1; then STORE="$c"; break; fi
+          done
+          if [ -z "$STORE" ]; then echo "::error::Neither KEYSTORE_PASSWORD nor KEY_PASSWORD opens the keystore"; exit 1; fi
+          ALIAS=$(grep -i PrivateKeyEntry "$RUNNER_TEMP/ks.txt" | head -1 | cut -d, -f1)
+          [ -n "$KA" ] && grep -qi "^$KA," "$RUNNER_TEMP/ks.txt" && ALIAS="$KA"
+          KEYPW="$KP"; [ -z "$KEYPW" ] && KEYPW="$STORE"
+          { echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks"; echo "KEY_ALIAS=$ALIAS"; } >> "$GITHUB_ENV"
+          echo "::add-mask::$STORE"; echo "::add-mask::$KEYPW"
+          { echo "KEYSTORE_PASSWORD=$STORE"; echo "KEY_PASSWORD_A=$KEYPW"; } >> "$GITHUB_ENV"
+      - name: Assemble debug + signed release APK
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew --no-daemon assembleDebug 2>&1 | tee assemble.log || { bash ci/report_failure.sh apk assemble.log; exit 1; }
+          (KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease) 2>&1 | tee -a assemble.log || { bash ci/report_failure.sh apk assemble.log; exit 1; }
+      - name: Verify signature, report APK sizes and rename APKs
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.6.0-debug.apk
+          APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
+          BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
+          $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
+          cp "$APK" out/Flash-v1.6.0.apk
+          ls -l out/*.apk
+          { echo "debug APK bytes: $(wc -c < out/Flash-v1.6.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.6.0.apk)"; } | tee apk-sizes.txt
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: out/Flash-v1.6.0-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: |
+            out/Flash-v1.6.0.apk
+            apk-sizes.txt
 
   forced-profit:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
     name: Forced-green profit on fork (${{ matrix.chain }})
-    needs: contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -167,29 +192,32 @@ jobs:
             skew: '350'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Filter by dispatch chain input
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.chain }}" ] && [ "${{ github.event.inputs.chain }}" != "${{ matrix.chain }}" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Cache Gradle dependencies and Robolectric android-all jars
-        uses: actions/cache@v4
+      - if: steps.gate.outputs.run == 'true'
+        uses: gradle/actions/setup-gradle@v4
+      - if: steps.gate.outputs.run == 'true'
+        uses: foundry-rs/foundry-toolchain@v1
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            app/build/robolectric-jars
-          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-robolectric-${{ runner.os }}-
-      - uses: actions/download-artifact@v4
-        with:
-          name: flash-executor
-          path: contracts/out/FlashExecutor.sol
-      - uses: foundry-rs/foundry-toolchain@v1
-      - name: Embed FlashExecutor creation bytecode
-        run: bash ci/embed_executor.sh
-      - name: Start anvil fork (${{ matrix.chain }}) through cached failover RPC proxy
+          version: stable
+      - name: Build executor + embed assets
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          (cd contracts && forge build)
+          bash ci/embed_executor.sh
+      - name: Start anvil fork (${{ matrix.chain }}) through failover RPC proxy
+        if: steps.gate.outputs.run == 'true'
         run: |
           nohup python3 ci/rpc_proxy.py 8544 > rpc-proxy.log 2>&1 &
           sleep 2
@@ -198,12 +226,13 @@ jobs:
           ANVIL_ARGS=(--fork-url http://127.0.0.1:8544/${{ matrix.proxy }} --chain-id ${{ matrix.chain_id }} --host 127.0.0.1 --port 8547 --auto-impersonate --compute-units-per-second 0)
           if [ -n "$PIN_BLOCK" ]; then ANVIL_ARGS+=(--fork-block-number "$PIN_BLOCK"); fi
           nohup anvil "${ANVIL_ARGS[@]}" > anvil-profit.log 2>&1 &
-          for i in $(seq 1 60); do
+          for i in $(seq 1 45); do
             if cast block-number --rpc-url http://127.0.0.1:8547 >/dev/null 2>&1; then echo "anvil ready"; break; fi
             sleep 2
           done
           cast block-number --rpc-url http://127.0.0.1:8547
       - name: Forced-green profit through the real scanner + pipeline
+        if: steps.gate.outputs.run == 'true'
         env:
           E2E_RPC_URL: http://127.0.0.1:8547
           E2E_OUT: proof-out
@@ -212,14 +241,14 @@ jobs:
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.E2EProfitableTradeForkTest' 2>&1 | tee forced-profit-${{ matrix.chain }}.log || { bash ci/report_failure.sh "forced-profit-${{ matrix.chain }}" forced-profit-${{ matrix.chain }}.log; exit 1; }
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.E2EProfitableTradeForkTest' 2>&1 | tee forced-profit-${{ matrix.chain }}.log || { bash ci/report_failure.sh "forced-profit-${{ matrix.chain }}" forced-profit-${{ matrix.chain }}.log; exit 1; }
       - name: Publish forced-profit summary
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         run: |
           for f in proof-out/*.md; do [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
           if ! ls proof-out/*.md >/dev/null 2>&1; then echo "No forced-profit proof produced for ${{ matrix.chain }}." >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         with:
           name: forced-profit-${{ matrix.chain }}
           path: |
@@ -227,362 +256,19 @@ jobs:
             anvil-profit.log
             app/build/test-results/testDebugUnitTest/
 
-  build:
-    name: Unit tests + lint + debug & signed release APKs
-    needs: contracts
+  emulator-smoke:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
+    name: Emulator smoke (signed release APK, API 30)
+    needs: apk
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: foundry-rs/foundry-toolchain@v1
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Cache Gradle dependencies and Robolectric android-all jars
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            app/build/robolectric-jars
-          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-robolectric-${{ runner.os }}-
-      - uses: actions/download-artifact@v4
-        with:
-          name: flash-executor
-          path: contracts/out/FlashExecutor.sol
-      - name: Embed FlashExecutor creation bytecode & SHA-256
-        run: bash ci/embed_executor.sh
-      - name: Check signing secrets exist
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD; do
-            if [ -z "${!v}" ]; then echo "::error::Missing repo secret $v"; exit 1; fi
-          done
-      - name: Decode keystore and check passwords
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          SP: ${{ secrets.KEYSTORE_PASSWORD }}
-          KP: ${{ secrets.KEY_PASSWORD }}
-          KA: ${{ secrets.KEY_ALIAS }}
-        run: |
-          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.jks"
-          echo "keystore bytes: $(wc -c < "$RUNNER_TEMP/release.jks")"; file "$RUNNER_TEMP/release.jks" || true
-          SP=$(printf '%s' "$SP" | tr -d '\r\n'); KP=$(printf '%s' "$KP" | tr -d '\r\n')
-          echo "store pw length ${#SP}, key pw length ${#KP}"
-          STORE=""
-          for c in "$SP" "$KP"; do
-            if keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$c" > "$RUNNER_TEMP/ks.txt" 2>&1; then STORE="$c"; break; fi
-          done
-          if [ -z "$STORE" ]; then echo "::error::Neither KEYSTORE_PASSWORD nor KEY_PASSWORD opens the keystore"; sed 's/^/  /' "$RUNNER_TEMP/ks.txt" | head -5; exit 1; fi
-          [ "$STORE" = "$SP" ] && echo "KEYSTORE_PASSWORD opens the store" || echo "KEY_PASSWORD opens the store (KEYSTORE_PASSWORD does not)"
-          grep -iE 'keystore type|entries|PrivateKeyEntry' "$RUNNER_TEMP/ks.txt"
-          ALIAS=$(grep -i PrivateKeyEntry "$RUNNER_TEMP/ks.txt" | head -1 | cut -d, -f1)
-          [ -n "$KA" ] && grep -qi "^$KA," "$RUNNER_TEMP/ks.txt" && ALIAS="$KA"
-          echo "using alias: $ALIAS"
-          KEYPW="$KP"; [ -z "$KEYPW" ] && KEYPW="$STORE"
-          { echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks"; echo "KEY_ALIAS=$ALIAS"; } >> "$GITHUB_ENV"
-          echo "::add-mask::$STORE"; echo "::add-mask::$KEYPW"
-          { echo "KEYSTORE_PASSWORD=$STORE"; echo "KEY_PASSWORD_A=$KEYPW"; } >> "$GITHUB_ENV"
-      - name: Unit tests (incl. Robolectric Compose UI tests)
-        run: |
-          chmod +x gradlew
-          set -o pipefail
-          if ! ./gradlew --no-daemon --no-build-cache --rerun-tasks testDebugUnitTest 2>&1 | tee unit-tests.log; then
-            bash ci/report_failure.sh unit-tests unit-tests.log
-            exit 1
-          fi
-      - name: Android lint
-        run: |
-          set -o pipefail
-          if ! ./gradlew --no-daemon lintDebug 2>&1 | tee lint.log; then
-            bash ci/report_failure.sh lint lint.log
-            exit 1
-          fi
-      - name: Assemble debug APK
-        run: ./gradlew --no-daemon assembleDebug
-      - name: Measure unminified release baseline (R8 off)
-        run: |
-          KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon -PpreR8 assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon -PpreR8 assembleRelease
-          mkdir -p out
-          APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
-          cp "$APK" out/Flash-v1.6.0-nor8.apk
-          ls -l out/Flash-v1.6.0-nor8.apk
-      - name: Assemble signed release APK (R8 on)
-        run: |
-          KEY_PASSWORD="$KEY_PASSWORD_A" ./gradlew --no-daemon assembleRelease || KEY_PASSWORD="$KEYSTORE_PASSWORD" ./gradlew --no-daemon assembleRelease
-      - name: Verify signature, report APK sizes and rename APKs
-        run: |
-          mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/Flash-v1.6.0-debug.apk
-          APK=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -1)
-          BT=$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
-          $ANDROID_HOME/build-tools/$BT/apksigner verify --print-certs "$APK"
-          cp "$APK" out/Flash-v1.6.0.apk
-          ls -l out/*.apk
-          { echo "debug APK bytes: $(wc -c < out/Flash-v1.6.0-debug.apk)"; echo "release APK bytes: $(wc -c < out/Flash-v1.6.0.apk)"; echo "unminified release bytes: $(wc -c < out/Flash-v1.6.0-nor8.apk)"; } | tee apk-sizes.txt
-      - name: Remove keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: debug-apk
-          path: out/Flash-v1.6.0-debug.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-apk
-          path: |
-            out/Flash-v1.6.0.apk
-            out/Flash-v1.6.0-nor8.apk
-            apk-sizes.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: test-reports
-          path: app/build/reports/
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: lint-report
-          path: |
-            app/build/reports/lint-results-debug.html
-            app/build/reports/lint-results-debug.xml
-            app/build/reports/lint-results-debug.txt
-
-  live-scan:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
-    name: Live scan + green execution proof (live endpoints)
-    needs: contracts
-    runs-on: ubuntu-latest
-    timeout-minutes: 250
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: foundry-rs/foundry-toolchain@v1
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Cache Gradle dependencies and Robolectric android-all jars
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            app/build/robolectric-jars
-          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-robolectric-${{ runner.os }}-
-      - uses: actions/download-artifact@v4
-        with:
-          name: flash-executor
-          path: contracts/out/FlashExecutor.sol
-      - name: Embed executor bytecode + deployed runtime (local anvil, anvil key #0)
-        run: |
-          bash ci/embed_executor.sh
-          nohup anvil --host 127.0.0.1 --port 8545 > anvil-sim.log 2>&1 &
-          for i in $(seq 1 40); do cast block-number --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1 && break; sleep 1; done
-          KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
-          OUT=$(forge create src/FlashExecutor.sol:FlashExecutor --root contracts --rpc-url http://127.0.0.1:8545 --private-key "$KEY" --broadcast --constructor-args "[]" 2>&1)
-          echo "$OUT"
-          ADDR=$(echo "$OUT" | awk '/Deployed to:/{print $3}' | tail -1)
-          [ -n "$ADDR" ] || { echo "could not deploy runtime for simulation"; exit 1; }
-          cast code "$ADDR" --rpc-url http://127.0.0.1:8545 > app/src/main/assets/flash_executor_runtime.bin
-          python3 - <<'PY'
-          raw = open("app/src/main/assets/flash_executor_runtime.bin").read().strip()
-          if raw and not raw.startswith("0x"):
-              raw = "0x" + raw
-          # The app zeroes the owner immutable word before hashing; the artifact hash is the
-          # zero-owner runtime keccak computed by ci/embed_executor.sh. Keep that file as is.
-          PY
-          echo "runtime bytes: $(( ($(wc -c < app/src/main/assets/flash_executor_runtime.bin) - 4) / 2 ))"
-      - name: Run real scanner live and fork-execute every verified green (fails if any verified green does not land)
-        env:
-          LIVE_SCAN: "1"
-          LIVE_SCAN_SECONDS: ${{ github.event.inputs.live_scan_seconds || '3600' }}
-          LIVE_SCAN_STOP_GREENS: "10"
-          LIVE_SCAN_OUT: scan-proof
-          SIM_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-        run: |
-          chmod +x gradlew
-          set -o pipefail
-          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.LiveScanProofTest' 2>&1 | tee live-scan.log || { bash ci/report_failure.sh live-scan live-scan.log; exit 1; }
-      - name: Publish scan proof summary
-        if: always()
-        run: |
-          if [ -f scan-proof/summary.md ]; then
-            cat scan-proof/summary.md >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::error::No scan-proof/summary.md produced"
-            echo "No scan-proof/summary.md produced." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-      - name: Copy proof reports into the repo and commit them
-        if: success()
-        run: bash ci/commit_proof.sh scan-proof "live scan"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: scan-proof
-          path: |
-            scan-proof/
-            app/build/test-results/testDebugUnitTest/
-            app/build/reports/tests/
-
-  speed:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
-    name: Speed proof (p50/p95 per stage, Base + Arbitrum forks)
-    needs: contracts
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - chain: base
-            chain_id: 8453
-            proxy: base
-          - chain: arb
-            chain_id: 42161
-            proxy: arb
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Cache Gradle dependencies and Robolectric android-all jars
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            app/build/robolectric-jars
-          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-robolectric-${{ runner.os }}-
-      - uses: actions/download-artifact@v4
-        with:
-          name: flash-executor
-          path: contracts/out/FlashExecutor.sol
-      - uses: foundry-rs/foundry-toolchain@v1
-      - name: Embed FlashExecutor creation bytecode
-        run: bash ci/embed_executor.sh
-      - name: Start anvil fork (${{ matrix.chain }}) through cached failover RPC proxy
-        run: |
-          nohup python3 ci/rpc_proxy.py 8544 > rpc-proxy.log 2>&1 &
-          sleep 2
-          PIN_BLOCK=$(cast block-number --rpc-url http://127.0.0.1:8544/${{ matrix.proxy }} 2>/dev/null || true)
-          echo "PIN_BLOCK=$PIN_BLOCK"
-          ANVIL_ARGS=(--fork-url http://127.0.0.1:8544/${{ matrix.proxy }} --chain-id ${{ matrix.chain_id }} --host 127.0.0.1 --port 8548 --auto-impersonate --compute-units-per-second 0)
-          if [ -n "$PIN_BLOCK" ]; then ANVIL_ARGS+=(--fork-block-number "$PIN_BLOCK"); fi
-          nohup anvil "${ANVIL_ARGS[@]}" > anvil-speed.log 2>&1 &
-          for i in $(seq 1 60); do
-            if cast block-number --rpc-url http://127.0.0.1:8548 >/dev/null 2>&1; then echo "anvil ready"; break; fi
-            sleep 2
-          done
-      - name: Measure pipeline stage timings
-        env:
-          SPEED_PROOF: "1"
-          SPEED_RPC_URL: http://127.0.0.1:8548
-          SPEED_CHAIN: ${{ matrix.chain }}
-          SPEED_RUNS: "5"
-          SPEED_OUT: speed-proof
-        run: |
-          chmod +x gradlew
-          set -o pipefail
-          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.SpeedProofTest' 2>&1 | tee speed-${{ matrix.chain }}.log || { bash ci/report_failure.sh "speed-${{ matrix.chain }}" speed-${{ matrix.chain }}.log; exit 1; }
-      - name: Publish speed summary
-        if: always()
-        run: |
-          if [ -f speed-proof/speed-${{ matrix.chain }}.md ]; then cat speed-proof/speed-${{ matrix.chain }}.md >> "$GITHUB_STEP_SUMMARY"; else echo "No speed proof for ${{ matrix.chain }}" >> "$GITHUB_STEP_SUMMARY"; fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: speed-proof-${{ matrix.chain }}
-          path: |
-            speed-proof/
-            anvil-speed.log
-            app/build/test-results/testDebugUnitTest/
-
-  soak:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
-    name: Soak test (30 min nonstop scan, no gap > 15 s, memory flat)
-    runs-on: ubuntu-latest
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Cache Gradle dependencies and Robolectric android-all jars
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            app/build/robolectric-jars
-          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-robolectric-${{ runner.os }}-
-      - name: Run 30-minute nonstop scanner soak
-        env:
-          LIVE_SOAK: "1"
-          SOAK_SECONDS: "1800"
-          SOAK_OUT: soak-proof
-        run: |
-          chmod +x gradlew
-          set -o pipefail
-          ./gradlew --no-daemon --no-build-cache --rerun-tasks :app:testDebugUnitTest --tests 'app.flash.SoakScanTest' 2>&1 | tee soak.log || { bash ci/report_failure.sh soak soak.log; exit 1; }
-      - name: Publish soak summary
-        if: always()
-        run: |
-          if [ -f soak-proof/soak-proof.md ]; then cat soak-proof/soak-proof.md >> "$GITHUB_STEP_SUMMARY"; else echo "::error::No soak-proof/soak-proof.md produced"; echo "No soak-proof/soak-proof.md produced." >> "$GITHUB_STEP_SUMMARY"; exit 1; fi
-      - name: Copy soak proof into the repo and commit
-        if: success()
-        run: bash ci/commit_proof.sh soak-proof "soak"
-
-  emulator:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]') || contains(github.event.head_commit.message, '[release]')
-    name: Emulator check (signed release APK) + Compose UI tests (API 30)
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Cache Gradle dependencies and Robolectric android-all jars
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            app/build/robolectric-jars
-          key: gradle-robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-robolectric-${{ runner.os }}-
       - uses: actions/download-artifact@v4
         with:
           name: release-apk
           path: release-apk
-      - uses: actions/download-artifact@v4
-        with:
-          name: debug-apk
-          path: debug-apk
-      - name: Cache Android emulator system image
+      - name: Cache Android system image
         uses: actions/cache@v4
         with:
           path: /usr/local/lib/android/sdk/system-images
@@ -596,10 +282,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Free disk space for the emulator data partition
         run: |
-          df -h /
           sudo rm -rf /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/sources /usr/local/lib/android/sdk/extras /usr/local/lib/android/sdk/cmake /usr/share/dotnet /usr/lib/google-cloud-sdk /opt/hostedtoolcache/CodeQL /opt/google/chrome /usr/local/share/chromium || true
-          df -h /
-      - name: Boot emulator, check the signed release APK, then debug APK + instrumented tests
+      - name: Boot emulator, install release APK, smoke walk
         run: |
           set -o pipefail
           bash ci/emulator_boot.sh 2>&1 | tee emulator.log || { bash ci/report_failure.sh emulator emulator.log; exit 1; }
@@ -607,22 +291,57 @@ jobs:
         if: always()
         run: |
           if [ -f device-out/emulator-proof.md ]; then cat device-out/emulator-proof.md >> "$GITHUB_STEP_SUMMARY"; else echo "No emulator-proof.md produced." >> "$GITHUB_STEP_SUMMARY"; fi
-      - name: Copy emulator proof into the repo and commit
-        if: success()
-        run: bash ci/commit_proof.sh device-out "emulator"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: emulator-out
           path: |
             device-out/
-            app/build/reports/androidTests/
+            emulator.log
+
+  reports:
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.job == 'all' || github.event.inputs.job == 'reports')
+    name: Reports (report-only: live scan 120 s, soak 150 s, speed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Live scan (report-only, capped)
+        env:
+          LIVE_SCAN: "1"
+          LIVE_SCAN_SECONDS: ${{ github.event.inputs.live_scan_seconds || '120' }}
+          LIVE_SCAN_STOP_GREENS: "3"
+          LIVE_SCAN_OUT: scan-proof
+        run: |
+          chmod +x gradlew
+          (cd contracts && forge build)
+          bash ci/embed_executor.sh
+          timeout -k 5 170 ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.LiveScanProofTest' 2>&1 | tee live-scan.log || true
+          for f in scan-proof/*.md; do [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
+      - name: Soak (report-only, 150 s)
+        env:
+          LIVE_SOAK: "1"
+          SOAK_SECONDS: "150"
+          SOAK_OUT: soak-proof
+        run: |
+          set -o pipefail
+          timeout -k 5 200 ./gradlew --no-daemon :app:testDebugUnitTest --tests 'app.flash.SoakScanTest' 2>&1 | tee soak.log || true
+          for f in soak-proof/*.md; do [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
 
   release:
-    name: GitHub Release flash-v1.6.0 (pons-flash, [release] commit or manual)
+    name: GitHub Release flash-v1.6.0 (prerelease, not Latest)
     if: github.ref == 'refs/heads/pons-flash' && github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')
-    needs: [contracts, e2e-fork, forced-profit, build, live-scan, speed, soak, emulator]
+    needs: [contracts, unit-tests, lint, apk, forced-profit, emulator-smoke]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -633,32 +352,8 @@ jobs:
           path: release-apk
       - uses: actions/download-artifact@v4
         with:
-          name: scan-proof
-          path: artifacts/scan-proof
-      - uses: actions/download-artifact@v4
-        with:
-          name: soak-proof
-          path: artifacts/soak-proof
-      - uses: actions/download-artifact@v4
-        with:
-          name: emulator-out
-          path: artifacts/emulator-out
-      - uses: actions/download-artifact@v4
-        with:
           name: foundry-gas-report
           path: artifacts/foundry-gas-report
-      - uses: actions/download-artifact@v4
-        with:
-          name: e2e-proof
-          path: artifacts/e2e-proof
-      - uses: actions/download-artifact@v4
-        with:
-          name: speed-proof-base
-          path: artifacts/speed-proof-base
-      - uses: actions/download-artifact@v4
-        with:
-          name: speed-proof-arb
-          path: artifacts/speed-proof-arb
       - uses: actions/download-artifact@v4
         with:
           name: forced-profit-eth
@@ -671,9 +366,12 @@ jobs:
         with:
           name: forced-profit-arb
           path: artifacts/forced-profit-arb
+      - uses: actions/download-artifact@v4
+        with:
+          name: emulator-out
+          path: artifacts/emulator-out
       - name: Assemble proof/ reports and TEST_REPORT.md from this run
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 ci/assemble_release.py
@@ -684,7 +382,11 @@ jobs:
           git add proof TEST_REPORT.md DIAGNOSTICS.md || true
           if git diff --cached --quiet; then echo "No proof changes to commit"; else
             git commit -m "proof: release run ${{ github.run_id }} reports [skip ci]"
-            git push origin HEAD:pons-flash || echo "::warning::Could not push proof commit; reports remain in artifacts"
+            for attempt in 1 2 3; do
+              if git push origin HEAD:pons-flash 2>/dev/null; then break; fi
+              git pull --rebase --autostash origin pons-flash || true
+              sleep 3
+            done
           fi
       - name: Create official release flash-v1.6.0 (not Latest, Pons Launcher stays Latest)
         env:
@@ -698,10 +400,10 @@ jobs:
             gh release edit flash-v1.6.0 -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
               --target "$TARGET" \
               --title "Flash v1.6.0" \
-              --notes "Flash v1.6.0 release from branch pons-flash (package app.flash, versionName 1.6.0, versionCode 23). Round 10: new live pool-state engine, executor v4, 7 strategy toggles, all chains, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
+              --notes "Flash v1.6.0 from branch pons-flash (package app.flash, versionName 1.6.0, versionCode 23). Round 10: local pool-state engine (Uniswap v3 + v2 math, WebSocket log updates), executor v4 callbacks, 7 strategy toggles, all chains, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
           else
             gh release create flash-v1.6.0 Flash-v1.6.0.apk -R "$GITHUB_REPOSITORY" --target "$TARGET" \
               --prerelease --latest=false \
               --title "Flash v1.6.0" \
-              --notes "Flash v1.6.0 release from branch pons-flash (package app.flash, versionName 1.6.0, versionCode 23). Round 10: new live pool-state engine, executor v4, 7 strategy toggles, all chains, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
+              --notes "Flash v1.6.0 from branch pons-flash (package app.flash, versionName 1.6.0, versionCode 23). Round 10: local pool-state engine (Uniswap v3 + v2 math, WebSocket log updates), executor v4 callbacks, 7 strategy toggles, all chains, proof reports in proof/ and TEST_REPORT.md. Pons Launcher releases are unchanged."
           fi

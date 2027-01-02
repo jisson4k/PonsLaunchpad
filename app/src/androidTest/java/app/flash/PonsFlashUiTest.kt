@@ -14,8 +14,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Instrumented UI tests on the emulator: 3 tabs, Discover sections, collapsed Chains section,
- * Settings cards, and no cut screens/strings. Network is disabled (offlineMode) so it is deterministic.
+ * Instrumented UI tests on the emulator: 3 tabs, Discover sections, strategy toggles,
+ * collapsed Chains section, Settings cards, and no cut screens/strings.
  */
 @RunWith(AndroidJUnit4::class)
 class PonsFlashUiTest {
@@ -42,10 +42,13 @@ class PonsFlashUiTest {
         waitTag("tab_wallet")
         waitTag("tab_activity")
         waitTag("discover_screen")
-        waitTag("strategy_chip_all")
         waitTag("strategy_chip_arbitrage")
         waitTag("strategy_chip_triangular")
-        if (tagExists("strategy_chip_liquidation")) throw AssertionError("Liquidations chip must be removed")
+        waitTag("strategy_chip_legacy")
+        waitTag("strategy_chip_peg")
+        waitTag("strategy_chip_vault_rate")
+        waitTag("strategy_chip_keeper")
+        waitTag("strategy_chip_liquidation")
         waitTag("auto_flash_pill")
         waitTag("status_line")
         waitTag("deals_header")
@@ -58,15 +61,12 @@ class PonsFlashUiTest {
         rule.onNodeWithTag("execution_mode_close").performClick()
         rule.waitForIdle()
         if (tagExists("execution_mode_dialog")) throw AssertionError("Auto/Manual menu must close")
-        // Strategy chips are single-select and filter immediately.
+        // Strategy chips are toggles.
+        rule.onNodeWithTag("strategy_chip_triangular").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("strategy_chip_triangular").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("strategy_chip_triangular").assertExists()
-        rule.onNodeWithTag("strategy_chip_arbitrage").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("strategy_chip_arbitrage").assertExists()
-        rule.onNodeWithTag("strategy_chip_all").performClick()
-        rule.waitForIdle()
         waitTag("chains_section_header")
         waitTag("header_mark")
         waitTag("settings_gear")
@@ -76,7 +76,6 @@ class PonsFlashUiTest {
         rule.onNodeWithTag("discover_list").performScrollToNode(hasTestTag("chains_section_header"))
         rule.onNodeWithTag("chains_section_header").performClick()
         rule.waitForIdle()
-        // Chain rows live inside the Chains card; scroll the parent list to each row and check its tag.
         for (id in listOf("eth", "base", "arb", "opt", "poly", "bnb", "avax", "rh")) {
             rule.waitUntil(4000) { tagExists("chains_section") }
             rule.onNodeWithTag("chains_section").assertExists()

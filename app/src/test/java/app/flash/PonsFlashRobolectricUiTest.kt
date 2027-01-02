@@ -340,7 +340,6 @@ class PonsFlashRobolectricUiTest {
         click("header_back")
         waitTag("discover_screen")
         composeRule.onNodeWithText("Deploy to arm").assertExists()
-        composeRule.onNodeWithTag("strategy_chips_row").performScrollToNode(hasTestTag("auto_flash_pill"))
         composeRule.waitForIdle()
         click("auto_flash_pill")
         composeRule.waitForIdle()

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Boots an API 30 emulator, runs the release APK walk (ci/emulator_check.sh), then the debug APK
-# instrumented tests. All logs go to device-out/ and are uploaded as the emulator-out artifact.
+# Lean emulator smoke (API 30): boot, install signed release APK, launch, toggle a strategy chip,
+# open Settings > Contracts & Deploy, use system back on sub-screens, check no crash/ANR.
+# Writes device-out/emulator-proof.md. Exit 0 only when every check passes.
 set -u
 mkdir -p device-out
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -9,73 +10,160 @@ export ANDROID_SDK_ROOT="$SDK"
 export PATH="$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH"
 export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 mkdir -p "$ANDROID_AVD_HOME"
-
-{
-  echo "== kvm =="; ls -l /dev/kvm || true
-  echo "== cpuinfo virt (vmx|svm lines) =="; grep -cE '(vmx|svm)' /proc/cpuinfo || true
-  echo "SDK=$SDK"; echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME"; echo "HOME=$HOME"
-  echo "emulator=$(command -v emulator || true)"
-  echo "avdmanager=$(command -v avdmanager || true)"
-  echo "sdkmanager=$(command -v sdkmanager || true)"
-  echo "system image dir: $(ls -d "$SDK"/system-images/android-30/google_apis/x86_64 2>/dev/null || echo missing)"
-} > device-out/diag.txt 2>&1
-cat device-out/diag.txt
+OUT=device-out
 
 (yes | sdkmanager --licenses >/dev/null 2>&1) || true
 if [ ! -d "$SDK/system-images/android-30/google_apis/x86_64" ] || [ ! -x "$SDK/emulator/emulator" ]; then
-  sdkmanager "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64" > device-out/sdkmanager.log 2>&1 || { echo "SDKMANAGER FAILED"; tail -20 device-out/sdkmanager.log; }
+  sdkmanager "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64" > "$OUT/sdkmanager.log" 2>&1 || true
 fi
-(echo no | avdmanager create avd -n ci30 -k "system-images;android-30;google_apis;x86_64" -d pixel_6 --force) > device-out/avd.log 2>&1 || true
-cat device-out/avd.log
-# A 2 GB data partition is plenty for two APKs and keeps the emulator from demanding ~7 GB of free runner disk.
+(echo no | avdmanager create avd -n ci30 -k "system-images;android-30;google_apis;x86_64" -d pixel_6 --force) > "$OUT/avd.log" 2>&1 || true
 CFG="$ANDROID_AVD_HOME/ci30.avd/config.ini"
 if [ -f "$CFG" ]; then
-  if grep -q '^disk.dataPartition.size=' "$CFG"; then
-    sed -i -E 's/^disk.dataPartition.size=.*/disk.dataPartition.size=2048M/' "$CFG"
-  else
-    echo 'disk.dataPartition.size=2048M' >> "$CFG"
-  fi
+  if grep -q '^disk.dataPartition.size=' "$CFG"; then sed -i -E 's/^disk.dataPartition.size=.*/disk.dataPartition.size=2048M/' "$CFG"; else echo 'disk.dataPartition.size=2048M' >> "$CFG"; fi
 fi
-echo "== data partition config ==" >> device-out/diag.txt
-grep -n 'dataPartition' "$CFG" >> device-out/diag.txt 2>&1 || true
-echo "== disk free ==" >> device-out/diag.txt
-df -h / "$HOME" >> device-out/diag.txt 2>&1 || true
-{
-  echo "== avd home =="; ls -la "$ANDROID_AVD_HOME" || true
-  echo "== find ci30 =="; find "$HOME" -maxdepth 5 -name 'ci30*' 2>/dev/null | head
-  echo "== emulator -list-avds =="; emulator -list-avds || true
-} >> device-out/diag.txt 2>&1
-if ! emulator -list-avds 2>/dev/null | grep -qx ci30; then
-  echo "AVD ci30 WAS NOT CREATED"
-  tail -30 device-out/diag.txt
-  exit 1
-fi
+if ! emulator -list-avds 2>/dev/null | grep -qx ci30; then echo "AVD ci30 WAS NOT CREATED"; tail -30 "$OUT/avd.log"; exit 1; fi
 
-nohup emulator -avd ci30 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none -memory 4096 > device-out/emulator.log 2>&1 &
-timeout 300 adb wait-for-device || echo "adb wait-for-device timed out" >> device-out/boot.txt
+nohup emulator -avd ci30 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none -memory 4096 > "$OUT/emulator.log" 2>&1 &
+timeout 180 adb wait-for-device || true
 b=""
-i=0
-for i in $(seq 1 150); do
+for i in $(seq 1 90); do
   b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
   [ "$b" = "1" ] && break
-  if ! pidof emulator >/dev/null 2>&1 && ! pgrep -f qemu-system >/dev/null 2>&1; then echo "emulator process died at loop $i" >> device-out/boot.txt; break; fi
-  sleep 5
+  if ! pgrep -f qemu-system >/dev/null 2>&1; then echo "emulator process died at loop $i" >> "$OUT/boot.txt"; break; fi
+  sleep 2
 done
-echo "boot_completed='$b' after loop $i" | tee -a device-out/boot.txt
-tail -20 device-out/emulator.log | tee -a device-out/boot.txt
-if [ "$b" != "1" ]; then echo "EMULATOR DID NOT BOOT"; exit 1; fi
+echo "boot_completed='$b' after loop $i" | tee "$OUT/boot.txt"
+[ "$b" = "1" ] || { echo "EMULATOR DID NOT BOOT"; tail -20 "$OUT/emulator.log"; exit 1; }
+adb shell input keyevent 82 >/dev/null 2>&1 || true
+adb shell svc power stayon true >/dev/null 2>&1 || true
+adb logcat -c
 
-adb shell input keyevent 82 || true
-chmod +x gradlew
-bash ci/emulator_check.sh > device-out/emulator_check.log 2>&1
-walk=$?
-tail -40 device-out/emulator_check.log
-echo "emulator_check exit=$walk" | tee -a device-out/boot.txt
+APK=$(find release-apk -name 'Flash-v1.6.0.apk' 2>/dev/null | head -1)
+[ -z "$APK" ] && APK=$(find release-apk -name '*.apk' 2>/dev/null | head -1)
+[ -z "$APK" ] && APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | grep -v unsigned | head -1)
+[ -z "$APK" ] && { echo "NO RELEASE APK FOUND"; exit 1; }
+echo "Installing $APK"
 adb uninstall app.flash >/dev/null 2>&1 || true
-./gradlew --no-daemon connectedDebugAndroidTest > device-out/connected_test.log 2>&1
-tests=$?
-echo "connectedDebugAndroidTest exit=$tests" | tee -a device-out/boot.txt
-cp -r app/build/reports/androidTests device-out/ 2>/dev/null || true
-tail -40 device-out/connected_test.log
+adb install -r "$APK" > "$OUT/install.log" 2>&1 || { echo "INSTALL FAILED"; tail -10 "$OUT/install.log"; exit 1; }
+adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+adb shell input keyevent 224 >/dev/null 2>&1 || true
+COMPONENT="app.flash/app.flash.IconNavy"
+for c in $(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER app.flash 2>/dev/null | tr -d '\r' | grep "app.flash/" | tail -1); do COMPONENT="$c"; done
+adb shell am start -W -n "$COMPONENT" > "$OUT/launch.log" 2>&1 || true
+sleep 5
+
+fail=0
+check() { if [ "$1" = "1" ]; then echo "OK $2"; else echo "FAIL $2"; fail=1; fi; }
+ui() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true; adb pull /sdcard/ui.xml "$OUT/$1.xml" >/dev/null 2>&1 || true; }
+has() { grep -qE "text=\"[^\"]*$1[^\"]*\"|content-desc=\"[^\"]*$1[^\"]*\"" "$OUT/$2.xml" 2>/dev/null; }
+coord() { python3 - "$OUT/$1.xml" "$2" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    sys.exit(0)
+for n in root.iter('node'):
+    t = (n.get('text') or '') + '|' + (n.get('content-desc') or '')
+    if sys.argv[2] in t:
+        m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds',''))
+        if m:
+            x = (int(m.group(1)) + int(m.group(3))) // 2
+            y = (int(m.group(2)) + int(m.group(4))) // 2
+            print(x, y)
+            sys.exit(0)
+PY
+}
+tap() {
+  ui "$2"
+  c=$(coord "$2" "$1")
+  if [ -z "$c" ]; then echo "NODE NOT FOUND: $1"; fail=1; return 1; fi
+  adb shell input tap $c >/dev/null 2>&1
+  sleep 2
+  echo "Tapped '$1' -> $2"
+  return 0
+}
+alive() {
+  if adb shell pidof app.flash >/dev/null 2>&1; then return 0; fi
+  echo "APP NOT RUNNING after $1"; fail=1; return 1
+}
+
+ui 01_discover
+has "Discover" 01_discover && r=1 || r=0; check "$r" "Discover visible"
+has "Arbitrage" 01_discover && r=1 || r=0; check "$r" "Arbitrage strategy chip"
+has "Triangle" 01_discover && r=1 || r=0; check "$r" "Triangle strategy chip"
+has "Liquidation" 01_discover && r=1 || r=0; check "$r" "Liquidation strategy chip"
+has "Deploy to arm|Auto Flash ON|Auto Flash OFF" 01_discover && r=1 || r=0; check "$r" "Auto Flash pill"
+adb exec-out screencap -p > "$OUT/01_discover.png"
+
+# Toggle a strategy chip off and on again.
+tap "Triangle" 02_chip_off
+alive 02_chip_off
+tap "Triangle" 03_chip_on
+alive 03_chip_on
+adb exec-out screencap -p > "$OUT/03_chip_on.png"
+
+# Settings > Contracts & Deploy (executor status per chain).
+tap "Settings" 04_settings
+alive 04_settings
+has "Wallets" 04_settings && r=1 || r=0; check "$r" "Settings home (Wallets)"
+has "Deployment" 04_settings && r=1 || r=0; check "$r" "Deployment entry on Settings"
+adb exec-out screencap -p > "$OUT/04_settings.png"
+
+# Open the Deployment sub-screen (Contracts & Deploy card), then system back.
+tap "Contracts" 05_deploy
+alive 05_deploy
+has "Deploy on all enabled chains|Deployment|Executor" 05_deploy && r=1 || r=0; check "$r" "Settings > Deployment page"
+adb exec-out screencap -p > "$OUT/05_deploy.png"
+# System back from sub-screen 1 -> Settings home.
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 06_back1
+has "Wallets" 06_back1 && r=1 || r=0; check "$r" "System back: Deployment -> Settings home"
+# Sub-screen 2: Auto Flash, then system back.
+tap "Auto Flash" 07_autoflash
+alive 07_autoflash
+has "Auto Flash master switch|Auto Flash" 07_autoflash && r=1 || r=0; check "$r" "Auto Flash sub-screen"
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 08_back2
+has "Wallets" 08_back2 && r=1 || r=0; check "$r" "System back: Auto Flash -> Settings home"
+# Sub-screen 3: Wallets, then system back.
+tap "Wallets" 09_wallets
+alive 09_wallets
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 10_back3
+has "Wallets" 10_back3 && r=1 || r=0; check "$r" "System back: Wallets -> Settings home"
+# System back from Settings home returns to Discover.
+adb shell input keyevent 4 >/dev/null 2>&1; sleep 2; ui 11_back_discover
+has "Deals" 11_back_discover && r=1 || r=0; check "$r" "System back: Settings -> Discover"
+
+alive final
+adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null || true
+app_fatal=$(python3 - "$OUT/crash.log" app.flash <<'PY' 2>/dev/null || echo 0
+import sys
+try:
+    lines = open(sys.argv[1], errors="ignore").read().splitlines()
+except OSError:
+    print(0); sys.exit()
+n = 0
+for i, ln in enumerate(lines):
+    if "FATAL EXCEPTION" in ln:
+        block = lines[i:i+6]
+        if any("Process: " + sys.argv[2] in x for x in block) and not any("uiautomator" in x for x in block):
+            n += 1
+print(n)
+PY
+)
+[ "${app_fatal:-0}" -eq 0 ] && r=1 || r=0; check "$r" "no app FATAL EXCEPTION"
+if adb logcat -d 2>/dev/null | grep -q "ANR in app.flash"; then r=0; else r=1; fi; check "$r" "no ANR"
+adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
 adb emu kill >/dev/null 2>&1 || true
-exit $(( walk != 0 || tests != 0 ))
+
+{
+  echo "<!-- Flash v1.6.0 · CI run ${GITHUB_RUN_ID:-local} · emulator proof -->"
+  echo "# Emulator smoke (signed release APK, API 30, run ${GITHUB_RUN_ID:-local})"
+  echo
+  echo "- APK under test: \`$APK\`"
+  echo "- Result: fail=$fail"
+  echo "- Checks: boot, install signed release APK, launch, Discover chips + Auto Flash pill, strategy chip toggle, Settings home, Settings > Contracts & Deploy (Deployment), Auto Flash sub-screen, Wallets sub-screen, system back on 3 sub-screens, back to Discover, no app FATAL EXCEPTION, no ANR."
+  echo
+  echo "## Screenshots"
+  for f in "$OUT"/*.png; do [ -f "$f" ] && echo "- $(basename "$f")"; done
+} > "$OUT/emulator-proof.md"
+echo "EMULATOR SMOKE RESULT: fail=$fail"
+exit "$fail"

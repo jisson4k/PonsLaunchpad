@@ -9,10 +9,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -87,6 +87,7 @@ private fun updatedAgo(ms: Long, now: Long): String {
 
 private fun amount(v: Double): String = String.format(Locale.US, "%.6f", v).trimEnd('0').trimEnd('.')
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -138,7 +139,7 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
 
             // 1. Strategy toggles (Round 10): each strategy is a chip; Auto Flash is on the same row.
             item(key = "chips") {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("strategy_chips_row")) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("strategy_chips_row")) {
                     val enabledChains = state.settings.enabledChainIds
                     FlashStrategy.entries.forEach { strat ->
                         val on = strat in state.settings.enabledStrategies
