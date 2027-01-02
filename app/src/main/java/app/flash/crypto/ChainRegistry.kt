@@ -374,6 +374,15 @@ object ChainRegistry {
     fun lenderById(chainId: String, lenderId: String): FlashLenderSpec? =
         FLASH_LENDERS.firstOrNull { it.chainId == chainId && it.id == lenderId }
 
+    /** Verified Uniswap SwapRouter02 per chain (exactInputSingle / exactInput legs). */
+    fun swapRouter02ForChain(chainId: String): String = when (chainId) {
+        "eth", "arb", "opt", "poly" -> "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45"
+        "base" -> "0x2626664c2603336E57B271c5C0b26F421741e481"
+        "bnb" -> "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2"
+        "avax" -> "0xbb00FF08d01D300023C629E8fFfFcb65A5a578cE"
+        else -> ""
+    }
+
     /** A1: every DEX router this build uses on a chain (checked with allowedTargets). */
     fun routersForChain(chainId: String): List<String> = when (chainId) {
         "eth" -> listOf(

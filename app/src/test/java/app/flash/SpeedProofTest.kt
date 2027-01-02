@@ -62,7 +62,9 @@ class SpeedProofTest {
         assumeTrue("flash_executor.bin needed", bytecode.startsWith("0x") && bytecode.length > 100)
         val weth = ChainRegistry.tokensForChain(chainId).first { it.symbol == "WETH" }.address
         val usdc = ChainRegistry.tokensForChain(chainId).first { it.symbol == "USDC" }.address
-        val router = ChainRegistry.routersForChain(chainId).last()
+        // Explicit SwapRouter02: routersForChain also lists v2 routers that lack exactInputSingle.
+        val router = ChainRegistry.swapRouter02ForChain(chainId)
+        assertTrue("No verified SwapRouter02 for $chainId", router.startsWith("0x") && router.length == 42)
         // Liquid WETH/USDC fee tier: Arbitrum 0.05% (500), Ethereum/Base 0.30% (3000).
         val skewFee = if (chainId == "arb") 500 else 3000
 

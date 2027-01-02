@@ -73,8 +73,10 @@ class E2EProfitableTradeForkTest {
         val forkDeadlineMs = if (chainId == "arb") 180_000L else 30_000L
         val weth = ChainRegistry.tokensForChain(chainId).first { it.symbol == "WETH" }.address
         val usdc = ChainRegistry.tokensForChain(chainId).first { it.symbol == "USDC" }.address
-        // Uniswap SwapRouter02 is the verified router in the registry for eth/base/arb.
-        val router = ChainRegistry.routersForChain(chainId).last()
+        // Uniswap SwapRouter02 is the verified router for the skew swap (not .last(): v2 routers
+        // are appended to routersForChain for allowlisting, and they do not support exactInputSingle).
+        val router = ChainRegistry.swapRouter02ForChain(chainId)
+        assertTrue("No verified SwapRouter02 for $chainId", router.startsWith("0x") && router.length == 42)
         val owner = EvmCrypto.addressFromPrivateKeyHex(key)
         val rpc = EvmRpcClient()
         val context = ApplicationProvider.getApplicationContext<Context>()
