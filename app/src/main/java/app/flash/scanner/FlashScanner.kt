@@ -332,7 +332,7 @@ class FlashScanner(private val deps: ScannerDeps = ScannerDeps()) : ScanEngine {
 
     private fun sourcesFor(chain: ChainSpec): List<String> {
         val out = mutableListOf<String>()
-        if (chain.chainId in setOf(1L, 10L, 56L, 137L, 8453L, 42161L, 43114L)) out += "paraswap"
+        if (chain.chainId in setOf(1L, 10L, 56L, 137L, 8453L, 42161L, 43114L, 146L)) out += "paraswap"
         if (chain.kyberChainSlug.isNotBlank()) out += "kyber"
         if (chain.quoterV2.isNotBlank()) out += "uni"
         return out

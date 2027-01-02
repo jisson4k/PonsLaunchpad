@@ -143,7 +143,7 @@ object ChainRegistry {
             fallbackRpcUrls = listOf("https://rpc.ankr.com/sonic_mainnet"),
             explorerBaseUrl = "https://sonicscan.org",
             dexScreenerId = "sonic",
-            kyberChainSlug = "",
+            kyberChainSlug = "sonic",
             // wS (wrapped Sonic) per Sonic docs: 0x039e2fB66102314Ce7b64Ce5Ce3E5183bc94aD38
             wrappedNative = "0x039e2fB66102314Ce7b64Ce5Ce3E5183bc94aD38",
             uniV4PoolManager = "",
