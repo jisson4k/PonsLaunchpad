@@ -13,6 +13,7 @@ import app.flash.crypto.DexAggregatorClient
 import app.flash.crypto.EvmCrypto
 import app.flash.crypto.EvmRpcClient
 import app.flash.crypto.EvmTxResult
+import app.flash.crypto.ExecutorCapabilities
 import app.flash.crypto.ExecutorDiscovery
 import app.flash.crypto.FlashAbi
 import app.flash.crypto.KeyVault
@@ -130,6 +131,8 @@ data class FlashUiState(
     val executorDiscovery: Map<String, String> = emptyMap(),
     /** B4: on-chain executor version per chain (2 = full-balance build, 1 = older/legacy). */
     val executorVersionByChain: Map<String, Int> = emptyMap(),
+    /** Round 10 section 6.5: on-chain runtime carries the v4 callback selectors. */
+    val executorSupportsV4ByChain: Map<String, Boolean> = emptyMap(),
     /** A1: routers not yet allowlisted on the owner's executor, per chain. */
     val missingRoutersByChain: Map<String, List<String>> = emptyMap(),
     val networkOffline: Boolean = false,
@@ -140,6 +143,22 @@ data class FlashUiState(
     val autoPausedChains: Set<String> = emptySet(),
     val autoSentNotLandedByChain: Map<String, Int> = emptyMap()
 ) {
+    /** Round 10 section 6.5: strategies the deployed executor can really run on a chain. */
+    fun supportedStrategiesOn(chainId: String): Set<FlashStrategy>? {
+        if (chainId !in executorVersionByChain) return null
+        return ExecutorCapabilities.strategiesFor(
+            executorVersionByChain[chainId] ?: 1,
+            executorSupportsV4ByChain[chainId] == true
+        )
+    }
+
+    /** Reason when a strategy is greyed on this chain's executor, null when supported/not deployed. */
+    fun strategyBlockReason(strategy: FlashStrategy, chainId: String): String? {
+        val ver = executorVersionByChain[chainId] ?: return null
+        val chainName = ChainRegistry.chainById(chainId).name
+        return ExecutorCapabilities.blockReason(strategy, ver, chainName, executorSupportsV4ByChain[chainId] == true)
+    }
+
     /** W4.4: one source for the status wording everywhere (status line and chains header). */
     val chainsSummary: String
         get() = "Chains · ${settings.enabledChainIds.size} on · ${autoFlashArmedChains.size} armed"
@@ -608,6 +627,12 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearRevealedSeed() = _uiState.update { it.copy(revealedSeedWords = null) }
     fun clearWalletMessage() = _uiState.update { it.copy(walletActionMessage = null) }
+
+    /** Round 10 section 6.5: greyed strategy chip tapped -> show why this chain's executor cannot run it. */
+    fun notifyStrategyBlocked(reason: String) {
+        _uiState.update { it.copy(walletActionMessage = reason) }
+        toastRateLimited(reason)
+    }
     fun clearWalletEditMessage() = _uiState.update { it.copy(walletEditMessage = null) }
 
     // ---------- Balances (native gas coin per enabled chain) ----------
@@ -685,18 +710,21 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             val missing = _uiState.value.missingRoutersByChain.toMutableMap()
             val executors = _uiState.value.executorsByChain.toMutableMap()
             val versions = _uiState.value.executorVersionByChain.toMutableMap()
+            val supportsV4 = _uiState.value.executorSupportsV4ByChain.toMutableMap()
             results.forEach { r ->
                 discovery[r.chainId] = r.note
                 if (r.foundAddress != null) {
                     executors["${wallet.id}_${r.chainId}"] = r.foundAddress
                     versions[r.chainId] = r.version
+                    supportsV4[r.chainId] = r.supportsV4
                 } else {
                     versions.remove(r.chainId)
+                    supportsV4.remove(r.chainId)
                 }
                 if (r.missingTargets.isNotEmpty()) missing[r.chainId] = r.missingTargets else missing.remove(r.chainId)
             }
             prefs.saveExecutors(executors)
-            _uiState.update { it.copy(executorDiscovery = discovery, missingRoutersByChain = missing, executorsByChain = executors, executorVersionByChain = versions) }
+            _uiState.update { it.copy(executorDiscovery = discovery, missingRoutersByChain = missing, executorsByChain = executors, executorVersionByChain = versions, executorSupportsV4ByChain = supportsV4) }
             updateArmedChains()
             updateForegroundService()
         }
@@ -970,6 +998,8 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
             deal.chainId !in armed -> "No executor" to "No executor on $chainName (deploy to arm)"
             executorVersion != null && executorVersion < FlashSettings.CURRENT_EXECUTOR_VERSION ->
                 "Older executor on $chainName" to "Older executor on $chainName (v$executorVersion, need v${FlashSettings.CURRENT_EXECUTOR_VERSION}). Open Settings › Contracts to upgrade."
+            s.strategyBlockReason(deal.best.strategy, deal.chainId) != null ->
+                "Strategy not supported on $chainName" to (s.strategyBlockReason(deal.best.strategy, deal.chainId) ?: "Strategy not supported on $chainName")
             missingRouters.isNotEmpty() -> "${missingRouters.size} router(s) not allowed" to
                 "${missingRouters.size} router(s) not allowed on $chainName. Open Settings › Contracts and tap Allow routers."
             autoState.pausedChains.contains(deal.chainId) -> "Paused on $chainName" to
@@ -1276,6 +1306,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                     deployInProgressChainId = null,
                                     executorDiscovery = it.executorDiscovery + (chainId to existing.note),
                                     executorVersionByChain = it.executorVersionByChain + (chainId to existing.version),
+                                    executorSupportsV4ByChain = it.executorSupportsV4ByChain + (chainId to existing.supportsV4),
                                     walletEditMessage = "Executor already exists on ${chain.name} (${existing.versionLabel}); deploy blocked.",
                                     walletActionMessage = "Executor already exists on ${chain.name}"
                                 )
@@ -1307,6 +1338,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                                     deployInProgressChainId = null,
                                     executorDiscovery = it.executorDiscovery + (chainId to "Executor found on-chain"),
                                     executorVersionByChain = it.executorVersionByChain + (chainId to FlashSettings.CURRENT_EXECUTOR_VERSION),
+                                    executorSupportsV4ByChain = it.executorSupportsV4ByChain + (chainId to true),
                                     missingRoutersByChain = it.missingRoutersByChain - chainId,
                                     walletEditMessage = "Deployed $deployed on ${chain.name} (${targets.size} targets allowlisted)",
                                     walletActionMessage = "Deployed $deployed on ${chain.name}"
@@ -1392,6 +1424,7 @@ class FlashViewModel(application: Application) : AndroidViewModel(application) {
                         walletBusy = false,
                         deployInProgressChainId = null,
                         executorVersionByChain = it.executorVersionByChain - chainId,
+                        executorSupportsV4ByChain = it.executorSupportsV4ByChain - chainId,
                         walletEditMessage = "Old executor swept ($swept tx) on ${chain.name}; deploying new executor…"
                     )
                 }

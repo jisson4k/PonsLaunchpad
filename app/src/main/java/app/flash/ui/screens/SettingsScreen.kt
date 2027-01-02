@@ -231,9 +231,12 @@ private fun SettingsContracts(state: FlashUiState, viewModel: FlashViewModel) {
                         }
                         val ver = state.executorVersionByChain[ch.id]
                         if (exec != null && ver != null && ver < app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION) {
-                            val missing = buildList {
-                                add("new strategies (Legacy/Peg/Vault rate/Keeper/Liquidation)")
-                            }
+                            // Round 10 section 6.5: capabilities read from the deployed executor
+                            // (executorVersion() + v4 callback selectors in the runtime bytecode).
+                            val missing = app.flash.crypto.ExecutorCapabilities.missingFeatures(
+                                ver,
+                                state.executorSupportsV4ByChain[ch.id] == true
+                            ).ifEmpty { listOf("newer executor") }
                             Text("Outdated (v$ver, current v${app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION}; missing: ${missing.joinToString(", ")}). One tap sweeps leftovers and deploys the new one.", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error, maxLines = 3, modifier = Modifier.testTag("executor_older_${ch.id}"))
                             Button(
                                 onClick = { viewModel.upgradeExecutor(ch.id) },

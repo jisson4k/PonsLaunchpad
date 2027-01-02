@@ -139,20 +139,38 @@ fun DiscoverScreen(state: FlashUiState, viewModel: FlashViewModel) {
             // 1. Strategy toggles (Round 10): each strategy is a chip; Auto Flash is on the same row.
             item(key = "chips") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("strategy_chips_row")) {
+                    val enabledChains = state.settings.enabledChainIds
                     FlashStrategy.entries.forEach { strat ->
                         val on = strat in state.settings.enabledStrategies
+                        // Round 10 section 6.5: greyed with a reason when no enabled chain's executor
+                        // supports this strategy (executor version + on-chain v4 runtime selectors).
+                        val blockedReasons = enabledChains.mapNotNull { cid -> state.strategyBlockReason(strat, cid) }
+                        val blocked = enabledChains.isNotEmpty() && blockedReasons.size == enabledChains.size
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (on) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceVariant)
-                                .clickable { viewModel.toggleStrategy(strat) }
+                                .background(
+                                    when {
+                                        blocked -> MiuixTheme.colorScheme.surfaceVariant
+                                        on -> MiuixTheme.colorScheme.primary
+                                        else -> MiuixTheme.colorScheme.surfaceVariant
+                                    }
+                                )
+                                .clickable {
+                                    if (blocked) viewModel.notifyStrategyBlocked(blockedReasons.firstOrNull() ?: "${strat.label} needs executor v4")
+                                    else viewModel.toggleStrategy(strat)
+                                }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("strategy_chip_${strat.name.lowercase()}")
+                                .testTag(if (blocked) "strategy_chip_blocked_${strat.name.lowercase()}" else "strategy_chip_${strat.name.lowercase()}")
                         ) {
                             Text(
                                 text = strat.label,
                                 style = MiuixTheme.textStyles.footnote1,
-                                color = if (on) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                color = when {
+                                    blocked -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f)
+                                    on -> MiuixTheme.colorScheme.onPrimary
+                                    else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                },
                                 maxLines = 1
                             )
                         }
@@ -493,6 +511,18 @@ private fun DealCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("deal_line3_${deal.id}")
             )
+            // Round 10 section 6.5: greyed card reason when this chain's executor cannot run the strategy.
+            val strategyBlock = state.strategyBlockReason(best.strategy, deal.chainId)
+            if (strategyBlock != null) {
+                Text(
+                    text = strategyBlock,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = amber,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("deal_strategy_blocked_${deal.id}")
+                )
+            }
             // W1.6: one short skip/gone reason on the card, never more than one line.
             if (best.skipReason.isNotBlank()) {
                 Text(

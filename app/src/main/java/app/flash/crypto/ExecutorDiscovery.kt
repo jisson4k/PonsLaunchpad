@@ -57,7 +57,9 @@ object ExecutorDiscovery {
         /** B4: on-chain executorVersion() (2 = full-balance build); legacy executors without it = 1. */
         val version: Int = 0,
         /** True when the runtime hash was unknown but the owner + function selectors matched (B2). */
-        val isLegacy: Boolean = false
+        val isLegacy: Boolean = false,
+        /** Round 10 section 6.5: true when the on-chain runtime carries the v4 callback selectors. */
+        val supportsV4: Boolean = false
     ) {
         /** B4 human label: "v2" for the full-balance build, "v1 (older)" for earlier executors. */
         val versionLabel: String get() = if (version >= 2) "v$version" else "v1 (older)"
@@ -212,6 +214,8 @@ object ExecutorDiscovery {
             }
         }
         val older = version < app.flash.data.FlashSettings.CURRENT_EXECUTOR_VERSION
+        val runtimeCode = runCatching { rpc.getCode(rpcUrl, found).getOrNull() }.getOrNull()
+        val supportsV4 = version >= 4 && ExecutorCapabilities.isV4Runtime(runtimeCode)
         return DiscoveryResult(
             chainId = chainId,
             foundAddress = found,
@@ -221,7 +225,8 @@ object ExecutorDiscovery {
             missingTargets = missing,
             note = if (isLegacy || older) "Older executor found, upgrade" else "Executor found on-chain",
             version = version,
-            isLegacy = isLegacy
+            isLegacy = isLegacy,
+            supportsV4 = supportsV4
         )
     }
 }

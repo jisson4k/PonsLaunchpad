@@ -215,4 +215,33 @@ class Round10EngineTest {
         assertTrue(TernarySearch.maxOn(BigInteger.valueOf(-1), BigInteger.TEN) { 1.0 } == null)
         assertTrue(TernarySearch.maxOn(BigInteger.TEN, BigInteger.ONE) { 1.0 } == null)
     }
+
+    @Test
+    fun executorCapabilitiesGateStrategiesOnVersionAndRuntime() {
+        // Selectors verified with `cast sig` on contracts/src/FlashExecutor.sol v4.
+        val v4Runtime = "0x6080" + app.flash.crypto.ExecutorCapabilities.SEL_UNI_V2_CALLBACK +
+            app.flash.crypto.ExecutorCapabilities.SEL_UNI_V3_FLASH_CALLBACK +
+            app.flash.crypto.ExecutorCapabilities.SEL_ERC3156_ON_FLASH_LOAN + "00".repeat(60)
+        assertTrue(app.flash.crypto.ExecutorCapabilities.isV4Runtime(v4Runtime))
+        assertTrue(!app.flash.crypto.ExecutorCapabilities.isV4Runtime("0x6080"))
+        // v4 with all callbacks -> every strategy; old v3 -> Arbitrage/Triangle only.
+        assertEquals(
+            app.flash.data.FlashStrategy.entries.toSet(),
+            app.flash.crypto.ExecutorCapabilities.strategiesFor(4, true)
+        )
+        assertEquals(
+            setOf(app.flash.data.FlashStrategy.ARBITRAGE, app.flash.data.FlashStrategy.TRIANGULAR),
+            app.flash.crypto.ExecutorCapabilities.strategiesFor(3, false)
+        )
+        // A v4 number without the runtime selectors stays gated (no false capability claim).
+        assertEquals(2, app.flash.crypto.ExecutorCapabilities.strategiesFor(4, false).size)
+        assertTrue(app.flash.crypto.ExecutorCapabilities.missingFeatures(4, true).isEmpty())
+        assertTrue(app.flash.crypto.ExecutorCapabilities.missingFeatures(3, false).isNotEmpty())
+        assertNotNull(
+            app.flash.crypto.ExecutorCapabilities.blockReason(app.flash.data.FlashStrategy.PEG, 3, "Base", false)
+        )
+        assertTrue(
+            app.flash.crypto.ExecutorCapabilities.blockReason(app.flash.data.FlashStrategy.PEG, 4, "Base", true) == null
+        )
+    }
 }
